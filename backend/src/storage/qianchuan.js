@@ -1,15 +1,55 @@
 const fs = require('fs');
 const path = require('path');
-const { DatabaseSync } = require('node:sqlite');
+
+let DatabaseSync = null;
+try {
+    ({ DatabaseSync } = require('node:sqlite'));
+} catch {
+    DatabaseSync = null;
+}
 
 function associationKey({ id, startDate, endDate }) {
     return JSON.stringify([id, startDate, endDate]);
+}
+
+function mergePayload(existingRecord, { kind, collectedAt, data }) {
+    let nextCollectedAt = collectedAt;
+    let payload = { data };
+
+    if (kind === 'associations') {
+        const previous = existingRecord ? existingRecord.payload : null;
+        const items = new Map((previous?.data.items || []).map(item => [associationKey(item), item]));
+        const collectedTimes = new Map(previous?.collectedTimes || []);
+        let changed = false;
+        for (const item of data.items) {
+            const key = associationKey(item);
+            const previousItem = items.get(key);
+            const complete = item.complete === true;
+            const wasComplete = previousItem?.complete === true;
+            const timestamp = item.collectedAt || collectedAt;
+            if (wasComplete && !complete) continue;
+            if (complete === wasComplete && collectedTimes.get(key) > timestamp) continue;
+            collectedTimes.set(key, timestamp);
+            items.set(key, item);
+            changed = true;
+        }
+        if (existingRecord && !changed) return null;
+        if (collectedTimes.size) {
+            nextCollectedAt = [...collectedTimes.values()].reduce((last, time) => last > time ? last : time);
+        }
+        payload = { data: { ...data, items: [...items.values()] }, collectedTimes: [...collectedTimes] };
+    } else if (existingRecord && existingRecord.collectedAt > collectedAt) {
+        return null;
+    }
+
+    return { nextCollectedAt, payload };
 }
 
 class QianchuanSnapshots {
     constructor(dataDir) {
         this.baseDir = dataDir;
         this.dbPath = path.join(dataDir, 'qianchuan_snapshots.db');
+        this.fallbackDir = path.join(dataDir, 'qianchuan_snapshots');
         this.db = null;
     }
 
@@ -35,40 +75,78 @@ class QianchuanSnapshots {
         return db;
     }
 
+    #fallbackFile(shop, date, kind) {
+        return path.join(
+            this.fallbackDir,
+            encodeURIComponent(date),
+            `${encodeURIComponent(shop)}__${encodeURIComponent(kind)}.json`
+        );
+    }
+
+    #saveFallback({ shop, date, kind, collectedAt, data }) {
+        const filePath = this.#fallbackFile(shop, date, kind);
+        let existingRecord = null;
+        if (fs.existsSync(filePath)) {
+            try {
+                existingRecord = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            } catch {
+                existingRecord = null;
+            }
+        }
+        const merged = mergePayload(existingRecord, { kind, collectedAt, data });
+        if (!merged) return false;
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, JSON.stringify({
+            shop, date, kind, collectedAt: merged.nextCollectedAt, payload: merged.payload
+        }));
+        return true;
+    }
+
+    #listFallback({ date, shop } = {}) {
+        if (!fs.existsSync(this.fallbackDir)) return [];
+        const dates = date
+            ? [encodeURIComponent(date)]
+            : fs.readdirSync(this.fallbackDir, { withFileTypes: true })
+                .filter(d => d.isDirectory())
+                .map(d => d.name);
+        const rows = [];
+        for (const dirName of dates) {
+            const dirPath = path.join(this.fallbackDir, dirName);
+            if (!fs.existsSync(dirPath)) continue;
+            for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+                if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+                try {
+                    const parsed = JSON.parse(fs.readFileSync(path.join(dirPath, entry.name), 'utf8'));
+                    if (shop && parsed.shop !== shop) continue;
+                    const meta = {
+                        shop: parsed.shop,
+                        date: parsed.date,
+                        kind: parsed.kind,
+                        collectedAt: parsed.collectedAt
+                    };
+                    rows.push(date ? { ...meta, data: parsed.payload.data } : meta);
+                } catch {
+                    // ignore malformed file
+                }
+            }
+        }
+        return rows.sort((a, b) =>
+            b.date.localeCompare(a.date) || a.shop.localeCompare(b.shop) || a.kind.localeCompare(b.kind)
+        );
+    }
+
     save({ shop, date, kind, collectedAt, data }) {
+        if (!DatabaseSync) return this.#saveFallback({ shop, date, kind, collectedAt, data });
         const db = this.#ensureDb();
         const existing = db.prepare(
             'SELECT collected_at, payload_json FROM qianchuan_snapshots WHERE shop = ? AND date = ? AND kind = ?'
         ).get(shop, date, kind);
 
-        let nextCollectedAt = collectedAt;
-        let payload = { data };
-
-        if (kind === 'associations') {
-            const previous = existing ? JSON.parse(existing.payload_json) : null;
-            const items = new Map((previous?.data.items || []).map(item => [associationKey(item), item]));
-            const collectedTimes = new Map(previous?.collectedTimes || []);
-            let changed = false;
-            for (const item of data.items) {
-                const key = associationKey(item);
-                const previousItem = items.get(key);
-                const complete = item.complete === true;
-                const wasComplete = previousItem?.complete === true;
-                const timestamp = item.collectedAt || collectedAt;
-                if (wasComplete && !complete) continue;
-                if (complete === wasComplete && collectedTimes.get(key) > timestamp) continue;
-                collectedTimes.set(key, timestamp);
-                items.set(key, item);
-                changed = true;
-            }
-            if (existing && !changed) return false;
-            if (collectedTimes.size) {
-                nextCollectedAt = [...collectedTimes.values()].reduce((last, time) => last > time ? last : time);
-            }
-            payload = { data: { ...data, items: [...items.values()] }, collectedTimes: [...collectedTimes] };
-        } else if (existing && existing.collected_at > collectedAt) {
-            return false;
-        }
+        const existingRecord = existing
+            ? { collectedAt: existing.collected_at, payload: JSON.parse(existing.payload_json) }
+            : null;
+        const merged = mergePayload(existingRecord, { kind, collectedAt, data });
+        if (!merged) return false;
 
         db.prepare(`
             INSERT INTO qianchuan_snapshots (shop, date, kind, collected_at, payload_json)
@@ -76,11 +154,12 @@ class QianchuanSnapshots {
             ON CONFLICT (shop, date, kind) DO UPDATE SET
                 collected_at = excluded.collected_at,
                 payload_json = excluded.payload_json
-        `).run(shop, date, kind, nextCollectedAt, JSON.stringify(payload));
+        `).run(shop, date, kind, merged.nextCollectedAt, JSON.stringify(merged.payload));
         return true;
     }
 
     list({ date, shop } = {}) {
+        if (!DatabaseSync) return this.#listFallback({ date, shop });
         if (!this.db && !fs.existsSync(this.dbPath)) return [];
         const db = this.#ensureDb();
         const conditions = [];
