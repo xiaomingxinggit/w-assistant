@@ -37,7 +37,7 @@ function createWindow() {
         height: 900,
         minWidth: 1024,
         minHeight: 700,
-        title: '小助手后台',
+        title: 'w-小助手后台',
         backgroundColor: '#0b0f19',
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),

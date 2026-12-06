@@ -13,9 +13,9 @@ const instrumented = source.replace(entry, `
         showStatus = queueStubs.showStatus;
     }
     globalThis.qianchuan = {
-        archiveKey, archiveProducts, buildPage, planFilter, planProducts, previousDay,
-        productContribution, paths, collectMaterials, collectProducts, archiveAssociation,
-        query, record, records, readJob, writeJob, run, page: window
+        archiveKey, buildPage, planFilter, previousDay,
+        paths, collectMaterials, collectProducts, archiveAssociation,
+        query, record, records, readJob, writeJob, run, clearQianchuanCache, page: window
     };
     ${entry}`);
 
@@ -39,11 +39,12 @@ function setup(dom = {}, globals = {}, initialJob = job) {
             removeItem: (key) => storage.delete(key)
         },
         document: { readyState: 'loading', addEventListener() {}, ...dom },
+        GM_getValue: (_key, fallback) => fallback,
         setTimeout,
         ...otherGlobals
     };
     vm.runInNewContext(instrumented, context, { filename: 'douyin_sentinel.user.js' });
-    if (initialJob) context.qianchuan.writeJob(initialJob);
+    if (initialJob) context.qianchuan.writeJob({ ...initialJob });
     return context.qianchuan;
 }
 
@@ -56,6 +57,102 @@ test('keeps archive keys distinct by reporting date and Douyin query', () => {
     assert.notEqual(qc.archiveKey('products', shop, date, keyword), qc.archiveKey('products', shop, date, '另一抖音号'));
 });
 
+function cacheFixture() {
+    const values = new Map();
+    const uploads = [];
+    const globals = {
+        crypto: { randomUUID: () => 'cache-after-clear' },
+        GM_getValue: (key, fallback) => values.get(key) ?? fallback,
+        GM_setValue: (key, value) => values.set(key, value),
+        GM_listValues: () => [...values.keys()],
+        GM_deleteValue: (key) => values.delete(key),
+        GM_xmlhttpRequest(options) {
+            uploads.push(JSON.parse(options.data));
+            options.onload({ status: 200 });
+        }
+    };
+    return {
+        values,
+        uploads,
+        openTab(initialJob) {
+            return setup({ querySelectorAll: () => [element(shop)] }, globals, initialJob);
+        }
+    };
+}
+
+test('clears Qianchuan archives across kinds, dates and shops while preserving settings', async () => {
+    const { values, uploads, openTab } = cacheFixture();
+    const qc = openTab(job);
+    const archives = [
+        qc.archiveKey('materials', shop, date),
+        qc.archiveKey('products', shop, '2026-12-04', keyword),
+        qc.archiveKey('associations', 'chikoku官方旗舰店', '2026-12-03')
+    ];
+    const settings = [
+        ['xiaozhushou:qianchuan:v1:settings', { startDate: date }],
+        ['qianchuanPanelPos:toggle', { left: 12, top: 34 }],
+        ['qianchuanPanelPos:panel', { left: 56, top: 78 }],
+        ['backend_url', 'http://127.0.0.1:28888'],
+        [qc.archiveKey('unrelated', shop, date), { keep: true }],
+        [JSON.stringify(['other:v1', 'materials', shop, date, '']), { keep: true }]
+    ];
+    for (const [key, value] of settings) values.set(key, value);
+    for (const key of archives) values.set(key, { rows: [] });
+    respond(qc, 'summary', {}, { totalNum: '0' });
+    assert.equal(qc.records.length, 1);
+
+    assert.equal(await qc.clearQianchuanCache(), archives.length);
+
+    assert.equal(qc.readJob(), null);
+    assert.equal(qc.records.length, 0);
+    assert.equal(uploads.length, 0);
+    for (const key of archives) assert.equal(values.has(key), false);
+    for (const [key, value] of settings) assert.deepEqual(values.get(key), value);
+});
+
+test('clearing Qianchuan cache rejects pending work in another tab and accepts fresh captures', async () => {
+    const { values, uploads, openTab } = cacheFixture();
+    const active = openTab(job);
+    const clearing = openTab(null);
+    const body = {
+        DataSetKey: 'roi2_product_analysis', reqFrom: 'roi2-material-analysis-associated-product',
+        StartTime: date + ' 00:00:00', EndTime: date + ' 23:59:59',
+        Filters: { Conditions: [
+            { Field: 'advertiser_id', Values: [account] }, { Field: 'marketing_goal', Values: ['1'] },
+            { Field: 'material_type', Values: ['3'] }, { Field: 'material_id', Values: ['7700000000000000001'] }
+        ] },
+        PageParams: { Offset: '0', Limit: '1' }
+    };
+    const url = `${origin}${active.paths.material}?aavid=${account}`;
+    const response = { status_code: 0, data: { StatsData: { TotalCount: '0', Rows: [] } } };
+    const pendingAssociation = active.query('POST', url, JSON.stringify(body));
+    const pendingSummary = active.query('POST', `${origin}${active.paths.summary}?aavid=${account}`, '{}');
+    const previousJob = active.readJob();
+    assert.ok(pendingAssociation.association);
+    assert.ok(pendingSummary);
+
+    await clearing.clearQianchuanCache();
+    active.record(pendingAssociation, 200, response);
+    active.record(pendingSummary, 200, response);
+    await new Promise(setImmediate);
+
+    const archive = active.archiveKey('associations', shop, date);
+    assert.equal(active.readJob(), null);
+    assert.equal(active.records.length, 0);
+    assert.equal(values.has(archive), false);
+    assert.equal(uploads.length, 0);
+    active.writeJob(previousJob);
+    assert.equal(active.readJob(), null);
+
+    const freshJob = { ...job, id: 'after-clear' };
+    active.writeJob(freshJob);
+    assert.equal(active.readJob().id, freshJob.id);
+    active.record(active.query('POST', url, JSON.stringify(body)), 200, response);
+    await new Promise(setImmediate);
+    assert.equal(values.has(archive), true);
+    assert.equal(uploads.length, 1);
+});
+
 test('opens plans filtered by Douyin account and scopes the response to the same day and account filter', () => {
     const qc = setup();
     const url = qc.buildPage(job, account, keyword);
@@ -66,35 +163,18 @@ test('opens plans filtered by Douyin account and scopes the response to the same
     assert.equal(params.has('productId'), false);
     const request = {
         SearchFilter: { Type: 4, Keyword: keyword },
-        AdFilter: { MarGoal: 1, DataTimeRange: { StartTime: date + ' 00:00:00', EndTime: date + ' 23:59:59' } }
+        AdFilter: {
+            MarGoal: 1,
+            UniPromShopFilter: { UniPromShopView: 1 },
+            DataTimeRange: { StartTime: date + ' 00:00:00', EndTime: date + ' 23:59:59' }
+        }
     };
     assert.equal(qc.planFilter(request, job, keyword), true);
     assert.equal(qc.planFilter(request, job, '另一个抖音号'), false);
     assert.equal(qc.planFilter({ ...request, SearchFilter: { ...request.SearchFilter, Type: 1 } }, job, keyword), false);
-});
-
-test('aggregates same-product plan spend in cents before ranking and limits the archived rows', () => {
-    const qc = setup();
-    const id = '3850000000000000001';
-    const contributions = [
-        qc.productContribution({ id, name: '同一件商品' }, '1', {
-            statCostForRoi2: { value: 3259.69, valueStr: '3,259.69' },
-            statCostForOverallRoi2: { value: 3300, valueStr: '3,300.00' }
-        }),
-        qc.productContribution({ id, name: '同一件商品' }, '2', {
-            statCostForOverallRoi2: { value: 0.01, valueStr: '0.01' }
-        }),
-        qc.productContribution({ id: '3850000000000000002' }, '3', undefined)
-    ];
-    const archive = qc.archiveProducts(contributions.reverse(), 1);
-    assert.equal(archive.productCount, 2);
-    assert.equal(archive.products.length, 1);
-    assert.equal(archive.allProducts.length, 2);
-    assert.equal(archive.products[0].id, id);
-    assert.equal(archive.products[0].spendCents, 325970);
-    assert.equal(archive.products[0].plans[1].metrics.statCostForOverallRoi2, '3,300.00');
-    assert.equal(archive.products[0].plans[1].detailMetrics.statCostForRoi2.value, 3259.69);
-    assert.throws(() => qc.productContribution({ id }, '2', {}), /整体消耗/);
+    assert.equal(qc.planFilter({
+        ...request, AdFilter: { ...request.AdFilter, UniPromShopFilter: { UniPromShopView: 2 } }
+    }, job, keyword), false);
 });
 
 function element(textContent = '', properties = {}) {
@@ -299,113 +379,205 @@ test('syncs observed native association pages with an explicit date range and no
     assert.doesNotMatch(JSON.stringify(posted), /do-not-keep|example\.com/);
 });
 
-async function collectSharedProduct(secondUid, { shared = false, batch = false } = {}) {
-    const product = { id: '3850000000000000001', name: '共用商品' };
-    const anotherProduct = { id: '3850000000000000002', name: '第二件商品' };
-    const productsForPlan = (plan) => shared && Number(plan) === 2 ? [product, anotherProduct] : [product];
+async function capturePlanSearch({ startManaged = false, resetSearch = false, empty = false, failedPage } = {}) {
     const from = date + ' 00:00:00';
     const to = date + ' 23:59:59';
-    let drawerOpen = false;
-    let openedPlan;
-    const drawer = element('', {
-        getClientRects: () => drawerOpen ? [1] : [],
-        querySelectorAll(selector) {
-            if (selector !== '[role=tab]') return [element('', { click: () => { drawerOpen = false; } })];
-            return [element('商品', {
-                click() {
-                    respond(qc, 'products', { adId: openedPlan, startTime: from, endTime: to, page: 1 }, {
-                        adProductInfos: productsForPlan(openedPlan).map((info, index) => ({
-                            productInfo: info, awemeUserTotalCnt: index === 0 ? '2' : '1'
-                        })),
-                        pagination: { totalNum: '2' }
-                    });
-                }
-            })];
+    const total = empty ? '0' : '2';
+    const product = { id: '3840801307485143351', name: '共用商品' };
+    const headers = [['Content-Type', 'application/json'], ['X-Template-Test', 'preserve']];
+    const requests = [];
+    const selfSelected = { checked: !startManaged };
+    let selectionClicks = 0;
+    let searchOptionsOpen = false;
+    let searchByDouyin = false;
+    let searchOptionClicks = 0;
+    const submittedKeywords = [];
+    const nativeSearch = element('', {
+        value: '',
+        dispatchEvent(event) {
+            if (event.type !== 'keydown') return;
+            assert.equal(event.key, 'Enter');
+            submittedKeywords.push(this.value);
+            initialPlans();
         }
     });
-    const activeJob = { ...job, top: 5, ...(batch ? { type: 'batch', phase: 'products' } : {}) };
+    const selfSelection = element('商品自选', {
+        querySelector: (selector) => selector === 'input[type="radio"]' ? selfSelected : null,
+        click() {
+            selectionClicks++;
+            if (resetSearch) {
+                selfSelected.checked = true;
+                return;
+            }
+            setTimeout(() => {
+                selfSelected.checked = true;
+                initialPlans();
+            }, 5);
+        }
+    });
+    let time = 0;
+    class NativeEvent {
+        constructor(type, options) {
+            Object.assign(this, options, { type });
+        }
+    }
+    const nativeSearchEnvironment = resetSearch ? {
+        Date: class extends Date { static now() { return time; } },
+        setTimeout(callback, delay) {
+            time += delay;
+            queueMicrotask(callback);
+        },
+        Event: NativeEvent, MouseEvent: NativeEvent, KeyboardEvent: NativeEvent
+    } : {};
+    const filter = {
+        SearchFilter: { Type: 4, Keyword: keyword },
+        AdFilter: { MarGoal: 1, UniPromShopFilter: { UniPromShopView: 1 }, StartTime: from, EndTime: to }
+    };
+    const requiredBody = (page) => ({
+        Params: { ...filter, PageParams: { Page: page, PageSize: 1 }, NeedRequestOptional: true },
+        UseNewChain: true
+    });
+    const sessionId = (page) => `private-session-${page}`;
+    const optionalBody = (page) => ({ SessionId: sessionId(page), SessionID: sessionId(page), ListAdsModules: [1, 2] });
+    class MockXhr extends EventTarget {
+        headers = [];
+
+        open(method, url, async) {
+            this.opened = { method, url, async };
+        }
+
+        setRequestHeader(name, value) {
+            this.headers.push([name, value]);
+        }
+
+        send(raw) {
+            const body = JSON.parse(raw);
+            const url = new URL(this.opened.url);
+            const optional = url.pathname === qc.paths.planOptional;
+            assert.equal(url.pathname, optional ? qc.paths.planOptional : qc.paths.plans);
+            assert.equal(url.searchParams.get('aavid'), account);
+            assert.equal(this.opened.method, 'POST');
+            assert.equal(this.opened.async, true);
+            assert.equal(this.withCredentials, true);
+            assert.deepEqual(this.headers, headers);
+            const page = optional ? Number(body.SessionId.split('-').at(-1)) : body.Params.PageParams.Page;
+            assert.deepEqual(body, optional ? optionalBody(page) : requiredBody(page));
+            assert.ok(page === 1 || !empty && page === 2, `unexpected list page ${page}`);
+            requests.push([optional ? 'optional' : 'required', page]);
+            const id = String(page);
+            const pagination = { page, pageSize: 1 };
+            const data = optional ? {
+                adGoodsMap: { [id]: [{ ...product, sellNum: page }] },
+                adId2PairsMap: { [id]: { [product.id]: ['test-uid'] } },
+                supplementalField: `补充列表返回字段 ${page}`,
+                pagination
+            } : {
+                adInfos: empty ? [] : [{ id, advId: account, name: `计划 ${page}` }],
+                adStatsMap: empty ? {} : { [id]: { metrics: { statCostForRoi2: { value: page, valueStr: `${page}.00` } } } },
+                adGoodsMap: empty ? {} : { [id]: [product] },
+                listOnlyField: { page, value: `列表返回字段 ${page}` },
+                sessionId: empty ? '' : sessionId(page),
+                pagination
+            };
+            this.status = !optional && page === failedPage ? 503 : 200;
+            this.responseText = JSON.stringify({ status_code: 0, data });
+            this.dispatchEvent(new Event('loadend'));
+        }
+    }
     const qc = setup({
         getElementById(id) {
-            const plan = id.slice('ad-name-'.length);
-            const uid = plan === '1' ? 'test-uid' : secondUid;
-            return { querySelectorAll: () => [element('', {
-                querySelectorAll: () => [element('抖音号')],
-                click() {
-                    drawerOpen = true;
-                    openedPlan = plan;
-                    const user = (awemeUid, name, productInfos = [product]) => ({
-                        awemeUid, awemeUserInfo: { name }, productTotalCnt: String(productInfos.length), productInfos
-                    });
-                    const stats = (value) => ({ metrics: { statCostForOverallRoi2: { value } } });
-                    respond(qc, 'aweme', { AdID: plan, Filter: { StartTime: from, EndTime: to }, PageParams: { Page: 1 } }, {
-                        adAwemeUsers: [user(uid, keyword, productsForPlan(plan)), user('external', '其他抖音号')],
-                        adAwemeUserStatsMap: { [uid]: stats(plan === '1' ? 10.01 : 3.02), external: stats(999) },
-                        pagination: { totalNum: '2' }
-                    });
-                }
-            })] };
+            assert.fail(`The top-level capture must not inspect individual plans: ${id}`);
         },
         querySelectorAll(selector) {
-            if (selector.includes('next') || selector.includes('下一页')) {
-                return [element('', { closest: () => null, click: () => planPage(2) })];
+            assert.doesNotMatch(selector, /\[role=["']?dialog|adinfo-block|下一页|next/);
+            if (selector === 'label') return [selfSelection];
+            if (selector.includes('输入抖音号名称/ID后回车搜索')) return searchByDouyin ? [nativeSearch] : [];
+            if (selector.endsWith('.aurora-qc-select-content') && resetSearch) {
+                return [element('', { dispatchEvent() {}, click() { searchOptionsOpen = true; } })];
+            }
+            if (selector === '.aurora-qc-select-item-option' && searchOptionsOpen) {
+                return [element('抖音号', { click() { searchByDouyin = ++searchOptionClicks === 2; } })];
             }
             if (selector.includes('.shop-name')) return [element(shop)];
             if (selector.includes('aria-selected')) return [element('计划视图')];
-            if (selector.includes('[role=dialog]')) return [drawer];
             return [];
         }
-    }, {}, activeJob);
-    const filter = {
-        SearchFilter: { Type: 4, Keyword: keyword },
-        AdFilter: { MarGoal: 1, StartTime: from, EndTime: to }
-    };
-    function planPage(page) {
-        const sessionId = `private-session-${page}`;
-        respond(qc, 'plans', { Params: { ...filter, PageParams: { Page: page } } }, {
-            adInfos: [{ id: String(page), advId: account }], sessionId,
-            adStatsMap: { [page]: { metrics: { statCostForRoi2: { value: page, valueStr: page + '.00' } } } }
-        });
-        respond(qc, 'planDetails', { SessionId: sessionId }, {
-            adGoodsMap: { [page]: productsForPlan(page) },
-            adId2PairsMap: { [page]: { [product.id]: [page === 1 ? 'test-uid' : secondUid] } },
-            sessionId
-        });
-    }
-    respond(qc, 'summary', filter, {
-        totalNum: '2', totalMetrics: { metrics: { statCostForRoi2: { value: 3, valueStr: '3.00' } } }
+    }, {
+        ...nativeSearchEnvironment,
+        window: {
+            XMLHttpRequest: MockXhr,
+            fetch(url) { assert.fail(`The top-level capture must reuse the page's XHR requests: ${url}`); }
+        }
     });
-    planPage(1);
-    return qc.collectProducts(activeJob, shop, account, keyword);
+    function sendNativeList(route, body) {
+        const request = new qc.page.XMLHttpRequest();
+        request.open('POST', `${origin}${qc.paths[route]}?aavid=${account}`, true);
+        request.withCredentials = true;
+        for (const [name, value] of headers) request.setRequestHeader(name, value);
+        request.send(JSON.stringify(body));
+    }
+    function initialPlans() {
+        assert.equal(selfSelected.checked, true);
+        respond(qc, 'summary', filter, {
+            totalNum: total, totalMetrics: { metrics: { statCostForRoi2: { value: empty ? 0 : 3 } } }
+        });
+        sendNativeList('plans', requiredBody(1));
+        if (!empty) sendNativeList('planOptional', optionalBody(1));
+    }
+    if (startManaged) {
+        respond(qc, 'summary', filter, { totalNum: '0' });
+        respond(qc, 'plans', { Params: { ...filter, PageParams: { Page: 1 } } }, { adInfos: [] });
+    } else {
+        initialPlans();
+    }
+    const result = await qc.collectProducts(job, shop, account, keyword);
+    assert.equal(selectionClicks, startManaged ? 1 : 0);
+    assert.equal(searchOptionClicks, resetSearch ? 2 : 0);
+    assert.deepEqual(submittedKeywords, resetSearch ? [keyword] : []);
+    assert.deepEqual(requests, empty ? [['required', 1]] : [
+        ['required', 1], ['optional', 1], ['required', 2], ['optional', 2]
+    ]);
+    return plain(result);
 }
 
-test('scans all plan pages and archives only the spend of the matching Douyin ID', async () => {
-    const result = await collectSharedProduct('test-uid');
+test('replays all Douyin search list pages without opening plans or clicking pagination', async () => {
+    const result = await capturePlanSearch();
     assert.equal(result.plansChecked, 2);
     assert.equal(result.productCount, 1);
-    assert.equal(result.products[0].spendCents, 1303);
-    assert.equal(result.planRows.length, 2);
+    assert.deepEqual(result.planRows.map(({ id }) => id), ['1', '2']);
     assert.equal(result.planRows[1].metrics.statCostForRoi2.valueStr, '2.00');
-    assert.equal(result.planRows[1].goods[0].id, '3850000000000000001');
-    assert.equal(result.planRows[1].pairs['3850000000000000001'][0], 'test-uid');
-    assert.equal(result.summary.statCostForRoi2.valueStr, '3.00');
+    assert.equal(result.planRows[1].goods[0].id, '3840801307485143351');
+    assert.equal(result.summary.statCostForRoi2.value, 3);
+    assert.deepEqual(result.listPages.map(({ page, required, optional }) => [
+        page, required.listOnlyField.value, optional.supplementalField
+    ]), [[1, '列表返回字段 1', '补充列表返回字段 1'], [2, '列表返回字段 2', '补充列表返回字段 2']]);
+    assert.deepEqual(result.products, []);
+    assert.equal(result.allProducts[0].spendCents, null);
     assert.doesNotMatch(JSON.stringify(result), /private-session-/);
 });
 
-test('rejects a ranking when one configured nickname resolves to multiple Douyin IDs', async () => {
-    await assert.rejects(collectSharedProduct('second-uid'), /重名抖音号/);
+test('archives an empty Douyin result without requesting further list pages', async () => {
+    const result = await capturePlanSearch({ empty: true });
+    assert.equal(result.plansChecked, 0);
+    assert.deepEqual(result.planRows, []);
+    assert.deepEqual(result.listPages.map(({ page }) => page), [1]);
 });
 
-test('keeps all batch plan rows but withholds ranking when a shared product spend cannot be attributed', async () => {
-    await assert.rejects(collectSharedProduct('test-uid', { shared: true }), /共用抖音号/);
+test('stops a Douyin plan capture when a replay page fails', async () => {
+    await assert.rejects(capturePlanSearch({ failedPage: 2 }), /503/);
+});
 
-    const result = await collectSharedProduct('test-uid', { shared: true, batch: true });
+test('switches from full-store management and reads the refreshed self-selected plan responses', async () => {
+    const result = await capturePlanSearch({ startManaged: true });
     assert.equal(result.plansChecked, 2);
-    assert.deepEqual(Array.from(result.planRows, (plan) => plan.id), ['1', '2']);
-    assert.equal(result.planRows[0].attributionIssue, undefined);
-    assert.match(result.planRows[1].attributionIssue, /共用抖音号/);
-    assert.deepEqual(plain(result.attributionIssues), [{ planId: '2', message: result.planRows[1].attributionIssue }]);
-    assert.equal(result.products.length, 0);
-    assert.equal(result.allProducts[0].spendCents, 1001);
+    assert.deepEqual(result.planRows.map(({ id }) => id), ['1', '2']);
+    assert.equal(result.summary.statCostForRoi2.value, 3);
+});
+
+test('reapplies the Douyin search when switching to self-selection resets the search', async () => {
+    const result = await capturePlanSearch({ startManaged: true, resetSearch: true });
+    assert.equal(result.plansChecked, 2);
+    assert.deepEqual(result.planRows.map(({ id }) => id), ['1', '2']);
 });
 
 const queueShops = [

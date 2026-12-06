@@ -23,7 +23,7 @@
   },
   "build": {
     "appId": "com.livestreaming.monitoring",
-    "productName": "LiveStreamingDataMonitoring",
+    "productName": "w-小助手",
     "files": [
       "src/**/*",
       "package.json",

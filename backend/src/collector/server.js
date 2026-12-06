@@ -130,10 +130,15 @@ class CollectorServer {
         }
         this.sseClients.clear();
 
+        const finalize = () => {
+            this.store?.qianchuan?.close?.();
+            if (callback) callback();
+        };
+
         if (this.server) {
-            this.server.close(callback);
-        } else if (callback) {
-            callback();
+            this.server.close(finalize);
+        } else {
+            finalize();
         }
     }
 

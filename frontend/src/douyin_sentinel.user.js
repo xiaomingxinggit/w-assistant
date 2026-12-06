@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         小助手
+// @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.19.0
+// @version      1.20.3
 // @description  监控抖音电商罗盘大屏，统计千川推商品视频素材和商品消耗
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
@@ -16,6 +16,9 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setValue
 // @grant        GM_getValue
+// @grant        GM_listValues
+// @grant        GM_deleteValue
+// @grant        GM_addValueChangeListener
 // @grant        GM_getResourceText
 // @grant        GM_addStyle
 // @grant        GM_registerMenuCommand
@@ -47,7 +50,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.19.0',
+        version: '1.20.3',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -2121,21 +2124,34 @@
     const prefix = 'xiaozhushou:qianchuan:v1';
     const jobKey = `${prefix}:job`;
     const settingsKey = `${prefix}:settings`;
+    const cacheGenerationKey = `${prefix}:cache-generation`;
+    const archiveKinds = new Set(['materials', 'products', 'associations']);
     const materialPageSize = 100;
-    const materialPageDelay = 300;
-    const materialRequestTimeout = 20000;
+    const pageBatchDelay = 300;
+    const replayTimeout = 20000;
     const paths = {
         material: '/ad/api/data/v1/common/statQuery',
         plans: '/ad/api/pmc/v1/uni-promotion/ad/list-required',
-        planDetails: '/ad/api/pmc/v1/uni-promotion/ad/list-optional',
-        summary: '/ad/api/pmc/v1/uni-promotion/ad/list-summary',
-        aweme: '/ad/api/pmc/v1/ad/get_ad_aweme_list',
-        products: '/ad/api/pmc/v1/ad/product/list'
+        planOptional: '/ad/api/pmc/v1/uni-promotion/ad/list-optional',
+        summary: '/ad/api/pmc/v1/uni-promotion/ad/list-summary'
     };
     const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
     const account = () => new URL(window.location.href).searchParams.get('aavid');
-    const readJob = () => JSON.parse(sessionStorage.getItem(jobKey) || 'null');
-    const writeJob = (job) => sessionStorage.setItem(jobKey, JSON.stringify(job));
+    const cacheGeneration = () => GM_getValue(cacheGenerationKey, '');
+    const readJob = () => {
+        const job = JSON.parse(sessionStorage.getItem(jobKey) || 'null');
+        if (!job) return null;
+        job.cacheGeneration ??= '';
+        if (job.cacheGeneration === cacheGeneration()) return job;
+        sessionStorage.removeItem(jobKey);
+        return null;
+    };
+    const writeJob = (job) => {
+        const generation = cacheGeneration();
+        if (!generation.endsWith(':clearing') && (job.cacheGeneration ?? generation) === generation) {
+            sessionStorage.setItem(jobKey, JSON.stringify({ ...job, cacheGeneration: generation }));
+        }
+    };
     const pendingJob = readJob();
     if (pendingJob?.shops.some((shop) => !shops.includes(shop))) sessionStorage.removeItem(jobKey);
     if (![materialPage, productPage].includes(window.location.pathname) && !readJob()) return;
@@ -2149,6 +2165,7 @@
     const records = [];
     let querySequence = 0;
     let showStatus = () => {};
+    let showToast = () => {};
     let renderArchive = () => {};
 
     function previousDay(date) {
@@ -2157,6 +2174,28 @@
 
     function archiveKey(type, shop, date, keyword = '') {
         return JSON.stringify([prefix, type, shop, date, keyword]);
+    }
+
+    function clearQianchuanCache() {
+        const nextGeneration = crypto.randomUUID();
+        GM_setValue(cacheGenerationKey, `${nextGeneration}:clearing`);
+        try {
+            sessionStorage.removeItem(jobKey);
+            records.length = 0;
+            const keys = GM_listValues().filter((key) => {
+                if (!key.startsWith(`["${prefix}",`)) return false;
+                try {
+                    const [scope, type] = JSON.parse(key);
+                    return scope === prefix && archiveKinds.has(type);
+                } catch {
+                    return false;
+                }
+            });
+            for (const key of keys) GM_deleteValue(key);
+            return keys.length;
+        } finally {
+            GM_setValue(cacheGenerationKey, nextGeneration);
+        }
     }
 
     function businessData(value) {
@@ -2218,22 +2257,6 @@
         });
     }
 
-    function archiveProducts(products, limit = Infinity) {
-        const grouped = new Map();
-        for (const { id, name, cents, planId, metrics, detailMetrics, details } of products) {
-            const product = grouped.get(id) || { id, name, details, spendCents: 0, plans: [] };
-            product.spendCents += cents;
-            product.plans.push({ id: planId, spendCents: cents, metrics, detailMetrics });
-            grouped.set(id, product);
-        }
-        const allProducts = [...grouped.values()].sort((a, b) => b.spendCents - a.spendCents || a.id.localeCompare(b.id));
-        return {
-            productCount: grouped.size,
-            products: Number.isFinite(limit) ? allProducts.slice(0, limit) : allProducts,
-            allProducts
-        };
-    }
-
     function materialFilter(body, field) {
         const filters = body.Filters?.Conditions;
         const filter = Array.isArray(filters) && filters.find((item) => item?.Field === field);
@@ -2277,7 +2300,9 @@
         GM_setValue(key, archive);
         if (!readJob()) renderArchive();
         await syncSnapshot(shop, endDate, 'associations', { collectedAt, items: [item] });
-        if (!readJob()) showStatus(item.complete ? '关联商品明细已同步' : `关联商品已同步 ${item.captured}/${total} 条`);
+        if (queryInfo.cacheGeneration === cacheGeneration() && !readJob()) {
+            showStatus(item.complete ? '关联商品明细已同步' : `关联商品已同步 ${item.captured}/${total} 条`);
+        }
     }
 
     function query(method, input, rawBody) {
@@ -2297,8 +2322,9 @@
             if (requestFrom === 'roi2-material-analysis-associated-product' && body.DataSetKey === 'roi2_product_analysis' && isPushVideo(body)) {
                 const shop = currentShop();
                 const expectedAccount = account();
-                if (!shops.includes(shop) || materialFilter(body, 'advertiser_id') !== expectedAccount) return;
-                return { path: url.pathname, account: expectedAccount, shop, body, association: true };
+                const generation = cacheGeneration();
+                if (generation.endsWith(':clearing') || !shops.includes(shop) || materialFilter(body, 'advertiser_id') !== expectedAccount) return;
+                return { path: url.pathname, account: expectedAccount, shop, body, association: true, cacheGeneration: generation };
             }
             if (body.DataSetKey !== 'roi2_video_material_analysis' || requestFrom !== 'roi2_material_list') return;
         }
@@ -2310,9 +2336,11 @@
     function record(queryInfo, status, response) {
         if (queryInfo.association) {
             if (status === 200 && String(response?.status_code) === '0' && queryInfo.account === account()
-                && queryInfo.shop === currentShop()) {
+                && queryInfo.shop === currentShop() && queryInfo.cacheGeneration === cacheGeneration()) {
                 void archiveAssociation(queryInfo, response).catch((error) => {
-                    if (!readJob()) showStatus(`关联商品明细处理失败 · ${error.message}`, true);
+                    if (queryInfo.cacheGeneration === cacheGeneration() && !readJob()) {
+                        showStatus(`关联商品明细处理失败 · ${error.message}`, true);
+                    }
                 });
             }
             return;
@@ -2323,19 +2351,24 @@
         if (records.length > 100) records.shift();
     }
 
-    function materialTemplateJob(method, input) {
+    function replayTemplateJob(method, input) {
         if (String(method).toUpperCase() !== 'POST') return;
         const job = readJob();
-        if (job?.type !== 'materials') return;
+        if (!job) return;
         try {
             const url = new URL(input, window.location.href);
             const advertiser = url.searchParams.get('aavid');
-            if (url.origin === origin && url.pathname === paths.material && advertiser && advertiser === account()) return job.id;
+            if (url.origin !== origin || !advertiser || advertiser !== account()) return;
+            const phase = collectionPhase(job);
+            if ((phase === 'materials' && url.pathname === paths.material)
+                || (phase === 'products' && [paths.plans, paths.planOptional].includes(url.pathname))) return job.id;
         } catch {}
     }
 
-    function isMaterialTemplate(info, jobId) {
-        if (info?.jobId !== jobId || info.requestFrom !== 'roi2_material_list' || !isPushVideo(info.body)) return false;
+    function isReplayTemplate(info, jobId) {
+        if (!info || info.jobId !== jobId) return false;
+        if (info.path === paths.plans || info.path === paths.planOptional) return true;
+        if (info.requestFrom !== 'roi2_material_list' || !isPushVideo(info.body)) return false;
         const { body, account: advertiser } = info;
         const filter = body.Filters.Conditions.find((item) => item?.Field === 'advertiser_id');
         return (body.aavid == null || String(body.aavid) === advertiser)
@@ -2366,7 +2399,7 @@
         xhr.open = function (method, url, ...args) {
             const result = open.call(this, method, url, ...args);
             if (!replays.has(this)) {
-                const jobId = materialTemplateJob(method, url);
+                const jobId = replayTemplateJob(method, url);
                 requests.set(this, { method, url, jobId, headers: jobId ? [] : null });
             }
             return result;
@@ -2382,7 +2415,7 @@
         xhr.send = function (body) {
             const request = requests.get(this);
             const info = request && query(request.method, request.url, body);
-            if (info && request.jobId && isMaterialTemplate(info, request.jobId)) {
+            if (info && request.jobId && isReplayTemplate(info, request.jobId)) {
                 const withCredentials = this.withCredentials;
                 const url = new URL(request.url, window.location.href).href;
                 info.replay = (nextBody) => new Promise((resolve) => {
@@ -2390,7 +2423,7 @@
                     replays.add(replay);
                     replay.open('POST', url, true);
                     replay.withCredentials = withCredentials;
-                    replay.timeout = materialRequestTimeout;
+                    replay.timeout = replayTimeout;
                     for (const [name, value] of request.headers) replay.setRequestHeader(name, value);
                     replay.addEventListener('loadend', () => resolve({ status: replay.status, response: readXhrResponse(replay) }), { once: true });
                     replay.send(nextBody);
@@ -2406,7 +2439,7 @@
         pageWindow.fetch = function (input, options) {
             const url = input?.url ?? input;
             const method = options?.method ?? input?.method;
-            const jobId = materialTemplateJob(method, url);
+            const jobId = replayTemplateJob(method, url);
             let snapshot;
             if (jobId) {
                 try { snapshot = new pageWindow.Request(input?.clone?.() ?? input, options); } catch {}
@@ -2416,11 +2449,12 @@
                 const receiver = this;
                 const result = readFetchResult(pending);
                 snapshot.clone().text().then(async (body) => {
+                    if (readJob()?.id !== jobId) return;
                     const info = query(method, url, body);
                     if (!info) return;
-                    if (isMaterialTemplate(info, jobId)) {
+                    if (isReplayTemplate(info, jobId)) {
                         info.replay = (nextBody) => readFetchResult(fetch.call(receiver, snapshot.clone(), {
-                            body: nextBody, signal: pageWindow.AbortSignal.timeout(materialRequestTimeout)
+                            body: nextBody, signal: pageWindow.AbortSignal.timeout(replayTimeout)
                         }));
                     }
                     const { status, response } = await result;
@@ -2445,16 +2479,16 @@
         throw new Error(`等待${label}超时`);
     }
 
-    function responseFor(job, path, matches, after = 0, timeout) {
-        return waitFor(job, () => {
-            const result = records.findLast((entry) => entry.path === path && entry.jobId === job.id
-                && entry.account === account() && entry.sequence > after && matches(entry.body, entry));
-            if (!result) return;
-            if (result.status !== 200 || String(result.response?.status_code) !== '0' || !result.response.data) {
-                throw new Error(`千川查询失败（HTTP ${result.status || '无响应'}），请检查登录状态后重试`);
-            }
-            return result.response.data;
-        }, '千川返回数据', timeout);
+    function planResponseData(result) {
+        if (result.status !== 200 || String(result.response?.status_code) !== '0' || !result.response.data) {
+            throw new Error(`千川查询失败（HTTP ${result.status || '无响应'}），请检查登录状态后重试`);
+        }
+        return result.response.data;
+    }
+
+    function waitForPlanResponse(job, path, matches, after, timeout) {
+        return waitFor(job, () => records.findLast((entry) => entry.path === path && entry.jobId === job.id
+            && entry.account === account() && entry.sequence > after && matches(entry.body)), '千川返回数据', timeout);
     }
 
     function visible(element) {
@@ -2502,14 +2536,6 @@
         return number;
     }
 
-    function nextPage(root, selector = 'li[title="下一页"] button') {
-        const button = find(selector, root);
-        if (!button || button.disabled || button.closest('[aria-disabled="true"], .main-vmok-plugin-page-turner__item--disabled')) {
-            throw new Error('千川分页提前结束，已保留原有归档');
-        }
-        button.click();
-    }
-
     async function collectMaterials(job, shop, expectedAccount, endDate, explicitStartDate) {
         const toDate = endDate || job.endDate || job.date;
         const fromDate = explicitStartDate || job.startDate || (toDate.slice(0, 8) + '01');
@@ -2518,11 +2544,29 @@
         const tab = await waitFor(job, () => exact('[role=tab]', '视频素材'), '视频素材标签');
         if (tab.getAttribute('aria-selected') !== 'true') tab.click();
         const radio = await waitFor(job, () => exact('label', '推商品'), '推商品筛选');
-        if (!radio.querySelector('input')?.checked) radio.click();
 
-        const template = await waitFor(job, () => records.findLast((entry) => entry.replay
+        const findTemplate = () => records.findLast((entry) => entry.replay
             && entry.jobId === job.id && entry.account === expectedAccount
-            && entry.status === 200 && String(entry.response?.status_code) === '0'), '当前店铺的素材请求模板');
+            && entry.status === 200 && String(entry.response?.status_code) === '0');
+
+        let template = findTemplate();
+        if (!template) {
+            if (!radio.querySelector('input')?.checked) {
+                radio.click();
+            } else {
+                await new Promise((resolve) => setTimeout(resolve, 1200));
+                template = findTemplate();
+                if (!template) {
+                    const liveRadio = exact('label', '推直播间');
+                    if (liveRadio) {
+                        liveRadio.click();
+                        await new Promise((resolve) => setTimeout(resolve, 250));
+                        radio.click();
+                    }
+                }
+            }
+            if (!template) template = await waitFor(job, findTemplate, '当前店铺的素材请求模板');
+        }
 
         const baseRequest = {
             ...template.body,
@@ -2570,10 +2614,87 @@
                     rows.push(...pageRows);
                 }
                 showStatus(`${shop} · 素材 ${rows.length}/${count}`);
-                if (i + concurrency < offsets.length) await new Promise((resolve) => setTimeout(resolve, materialPageDelay));
+                if (i + concurrency < offsets.length) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
             }
         }
+        if (job.type === 'batch' && rows.length) {
+            await collectMaterialAssociations(job, shop, expectedAccount, fromDate, toDate, rows, template, concurrency);
+        }
         return { startDate: fromDate, endDate: toDate, rows, total, totals };
+    }
+
+    const assocMetrics = [
+        'stat_cost_for_roi2', 'total_pay_order_gmv_for_roi2', 'total_prepay_and_pay_order_roi2',
+        'total_cost_per_pay_order_for_roi2', 'total_prepay_and_pay_settle_roi2_1h',
+        'total_order_settle_amount_for_roi2_1h', 'total_order_settle_count_for_roi2_1h',
+        'total_cost_per_pay_order_settle_for_roi2_1h', 'total_refund_order_gmv_for_roi2_1h_rate',
+        'stat_cost_for_overall_roi2', 'total_prepay_and_pay_settle_overall_roi2_1h',
+        'total_cost_per_pay_order_settle_for_overall_roi2_1h', 'shop_estimated_comission_cost'
+    ];
+
+    async function collectMaterialAssociations(job, shop, expectedAccount, fromDate, toDate, rows, template, concurrency) {
+        const candidates = rows
+            .filter((r) => r?.Dimensions?.material_id?.Value && Number(r?.Metrics?.material_related_product_cnt?.Value || 0) > 0)
+            .slice()
+            .sort((a, b) => Number(b?.Metrics?.stat_cost_for_roi2?.Value || 0) - Number(a?.Metrics?.stat_cost_for_roi2?.Value || 0))
+            .slice(0, 30);
+        if (!candidates.length) return;
+        const key = archiveKey('associations', shop, job.date || toDate);
+        const existing = GM_getValue(key, null);
+        const merged = new Map((existing?.items ?? []).map((item) => [`${item.id}|${item.startDate}|${item.endDate}`, item]));
+        const collectedAt = new Date().toISOString();
+        let done = 0;
+        for (let i = 0; i < candidates.length; i += concurrency) {
+            const batch = candidates.slice(i, i + concurrency);
+            showStatus(`${shop} · 获取关联商品 ${done}/${candidates.length}`);
+            const results = await Promise.all(batch.map(async (row) => {
+                const id = String(row.Dimensions.material_id.Value);
+                const name = String(row.Dimensions.material_name_v2?.Value || id);
+                const payload = {
+                    StartTime: dateStart(fromDate),
+                    EndTime: dateEnd(toDate),
+                    refer: template.body.refer || '',
+                    DataSetKey: 'roi2_product_analysis',
+                    Metrics: assocMetrics,
+                    Dimensions: ['qianchuan_product_id', 'qianchuan_product_name', 'qianchuan_product_image'],
+                    Filters: {
+                        ConditionRelationshipType: 1,
+                        Conditions: [
+                            { Field: 'advertiser_id', Operator: 7, Values: [expectedAccount] },
+                            { Field: 'marketing_goal', Operator: 7, Values: ['1'] },
+                            { Field: 'adlab_mode_fork', Operator: 7, Values: ['1'] },
+                            { Field: 'material_type', Operator: 7, Values: ['3'] },
+                            { Field: 'material_id', Operator: 7, Values: [id] }
+                        ]
+                    },
+                    OrderBy: [{ Field: 'stat_cost_for_roi2', Type: 2 }],
+                    PageParams: { Offset: '0', Limit: '50' },
+                    reqFrom: 'roi2-material-analysis-associated-product'
+                };
+                try {
+                    verifyShop(job, shop, expectedAccount);
+                    const { status, response } = await template.replay(JSON.stringify(payload));
+                    if (status !== 200 || String(response?.status_code) !== '0') return null;
+                    const stats = response.data?.StatsData;
+                    const total = Number(stats?.TotalCount || 0);
+                    const associatedProducts = (stats?.Rows || []).map((r) => statRow(r, 'qianchuan_product_id', 'qianchuan_product_name'));
+                    return {
+                        id, startDate: fromDate, endDate: toDate, name,
+                        associatedProducts, total, captured: associatedProducts.length,
+                        complete: associatedProducts.length >= total, summary: statSummary(stats), collectedAt
+                    };
+                } catch {
+                    return null;
+                }
+            }));
+            for (const item of results) {
+                if (item) merged.set(`${item.id}|${item.startDate}|${item.endDate}`, item);
+            }
+            done += batch.length;
+            if (i + concurrency < candidates.length) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
+        }
+        const items = [...merged.values()];
+        if (items.length) GM_setValue(key, { collectedAt, items });
     }
 
     function jobRange(job) {
@@ -2587,7 +2708,80 @@
         const period = filter?.DataTimeRange ?? filter;
         const { startDate, endDate } = jobRange(job);
         return params?.SearchFilter?.Type === 4 && params.SearchFilter.Keyword === keyword
-            && filter?.MarGoal === 1 && period?.StartTime === dateStart(startDate) && period?.EndTime === dateEnd(endDate);
+            && filter?.MarGoal === 1 && Number(filter.UniPromShopFilter?.UniPromShopView) === 1
+            && period?.StartTime === dateStart(startDate) && period?.EndTime === dateEnd(endDate);
+    }
+
+    async function ensureProductSelfSelection(job) {
+        const findLabel = () => exact('label', '商品自选');
+        const radioSelector = 'input[type="radio"]';
+        const label = await waitFor(job, () => {
+            const control = findLabel();
+            return control?.querySelector(radioSelector) && control;
+        }, '商品自选控件');
+        if (label.querySelector(radioSelector).checked) return 0;
+        const sequence = querySequence;
+        label.click();
+        await waitFor(job, () => findLabel()?.querySelector(radioSelector)?.checked, '商品自选选中');
+        return sequence;
+    }
+
+    function submitPlanSearch(input, keyword) {
+        const valueSetter = Object.getOwnPropertyDescriptor(pageWindow.HTMLInputElement?.prototype || {}, 'value')?.set;
+        if (valueSetter) valueSetter.call(input, keyword);
+        else input.value = keyword;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', {
+            bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
+        }));
+    }
+
+    async function searchPlansByDouyin(job, keyword) {
+        const wrap = '.aurora-qc-promotion-more-filter-select-input-wrap';
+        const searchInput = () => find(`${wrap} input[placeholder="输入抖音号名称/ID后回车搜索"]`);
+        const douyinOption = () => exact('.aurora-qc-select-item-option', '抖音号');
+        let input = searchInput();
+        for (let attempt = 0; !input && attempt < 2; attempt++) {
+            let option = douyinOption();
+            if (!option) {
+                const select = await waitFor(job, () => find(`${wrap} .aurora-qc-select-content`), '计划搜索类型');
+                select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+                select.click();
+                option = await waitFor(job, douyinOption, '抖音号搜索选项');
+            }
+            option.click();
+            input = await waitFor(job, searchInput, '抖音号搜索框', attempt === 0 ? 1500 : 20000).catch((error) => {
+                if (attempt !== 0 || readJob()?.id !== job.id) throw error;
+                return null;
+            });
+        }
+        if (input.value === keyword) {
+            const clear = find(`${wrap} button.aurora-qc-input-clear-icon:not(.aurora-qc-input-clear-icon-hidden)`);
+            if (clear) clear.click();
+            else submitPlanSearch(input, '');
+            input = await waitFor(job, () => {
+                const field = searchInput();
+                return field && field.value !== keyword && field;
+            }, '重置抖音号搜索框');
+        }
+        const sequence = querySequence;
+        submitPlanSearch(input, keyword);
+        return sequence;
+    }
+
+    async function prepareProductQuery(job, keyword) {
+        await waitFor(job, () => find('[role=tab][id$="-tab-plan"][aria-selected="true"]'), '计划视图');
+        const after = await ensureProductSelfSelection(job);
+        const observed = await waitFor(job, () => {
+            const target = records.filter((entry) => entry.jobId === job.id && entry.account === account() && entry.sequence > after);
+            return target.some((entry) => entry.path === paths.summary && planFilter(entry.body, job, keyword))
+                && target.some((entry) => entry.path === paths.plans && planFilter(entry.body.Params, job, keyword)
+                    && Number(entry.body.Params?.PageParams?.Page) === 1);
+        }, '商品自选抖音号计划请求', 3000).catch((error) => {
+            if (readJob()?.id !== job.id) throw error;
+            return false;
+        });
+        return observed ? after : searchPlansByDouyin(job, keyword);
     }
 
     function buildPage(job, expectedAccount, keyword) {
@@ -2605,128 +2799,6 @@
             });
         }
         return url;
-    }
-
-    function findPlanBlock(id, label) {
-        if (!/^\d+$/.test(id)) return;
-        const row = document.getElementById(`ad-name-${id}`);
-        return row && [...row.querySelectorAll('.aurora-qc-promotion-product-adinfo-block')]
-            .find((item) => visible(item) && exact('[class*="arrow-name-title-text"]', label, item));
-    }
-
-    function aliases(info) {
-        return [info?.awemeUid, info?.id, info?.shortId, info?.uniqueId, info?.showId, info?.name]
-            .filter((value) => typeof value === 'string' && value).map((value) => value.trim().toLowerCase());
-    }
-
-    function spendFromMetrics(metrics) {
-        if (metrics == null) return 0;  // 千川对无投放数据的行不返回指标对象。
-        const value = (metrics.statCostForRoi2 ?? metrics.statCostForOverallRoi2)?.value;
-        if (!Number.isFinite(value) || value < 0) throw new Error('千川明细缺少有效的整体消耗');
-        return Math.round(value * 100);
-    }
-
-    function metricValues(metrics) {
-        return Object.fromEntries(Object.entries(metrics || {}).flatMap(([key, value]) => {
-            if (typeof value?.valueStr === 'string') return [[key, value.valueStr]];
-            return Number.isFinite(value?.value) ? [[key, value.value]] : [];
-        }));
-    }
-
-    async function detailPages(job, planId, type, after, dialog) {
-        const users = type === 'aweme';
-        const results = [];
-        let page = 1;
-        let total;
-        let read = 0;
-        const { startDate, endDate } = jobRange(job);
-        do {
-            const data = await responseFor(job, paths[type], (body) => {
-                const queryDate = users ? body.Filter?.StartTime : body.startTime;
-                const queryEnd = users ? body.Filter?.EndTime : body.endTime;
-                const requestPage = users ? body.PageParams?.Page : body.page;
-                return String(users ? body.AdID : body.adId) === planId && queryDate === dateStart(startDate)
-                    && queryEnd === dateEnd(endDate) && Number(requestPage) === page;
-            }, after);
-            const count = parseCount(data.pagination?.totalNum, '明细总数');
-            const rows = (users ? data.adAwemeUsers : data.adProductInfos) ?? (count === 0 ? [] : null);
-            if ((total !== undefined && total !== count) || !Array.isArray(rows) || read + rows.length > count || (!rows.length && read < count)) {
-                throw new Error(`计划 ${planId} 的明细分页未读完整`);
-            }
-            total = count;
-            read += rows.length;
-            for (const row of rows) results.push({ row, data });
-            if (read < total) {
-                after = querySequence;
-                page++;
-                nextPage(dialog, 'li:has(.main-vmok-plugin-page-turner__next-icon)');
-            }
-        } while (read < total);
-        return results;
-    }
-
-    const closeDrawer = '[role="button"]:has(iconpark-icon[name="oc-icon-close"])';
-
-    function unresolvedProductAttribution(job, uid, message) {
-        if (job.type !== 'batch') throw new Error(message);
-        return { uid, products: [], attributionIssue: message };
-    }
-
-    async function planProducts(job, planId, keyword) {
-        const start = querySequence;
-        const link = await waitFor(job, () => findPlanBlock(planId, '抖音号'), '计划抖音号明细');
-        link.click();
-        const drawer = await waitFor(job, () => find(`[role=dialog]:has(${closeDrawer})`), '计划详情');
-        try {
-            const users = await detailPages(job, planId, 'aweme', start, drawer);
-            const matching = users.filter(({ row }) => aliases(row.awemeUserInfo).includes(keyword) || aliases(row).includes(keyword));
-            if (!matching.length) return null;
-            if (matching.length !== 1 || !matching[0].row.awemeUid) throw new Error('多个抖音号匹配，请使用明确的抖音号或 ID');
-            const { row, data } = matching[0];
-            const uid = row.awemeUid;
-            const count = parseCount(row.productTotalCnt, '抖音号关联商品数');
-            if (count === 0) return { uid, products: [] };
-            const metrics = data.adAwemeUserStatsMap?.[uid]?.metrics;
-            const linked = row.productInfos ?? [];
-            if (count === new Set(linked.map((product) => product.id)).size && linked.length === count
-                && (count === 1 || spendFromMetrics(metrics) === 0)) {
-                return { uid, products: linked.map((product) => productContribution(product, planId, count === 1 ? metrics : undefined)) };
-            }
-
-            const beforeProducts = querySequence;
-            const tab = await waitFor(job, () => exact('[role=tab]', '商品', drawer), '计划商品标签');
-            tab.click();
-            const detail = await detailPages(job, planId, 'products', beforeProducts, drawer);
-            const related = new Set((row.productInfos || []).map((product) => product.id));
-            const accountAliases = new Set([uid, ...aliases(row.awemeUserInfo)].map((value) => value.toLowerCase()));
-            const products = [];
-            for (const { row: product } of detail) {
-                const accounts = product.awemeUsers || [];
-                const belongs = related.has(product.productInfo?.id) || accounts.some((user) =>
-                    aliases(user).concat(aliases(user.awemeUserInfo)).some((value) => accountAliases.has(value)));
-                if (!belongs) continue;
-                if (parseCount(product.awemeUserTotalCnt, '商品关联抖音号数') !== 1) {
-                    return unresolvedProductAttribution(job, uid, `计划 ${planId} 有多个商品和共用抖音号，千川未提供可归属的商品消耗`);
-                }
-                products.push(productContribution(product.productInfo, planId, product.materialStatsMap));
-            }
-            if (products.length !== count || new Set(products.map((product) => product.id)).size !== count) {
-                return unresolvedProductAttribution(job, uid, `计划 ${planId} 的商品和抖音号关联不完整`);
-            }
-            return { uid, products };
-        } finally {
-            find(closeDrawer, drawer)?.click();
-            if (readJob()?.id === job.id) await waitFor(job, () => !visible(drawer), '关闭计划明细', 3500);
-        }
-    }
-
-    function productContribution(product, planId, metrics) {
-        if (typeof product?.id !== 'string' || !/^\d+$/.test(product.id)) throw new Error(`计划 ${planId} 缺少可核验的商品 ID`);
-        return {
-            id: product.id, name: businessData(product.name || product.id), planId,
-            cents: spendFromMetrics(metrics), metrics: metricValues(metrics),
-            details: businessData(product), detailMetrics: businessData(metrics ?? {})
-        };
     }
 
     function planSnapshot(plan, required, optional) {
@@ -2747,56 +2819,92 @@
 
     async function collectProducts(job, shop, expectedAccount, keyword) {
         showStatus(`${shop} · 按抖音号查询计划`);
-        const summary = await responseFor(job, paths.summary, (body) => planFilter(body, job, keyword));
+        const after = await prepareProductQuery(job, keyword);
+        verifyShop(job, shop, expectedAccount);
+        const summary = planResponseData(await waitForPlanResponse(job, paths.summary, (body) => planFilter(body, job, keyword), after));
         const total = parseCount(summary.totalNum, '计划总数');
-        const plans = new Set();
+        const template = await waitForPlanResponse(job, paths.plans, (body) => planFilter(body.Params, job, keyword)
+            && Number(body.Params?.PageParams?.Page) === 1, after);
+        const first = planResponseData(template);
+        const pageSize = parseCount(template.body.Params.PageParams.PageSize, '计划每页条数');
+        if (!pageSize) throw new Error('千川未返回有效的计划每页条数');
+        const pageCount = Math.max(1, Math.ceil(total / pageSize));
+        const concurrency = Math.max(1, Math.min(10, Number(job.concurrency) || 1));
+        let optionalTemplate;
+        if (total && first.sessionId) {
+            optionalTemplate = await waitForPlanResponse(job, paths.planOptional, (body) =>
+                (body.SessionId ?? body.SessionID) === first.sessionId, after, 2500).catch((error) => {
+                if (error.message !== '等待千川返回数据超时') throw error;
+            });
+        }
+
+        const planIds = new Set();
         const planRows = [];
-        const collected = [];
-        let uid;
-        let page = 1;
-        let after = 0;
-        await waitFor(job, () => find('[role=tab][id$="-tab-plan"][aria-selected="true"]'), '计划视图');
-        do {
-            const data = await responseFor(job, paths.plans, (body) => planFilter(body.Params, job, keyword)
-                && Number(body.Params?.PageParams?.Page) === page, after);
-            const rows = data.adInfos ?? (total === 0 ? [] : null);
-            if (!Array.isArray(rows) || plans.size + rows.length > total || !rows.length && plans.size < total) {
-                throw new Error('计划列表分页未读完整');
-            }
-            let optional;
-            if (rows.length && data.sessionId) {
-                optional = await responseFor(job, paths.planDetails, (body) =>
-                    (body.SessionId ?? body.SessionID) === data.sessionId, after, 2500).catch(() => null);
+        const products = new Map();
+        const listPages = [];
+
+        function storePage(page, required, optional) {
+            verifyShop(job, shop, expectedAccount);
+            const rows = required.adInfos ?? (total === 0 ? [] : null);
+            const expectedRows = Math.min(pageSize, total - (page - 1) * pageSize);
+            if (!Array.isArray(rows) || rows.length !== expectedRows
+                || (required.pagination?.page != null && Number(required.pagination.page) !== page)) {
+                throw new Error(`计划列表第 ${page} 页数据不完整`);
             }
             for (const plan of rows) {
-                verifyShop(job, shop, expectedAccount);
-                if (plans.has(plan.id) || plan.advId !== expectedAccount) throw new Error('计划分页重复或所属账户发生变化');
-                plans.add(plan.id);
-                const planRow = planSnapshot(plan, data, optional);
-                planRows.push(planRow);
-                showStatus(`${shop} · 核对计划 ${plans.size}/${total}`);
-                const result = await planProducts(job, plan.id, keyword.toLowerCase());
-                if (!result) continue;
-                if (uid && uid !== result.uid) throw new Error('发现重名抖音号，请使用抖音号 ID 重新采集');
-                uid = result.uid;
-                if (result.attributionIssue) planRow.attributionIssue = result.attributionIssue;
-                collected.push(...result.products);
+                if (typeof plan?.id !== 'string' || !/^\d+$/.test(plan.id)
+                    || planIds.has(plan.id) || String(plan.advId) !== expectedAccount) {
+                    throw new Error('计划分页重复或所属账户发生变化');
+                }
+                planIds.add(plan.id);
+                const row = planSnapshot(plan, required, optional);
+                planRows.push(row);
+                for (const item of row.goods) {
+                    if (typeof item?.id !== 'string' || !item.id) continue;
+                    const product = products.get(item.id) || {
+                        id: item.id, name: item.name || item.id, details: item, spendCents: null, plans: []
+                    };
+                    if (product.plans.at(-1)?.id !== row.id) product.plans.push({ id: row.id, name: row.name });
+                    products.set(item.id, product);
+                }
             }
-            if (plans.size < total) {
-                after = querySequence;
-                page++;
-                nextPage(document, 'li[title="下一页"]:not([aria-disabled="true"]) button');
-            }
-        } while (plans.size < total);
-        if (total && collected.length === 0 && !uid) throw new Error(`未核验到抖音号「${keyword}」，请检查名称或改用 ID`);
-        const attributionIssues = planRows.filter((plan) => plan.attributionIssue)
-            .map((plan) => ({ planId: plan.id, message: plan.attributionIssue }));
-        const ranking = archiveProducts(collected);
-        if (attributionIssues.length) ranking.products = [];
+            listPages.push({ page, required: businessData(required), ...(optional && { optional: businessData(optional) }) });
+        }
+
+        async function replay(result, body) {
+            verifyShop(job, shop, expectedAccount);
+            if (typeof result.replay !== 'function') throw new Error('未监听到可复用的计划列表请求，请继续任务重试');
+            const response = await result.replay(JSON.stringify(body));
+            verifyShop(job, shop, expectedAccount);
+            return planResponseData(response);
+        }
+
+        async function fetchPage(page) {
+            const { Params } = template.body;
+            const required = await replay(template, {
+                ...template.body, Params: { ...Params, PageParams: { ...Params.PageParams, Page: page } }
+            });
+            const optional = optionalTemplate && required.sessionId
+                ? await replay(optionalTemplate, {
+                    ...optionalTemplate.body, SessionId: required.sessionId, SessionID: required.sessionId
+                })
+                : undefined;
+            return { page, required, optional };
+        }
+
+        storePage(1, first, optionalTemplate && planResponseData(optionalTemplate));
+        showStatus(`${shop} · 采集计划 ${planIds.size}/${total}`);
+        for (let start = 2; start <= pageCount; start += concurrency) {
+            const pages = Array.from({ length: Math.min(concurrency, pageCount - start + 1) }, (_, index) => start + index);
+            const batch = await Promise.all(pages.map(fetchPage));
+            for (const { page, required, optional } of batch) storePage(page, required, optional);
+            showStatus(`${shop} · 采集计划 ${planIds.size}/${total}`);
+            if (start + concurrency <= pageCount) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
+        }
         return {
-            ...ranking, plansChecked: plans.size,
-            ...(attributionIssues.length ? { attributionIssues } : {}),
-            planRows, summary: businessData(summary.totalMetrics?.metrics ?? {})
+            plansChecked: planIds.size, planRows, productCount: products.size,
+            products: [], allProducts: [...products.values()],
+            summary: businessData(summary.totalMetrics?.metrics ?? {}), listPages
         };
     }
 
@@ -2843,7 +2951,8 @@
     }
 
     function resetBatchShop(job) {
-        job.phase = 'materials';
+        const order = job.phaseOrder || ['materials', 'products'];
+        job.phase = order[0];
         job.materialCollectedAt = '';
         job.productCollectedAt = '';
         job.materialSynced = false;
@@ -2853,49 +2962,68 @@
     async function run(job) {
         if (job.paused) return;
         const batch = job.type === 'batch';
+        const order = job.phaseOrder || ['materials', 'products'];
         while (job.shopIndex < job.shops.length) {
             const shop = job.shops[job.shopIndex];
             const keyword = job.accounts[shop] || '';
             const phase = collectionPhase(job);
             const material = phase === 'materials';
+            const firstPhase = order[0];
+            const isFirst = phase === firstPhase;
             const materialDate = job.materialDate ?? job.date;
             const date = material ? materialDate : job.date;
             const key = archiveKey(phase, shop, date, material ? '' : keyword);
+            const matKey = archiveKey('materials', shop, materialDate);
+            const prodKey = archiveKey('products', shop, job.date, keyword);
             const label = `${shop} · ${job.shopIndex + 1}/${job.shops.length}`;
             showStatus(batch ? `${label} · ${material ? '推商品素材' : '乘方商品计划'}` : label);
             try {
-                const savedMaterials = batch && !material ? GM_getValue(archiveKey('materials', shop, materialDate), null) : null;
-                if (batch && !material && (!savedMaterials || savedMaterials.collectedAt !== job.materialCollectedAt)) {
+                const prevPhase = order[0];
+                const savedPrev = batch && !isFirst
+                    ? GM_getValue(prevPhase === 'materials' ? matKey : prodKey, null)
+                    : null;
+                const expectedPrevAt = prevPhase === 'materials' ? job.materialCollectedAt : job.productCollectedAt;
+                if (batch && !isFirst && (!savedPrev || savedPrev.collectedAt !== expectedPrevAt)) {
                     resetBatchShop(job);
                     writeJob(job);
                     continue;
                 }
-                let archive = batch && !material && job.productCollectedAt ? GM_getValue(key, null) : null;
-                if (!archive || archive.collectedAt !== job.productCollectedAt) {
+                const expectedCurAt = material ? job.materialCollectedAt : job.productCollectedAt;
+                let archive = batch && !isFirst && expectedCurAt ? GM_getValue(key, null) : null;
+                if (!archive || archive.collectedAt !== expectedCurAt) {
                     archive = await captureStage(job, shop, phase, date, keyword, key);
                     if (!archive) return;
                 }
                 if (readJob()?.id !== job.id) return;
                 if (!batch) {
                     await syncForJob(job, shop, date, phase, archive);
-                } else if (material) {
-                    job.materialCollectedAt = archive.collectedAt;
-                    job.phase = 'products';
+                } else if (isFirst) {
+                    if (material) job.materialCollectedAt = archive.collectedAt;
+                    else job.productCollectedAt = archive.collectedAt;
+                    job.phase = order[1];
                     job.prepared = '';
                     writeJob(job);
                     renderArchive();
                     continue;
                 } else {
-                    job.productCollectedAt = archive.collectedAt;
+                    if (material) job.materialCollectedAt = archive.collectedAt;
+                    else job.productCollectedAt = archive.collectedAt;
                     writeJob(job);
                     showStatus(`${label} · 回传素材与商品计划`);
+                    const matArchive = material ? archive : savedPrev;
+                    const prodArchive = material ? savedPrev : archive;
                     if (!job.materialSynced) {
-                        await syncSnapshot(shop, materialDate, 'materials', savedMaterials);
+                        await syncSnapshot(shop, materialDate, 'materials', matArchive);
                         if (readJob()?.id !== job.id) return;
+                        const savedAssoc = GM_getValue(archiveKey('associations', shop, materialDate), null);
+                        if (savedAssoc?.items?.length) {
+                            await syncSnapshot(shop, materialDate, 'associations', savedAssoc);
+                            if (readJob()?.id !== job.id) return;
+                        }
                         job.materialSynced = true;
                         writeJob(job);
                     }
-                    await syncSnapshot(shop, date, 'products', archive);
+                    await syncSnapshot(shop, job.date, 'products', prodArchive);
                 }
             } catch (error) {
                 if (readJob()?.id !== job.id) return;
@@ -2918,7 +3046,9 @@
             renderArchive();
         }
         sessionStorage.removeItem(jobKey);
-        showStatus(job.errors.length ? job.errors.join('；') : '三家店铺采集并同步完成', job.errors.length > 0);
+        const doneMsg = job.errors.length ? job.errors.join('；') : '三家店铺采集并同步完成';
+        showStatus(doneMsg, job.errors.length > 0);
+        if (!job.errors.length) showToast('三家店铺采集完成，已自动同步到后台！');
     }
 
     function mountPanel() {
@@ -2927,7 +3057,7 @@
         const root = host.attachShadow({ mode: 'open' });
         root.innerHTML = `
             <style>
-                :host{all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483646;font:13px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f;-webkit-font-smoothing:antialiased}
+                :host{all:initial;position:fixed;top:68px;right:20px;z-index:2147483646;font:13px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f;-webkit-font-smoothing:antialiased}
                 *{box-sizing:border-box}
                 [hidden]{display:none!important}
                 button,input{font:inherit}
@@ -2938,12 +3068,14 @@
                 :focus-visible{outline:2px solid #0071e3;outline-offset:2px}
                 .toggle,.primary{background:linear-gradient(180deg,rgba(10,132,255,0.92) 0%,rgba(0,113,227,0.98) 100%);color:#fff;border-color:rgba(255,255,255,0.35);box-shadow:0 6px 18px rgba(0,113,227,0.28),inset 0 1px 0 rgba(255,255,255,0.38)}
                 .toggle:hover:not(:disabled),.primary:hover:not(:disabled){background:linear-gradient(180deg,rgba(20,140,255,0.96) 0%,rgba(0,104,212,1) 100%);box-shadow:0 8px 22px rgba(0,113,227,0.34),inset 0 1px 0 rgba(255,255,255,0.45)}
-                .toggle{display:inline-flex;align-items:center;gap:6px;margin-left:auto;border-radius:999px;padding:9px 16px;font-weight:600}
+                .toggle{display:inline-flex;align-items:center;gap:6px;margin-left:auto;border-radius:999px;padding:9px 16px;font-weight:600;cursor:grab;touch-action:none;user-select:none}
+                .toggle:active{cursor:grabbing}
                 .wrap{position:fixed;top:20px;right:20px;width:min(420px,calc(100vw - 32px));max-height:calc(100vh - 84px);overflow-y:auto;border:1px solid rgba(255,255,255,0.82);border-radius:22px;background:rgba(255,255,255,0.64);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);box-shadow:0 24px 60px rgba(15,23,42,0.14),0 4px 16px rgba(15,23,42,0.06),inset 0 1px 1.5px rgba(255,255,255,0.92)}
                 .wrap::-webkit-scrollbar{width:6px}
                 .wrap::-webkit-scrollbar-thumb{background:rgba(15,23,42,0.16);border-radius:999px}
                 .wrap::-webkit-scrollbar-track{background:transparent}
-                header{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid rgba(15,23,42,0.06);background:rgba(255,255,255,0.52);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+                header{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid rgba(15,23,42,0.06);background:rgba(255,255,255,0.52);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);cursor:grab;touch-action:none;user-select:none}
+                header:active{cursor:grabbing}
                 .header-title{display:flex;align-items:center;gap:8px}
                 .header-dot{width:8px;height:8px;border-radius:50%;background:#15803d;box-shadow:0 0 0 3px rgba(22,163,74,0.16)}
                 header strong{font-size:15px;font-weight:600;color:#1d1d1f;letter-spacing:-.01em}
@@ -2953,7 +3085,7 @@
                 fieldset{margin:0;padding:0;border:0;min-width:0;display:grid;gap:10px}
                 .card-group{background:rgba(255,255,255,0.58);border:1px solid rgba(255,255,255,0.86);border-radius:14px;padding:11px 12px;box-shadow:0 4px 18px rgba(15,23,42,0.04),inset 0 1px 0 rgba(255,255,255,0.92)}
                 .grid-range{display:grid;grid-template-columns:1fr 1fr 72px;gap:8px}
-                .shortcut-bar{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;padding:3px;border-radius:999px;background:rgba(15,23,42,0.06);border:1px solid rgba(15,23,42,0.07)}
+                .shortcut-bar{display:grid;grid-template-columns:1fr;gap:3px;padding:3px;border-radius:999px;background:rgba(15,23,42,0.06);border:1px solid rgba(15,23,42,0.07)}
                 .shortcut-btn{border:0;background:transparent;box-shadow:none;padding:5px 4px;font-size:12px;font-weight:500;border-radius:999px;color:#6e6e73}
                 .shortcut-btn:hover:not(:disabled){background:rgba(255,255,255,0.55);color:#1d1d1f;box-shadow:none}
                 .shortcut-btn[aria-pressed="true"]{background:rgba(255,255,255,0.96);color:#0071e3;font-weight:600;box-shadow:0 2px 6px rgba(15,23,42,0.10),inset 0 1px 0 rgba(255,255,255,0.95)}
@@ -2965,14 +3097,43 @@
                 .actions{display:grid;grid-template-columns:1fr 1.35fr;gap:9px}
                 .actions #batch{grid-column:1/-1}
                 .actions button{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:9px 12px}
+                .job-actions{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+                .job-actions[hidden]{display:none!important}
+                .job-actions #resume[hidden] + #stop{grid-column:1/-1}
                 .stop-btn{width:100%;color:#dc2626;border-color:rgba(239,68,68,0.28);background:rgba(254,226,226,0.68);box-shadow:0 2px 10px rgba(220,38,38,0.10),inset 0 1px 0 rgba(255,255,255,0.75)}
                 .stop-btn:hover:not(:disabled){background:rgba(254,202,202,0.82)}
+                .progress-card{background:rgba(255,255,255,0.62);border:1px solid rgba(255,255,255,0.88);border-radius:14px;padding:11px 12px;display:grid;gap:9px;box-shadow:0 4px 18px rgba(15,23,42,0.04),inset 0 1px 0 rgba(255,255,255,0.92)}
+                .progress-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+                .progress-title{font-size:12.5px;font-weight:600;color:#1d1d1f}
+                .progress-meta{display:flex;align-items:center;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
+                .progress-pct{font-weight:700;color:#0071e3}
+                .progress-pct[data-state="paused"]{color:#dc2626}
+                .progress-pct[data-state="done"]{color:#15803d}
+                .progress-track{height:6px;border-radius:999px;background:rgba(15,23,42,0.08);overflow:hidden}
+                .progress-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#0a84ff,#30d158);transition:width .28s cubic-bezier(0.22,1,0.36,1)}
+                .progress-fill[data-state="paused"]{background:linear-gradient(90deg,#f59e0b,#ef4444)}
+                .progress-fill[data-state="done"]{background:linear-gradient(90deg,#22c55e,#16a34a)}
+                .progress-shops{display:grid;gap:5px}
+                .progress-shop{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:9px;background:rgba(255,255,255,0.52);font-size:12px}
+                .progress-shop[data-state="active"]{background:rgba(0,113,227,0.08);border:1px solid rgba(0,113,227,0.18)}
+                .progress-shop[data-state="paused"]{background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.20)}
+                .progress-shop[data-state="done"]{background:rgba(22,163,74,0.08)}
+                .progress-shop-left{display:flex;align-items:center;gap:6px;min-width:0}
+                .progress-shop-dot{width:7px;height:7px;border-radius:50%;flex:none;background:rgba(15,23,42,0.22)}
+                .progress-shop[data-state="active"] .progress-shop-dot{background:#0071e3;box-shadow:0 0 0 3px rgba(0,113,227,0.18)}
+                .progress-shop[data-state="paused"] .progress-shop-dot{background:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,0.18)}
+                .progress-shop[data-state="done"] .progress-shop-dot{background:#16a34a}
+                .progress-shop-name{font-weight:500;color:#1d1d1f;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+                .progress-shop-detail{font-size:11.5px;color:#6e6e73;white-space:nowrap;font-variant-numeric:tabular-nums}
+                .progress-shop[data-state="active"] .progress-shop-detail{color:#0071e3;font-weight:500}
+                .progress-shop[data-state="paused"] .progress-shop-detail{color:#b91c1c;font-weight:500}
+                .progress-shop[data-state="done"] .progress-shop-detail{color:#15803d;font-weight:500}
                 .status{margin:0;padding:9px 12px;border-radius:12px;font-size:12.5px;background:rgba(22,163,74,0.10);color:#15803d;border:1px solid rgba(22,163,74,0.22);backdrop-filter:blur(10px);overflow-wrap:anywhere}
                 .status:empty{display:none}
                 .status[data-error]{background:rgba(239,68,68,0.10);color:#b91c1c;border-color:rgba(239,68,68,0.24)}
                 .results-section{display:grid;gap:8px}
                 .results-head{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:0 4px}
-                .results-actions{display:flex;gap:5px}
+                .results-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:5px}
                 .results-title{font-size:12.5px;font-weight:600;color:#6e6e73}
                 .export-btn{padding:5px 11px;font-size:12px;border-radius:999px;color:#1d1d1f}
                 .results{display:grid;gap:8px}
@@ -2989,6 +3150,9 @@
                 .ranking-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
                 .ranking-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
                 .ranking-spend{font-weight:600;color:#b45309;white-space:nowrap}
+                .qc-toast{position:fixed;top:22px;left:50%;transform:translateX(-50%) translateY(-8px);z-index:2147483647;display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:999px;background:rgba(255,255,255,0.88);backdrop-filter:blur(22px) saturate(180%);-webkit-backdrop-filter:blur(22px) saturate(180%);border:1px solid rgba(22,163,74,0.28);box-shadow:0 16px 40px rgba(15,23,42,0.16),inset 0 1px 0 rgba(255,255,255,0.95);color:#15803d;font-size:13px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .22s ease,transform .22s cubic-bezier(0.22,1,0.36,1)}
+                .qc-toast[data-visible="true"]{opacity:1;transform:translateX(-50%) translateY(0)}
+                .qc-toast-dot{width:8px;height:8px;border-radius:50%;background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,0.18)}
                 @media (max-width:360px){
                     .grid-range,.actions{grid-template-columns:1fr}
                 }
@@ -3007,20 +3171,30 @@
                                 <label class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="5" required></label>
                             </div>
                             <div class="shortcut-bar" role="group" aria-label="快捷时间范围">
-                                <button type="button" class="shortcut-btn" data-range="today" aria-pressed="false">今天</button>
-                                <button type="button" class="shortcut-btn" data-range="yesterday" aria-pressed="false">昨天</button>
-                                <button type="button" class="shortcut-btn" data-range="7d" aria-pressed="false">近7天</button>
-                                <button type="button" class="shortcut-btn" data-range="month" aria-pressed="true">本月</button>
+                                <button type="button" class="shortcut-btn" data-range="3d" aria-pressed="true">近3天</button>
                             </div>
                         </div>
                         <div class="actions">
                             <button type="button" class="primary" id="batch">一键采集三店</button>
-                            <button type="button" id="materials">采集所选素材</button>
-                            <button type="button" id="products">查询并归档消耗</button>
                         </div>
                     </fieldset>
-                    <button type="button" class="primary" id="resume" hidden>继续任务</button>
-                    <button type="button" id="stop" class="stop-btn" hidden>停止采集</button>
+                    <div class="job-actions" id="jobActions" hidden>
+                        <button type="button" class="primary" id="resume" hidden>继续任务</button>
+                        <button type="button" id="stop" class="stop-btn" hidden>停止采集</button>
+                    </div>
+                    <section class="progress-card" id="progressCard" aria-label="统计进度" hidden>
+                        <div class="progress-head">
+                            <span class="progress-title" id="progressTitle">采集进度</span>
+                            <div class="progress-meta">
+                                <span class="badge" id="progressBadge">采集中</span>
+                                <span class="progress-pct" id="progressPct">0%</span>
+                            </div>
+                        </div>
+                        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
+                            <div class="progress-fill" id="progressFill"></div>
+                        </div>
+                        <div class="progress-shops" id="progressShops"></div>
+                    </section>
                     <p class="status" role="status"></p>
                     <section class="results-section" aria-label="归档结果">
                         <div class="results-head">
@@ -3028,14 +3202,15 @@
                             <div class="results-actions">
                                 <button type="button" id="sync" class="export-btn">同步到后台</button>
                                 <button type="button" id="export" class="export-btn">导出本日归档</button>
+                                <button type="button" id="clearCache" class="export-btn">清除缓存</button>
                             </div>
                         </div>
-                        <label class="field"><span class="field-label">归档日期</span><input id="archiveDate" type="date" required></label>
                         <div class="results"></div>
                     </section>
                 </main>
             </section>
-            <button type="button" class="toggle" aria-expanded="false">小助手 · 千川</button>
+            <button type="button" class="toggle" aria-expanded="false">w-小助手 · 千川</button>
+            <div class="qc-toast" id="qcToast" role="status" aria-live="polite"><span class="qc-toast-dot"></span><span id="qcToastText"></span></div>
         `;
         document.body.append(host);
         const get = (id) => root.getElementById(id);
@@ -3047,9 +3222,10 @@
         const startDate = get('startDate');
         const endDate = get('endDate');
         const concurrency = get('concurrency');
-        const archiveDate = get('archiveDate');
         const shortcutBtns = [...root.querySelectorAll('.shortcut-btn')];
         let syncing = false;
+        let lastJobSnapshot = null;
+        let lastProgressDetail = '';
         const stored = GM_getValue(settingsKey, {});
         const resumed = readJob();
 
@@ -3059,11 +3235,8 @@
 
         function presetRange(key) {
             const t = today();
-            const y = yesterday();
-            if (key === 'today') return [t, t];
-            if (key === 'yesterday') return [y, y];
-            if (key === '7d') return [offsetDay(t, -6), t];
-            return [t.slice(0, 8) + '01', t];
+            if (key === '3d') return [offsetDay(t, -2), t];
+            return [offsetDay(t, -2), t];
         }
 
         function syncShortcutHighlight() {
@@ -3076,16 +3249,11 @@
         const todayStr = today();
         startDate.max = todayStr;
         endDate.max = todayStr;
-        const [defaultStart, defaultEnd] = presetRange('month');
+        const [defaultStart, defaultEnd] = presetRange('3d');
         startDate.value = resumed?.startDate || defaultStart;
         endDate.value = resumed?.endDate || resumed?.date || defaultEnd;
         concurrency.value = resumed?.concurrency || stored.concurrency || 5;
         syncShortcutHighlight();
-
-        archiveDate.max = todayStr;
-        const resumedDate = resumed?.endDate || resumed?.date;
-        archiveDate.value = resumedDate || (shops.some((shop) =>
-            GM_getValue(archiveKey('materials', shop, archiveDate.max), null)) ? archiveDate.max : endDate.value);
 
         function configuration() {
             return {
@@ -3097,11 +3265,11 @@
         function setOpen(open) {
             panel.hidden = !open;
             toggle.setAttribute('aria-expanded', String(open));
+            if (open) applySavedPos(panel, GM_getValue(`${posKey}:panel`, null));
         }
 
         function selectedArchives() {
-            const day = archiveDate.value;
-            if (!day) return [];
+            const day = today();
             const { accounts } = configuration();
             return shops.map((shop) => ({
                 shop,
@@ -3136,7 +3304,9 @@
                     const count = (materials.rows ?? materials.items).length;
                     textNode('p', `已采集素材 ${count} 条${period}`, article).className = 'metric-line';
                 }
-                if (ranking) {
+                if (Array.isArray(ranking?.listPages)) {
+                    textNode('p', `已归档 ${ranking.plansChecked} 个计划 · ${ranking.productCount} 件关联商品`, article).className = 'metric-line';
+                } else if (ranking) {
                     const rankingStatus = ranking.attributionIssues?.length
                         ? `${ranking.attributionIssues.length} 个计划的商品消耗待归属`
                         : `已全部归档 ${ranking.products.length} 件`;
@@ -3159,6 +3329,125 @@
             }
         };
 
+        function renderProgress(active, message = '', isError = false) {
+            const card = get('progressCard');
+            const titleEl = get('progressTitle');
+            const badgeEl = get('progressBadge');
+            const pctEl = get('progressPct');
+            const trackEl = get('progressTrack');
+            const fillEl = get('progressFill');
+            const shopsEl = get('progressShops');
+            if (active) {
+                lastJobSnapshot = { ...active, shops: [...(active.shops || shops)] };
+                if (message) lastProgressDetail = message;
+            }
+            const job = active || lastJobSnapshot;
+            const completed = !active && Boolean(lastJobSnapshot) && !isError && /完成/.test(message);
+            if (!job || (!active && !completed)) {
+                card.hidden = true;
+                return;
+            }
+            card.hidden = false;
+            const list = job.shops?.length ? job.shops : shops;
+            const totalShops = list.length;
+            const batch = job.type === 'batch';
+            const typeLabel = batch ? '一键采集三店' : job.type === 'materials' ? '采集所选素材' : '查询并归档消耗';
+            const state = completed ? 'done' : job.paused ? 'paused' : 'running';
+            const doneShops = completed ? totalShops : Math.min(job.shopIndex || 0, totalShops);
+
+            let sub = 0;
+            let detailText = '';
+            const matMatch = lastProgressDetail.match(/素材\s+(\d+)\/(\d+)/);
+            const planMatch = lastProgressDetail.match(/核对计划\s+(\d+)\/(\d+)/);
+            if (!completed) {
+                const order = job.phaseOrder || ['materials', 'products'];
+                const isSecond = batch && job.phase === order[1];
+                if (batch) {
+                    if (job.phase === 'products') {
+                        const base = isSecond ? 0.45 : 0.05;
+                        const span = 0.40;
+                        if (job.productCollectedAt && isSecond) {
+                            sub = 0.90;
+                            detailText = '乘方计划 · 同步后台';
+                        } else if (planMatch && Number(planMatch[2]) > 0) {
+                            sub = base + span * (Number(planMatch[1]) / Number(planMatch[2]));
+                            detailText = `乘方计划 · ${planMatch[1]}/${planMatch[2]}`;
+                        } else {
+                            sub = base;
+                            detailText = '乘方商品计划';
+                        }
+                    } else {
+                        const base = isSecond ? 0.45 : 0.05;
+                        const span = 0.40;
+                        if (matMatch && Number(matMatch[2]) > 0) {
+                            sub = base + span * (Number(matMatch[1]) / Number(matMatch[2]));
+                            detailText = `推商品素材 · ${matMatch[1]}/${matMatch[2]}`;
+                        } else {
+                            sub = base;
+                            detailText = '推商品素材';
+                        }
+                    }
+                } else if (matMatch && Number(matMatch[2]) > 0) {
+                    sub = 0.08 + 0.88 * (Number(matMatch[1]) / Number(matMatch[2]));
+                    detailText = `素材 ${matMatch[1]}/${matMatch[2]}`;
+                } else if (planMatch && Number(planMatch[2]) > 0) {
+                    sub = 0.08 + 0.88 * (Number(planMatch[1]) / Number(planMatch[2]));
+                    detailText = `计划 ${planMatch[1]}/${planMatch[2]}`;
+                } else {
+                    sub = 0.08;
+                    detailText = job.type === 'materials' ? '采集中' : '核对计划中';
+                }
+            }
+            const pct = completed
+                ? 100
+                : Math.max(4, Math.min(99, Math.round(((doneShops + sub) / Math.max(1, totalShops)) * 100)));
+
+            titleEl.textContent = `${typeLabel} · 店铺 ${Math.min(doneShops + (completed ? 0 : 1), totalShops)}/${totalShops}`;
+            badgeEl.textContent = state === 'done' ? '已完成' : state === 'paused' ? '已暂停' : '采集中';
+            badgeEl.toggleAttribute('data-active', state === 'done');
+            pctEl.textContent = `${pct}%`;
+            pctEl.setAttribute('data-state', state);
+            trackEl.setAttribute('aria-valuenow', String(pct));
+            fillEl.style.width = `${pct}%`;
+            fillEl.setAttribute('data-state', state);
+
+            shopsEl.replaceChildren();
+            list.forEach((shopName, idx) => {
+                const row = textNode('div', '', shopsEl);
+                row.className = 'progress-shop';
+                const rowState = completed || idx < doneShops
+                    ? 'done'
+                    : idx === doneShops
+                        ? (state === 'paused' ? 'paused' : 'active')
+                        : 'pending';
+                row.setAttribute('data-state', rowState);
+                const left = textNode('div', '', row);
+                left.className = 'progress-shop-left';
+                textNode('span', '', left).className = 'progress-shop-dot';
+                const nameEl = textNode('span', shopName, left);
+                nameEl.className = 'progress-shop-name';
+                const rightText = rowState === 'done'
+                    ? '已完成'
+                    : rowState === 'paused'
+                        ? `已暂停 · ${detailText}`
+                        : rowState === 'active'
+                            ? detailText
+                            : '等待中';
+                textNode('span', rightText, row).className = 'progress-shop-detail';
+            });
+        }
+
+        let toastTimer = null;
+        showToast = (message) => {
+            const toast = get('qcToast');
+            const text = get('qcToastText');
+            if (!toast || !text) return;
+            text.textContent = message;
+            toast.dataset.visible = 'true';
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { toast.dataset.visible = 'false'; }, 4500);
+        };
+
         showStatus = (message, error = false) => {
             status.textContent = message;
             status.toggleAttribute('data-error', error);
@@ -3166,8 +3455,11 @@
             const running = Boolean(active);
             controls.disabled = syncing || running;
             get('sync').disabled = controls.disabled || get('export').disabled;
+            get('clearCache').disabled = syncing;
             get('stop').hidden = !running;
             get('resume').hidden = !active?.paused;
+            get('jobActions').hidden = !running;
+            renderProgress(active, message, error);
         };
 
         async function resume(job) {
@@ -3193,17 +3485,22 @@
             GM_setValue(settingsKey, settings);
             const current = currentShop();
             const order = shops.includes(current) ? [current, ...shops.filter((shop) => shop !== current)] : shops;
-            archiveDate.max = today();
-            archiveDate.value = endDate.value;
+            const archiveDay = today();
+            const phaseOrder = location.pathname.startsWith(productPage)
+                ? ['products', 'materials']
+                : ['materials', 'products'];
             const job = {
-                id: crypto.randomUUID(), type,
-                startDate: startDate.value, endDate: endDate.value, date: endDate.value,
+                id: crypto.randomUUID(), type, cacheGeneration: cacheGeneration(),
+                startDate: startDate.value, endDate: endDate.value, date: archiveDay,
+                phaseOrder,
                 ...settings, shops: order, shopIndex: 0, prepared: '', errors: []
             };
             if (type === 'batch') {
-                job.materialDate = endDate.value;
+                job.materialDate = archiveDay;
                 resetBatchShop(job);
             }
+            lastJobSnapshot = null;
+            lastProgressDetail = '';
             writeJob(job);
             renderArchive();
             void resume(job);
@@ -3225,23 +3522,54 @@
         }
 
         get('batch').onclick = () => start('batch');
-        get('materials').onclick = () => start('materials');
-        get('products').onclick = () => start('products');
         get('resume').onclick = () => {
             const job = readJob();
             if (!job?.paused) return;
+            lastProgressDetail = '';
             job.paused = false;
             job.error = '';
             writeJob(job);
             void resume(job);
         };
         get('stop').onclick = () => {
+            lastJobSnapshot = null;
+            lastProgressDetail = '';
             sessionStorage.removeItem(jobKey);
             showStatus('已停止采集');
         };
+
+        function resetCacheView(message, error = false) {
+            lastJobSnapshot = null;
+            lastProgressDetail = '';
+            renderArchive();
+            showStatus(message, error);
+        }
+
+        function confirmClearCache() {
+            if (syncing) return;
+            if (!window.confirm('清除所有千川本地归档和采集进度？已同步到后台的数据和脚本设置会保留。')) return;
+            try {
+                const removed = clearQianchuanCache();
+                resetCacheView(`已清除 ${removed} 份千川本地归档，采集进度已重置`);
+            } catch (error) {
+                resetCacheView(`清除千川缓存失败 · ${error.message}`, true);
+            }
+        }
+
+        get('clearCache').onclick = confirmClearCache;
+        if (typeof GM_addValueChangeListener === 'function') {
+            GM_addValueChangeListener(cacheGenerationKey, (_key, _before, generation, remote) => {
+                if (remote && typeof generation === 'string' && !generation.endsWith(':clearing') && !readJob()) {
+                    records.length = 0;
+                    resetCacheView('千川本地缓存已更新');
+                }
+            });
+        }
+
         get('sync').onclick = async () => {
             if (syncing || readJob()) return;
-            const selected = archiveDate.value;
+            const selected = today();
+            const generation = cacheGeneration();
             const reports = selectedArchives();
             const errors = [];
             syncing = true;
@@ -3254,6 +3582,7 @@
                         ['associations', selected, associations]
                     ];
                     for (const [kind, day, archive] of snapshots) {
+                        if (generation !== cacheGeneration()) return;
                         if (!archive) continue;
                         try {
                             await syncSnapshot(shop, day, kind, archive);
@@ -3264,25 +3593,92 @@
                 }
             } finally {
                 syncing = false;
-                showStatus(errors.length ? errors.join('；') : '后台同步完成', errors.length > 0);
+                if (generation === cacheGeneration()) {
+                    showStatus(errors.length ? errors.join('；') : '后台同步完成', errors.length > 0);
+                } else {
+                    resetCacheView('千川本地缓存已更新');
+                }
             }
         };
         get('export').onclick = () => {
             const download = document.createElement('a');
             const blob = new Blob([JSON.stringify(selectedArchives(), null, 2)], { type: 'application/json' });
             download.href = URL.createObjectURL(blob);
-            download.download = `小助手-千川商品统计-${archiveDate.value}.json`;
+            download.download = `w-小助手-千川商品统计-${today()}.json`;
             download.click();
             setTimeout(() => URL.revokeObjectURL(download.href), 1000);
         };
-        toggle.onclick = () => setOpen(panel.hidden);
-        get('close').onclick = () => { setOpen(false); toggle.focus(); };
-        archiveDate.onchange = renderArchive;
-        endDate.addEventListener('change', () => {
-            archiveDate.value = endDate.value;
-            renderArchive();
+        let toggleDragged = false;
+        const posKey = 'qianchuanPanelPos';
+        function applySavedPos(targetEl, pos) {
+            if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) return;
+            const rect = targetEl.getBoundingClientRect();
+            const w = rect.width || (targetEl === panel ? 420 : 120);
+            const h = rect.height || (targetEl === panel ? 420 : 38);
+            const maxL = Math.max(8, window.innerWidth - w - 8);
+            const maxT = Math.max(8, window.innerHeight - h - 8);
+            targetEl.style.left = `${Math.max(8, Math.min(maxL, pos.left))}px`;
+            targetEl.style.top = `${Math.max(8, Math.min(maxT, pos.top))}px`;
+            targetEl.style.right = 'auto';
+            targetEl.style.bottom = 'auto';
+        }
+        function makeDraggable(handle, targetEl, key, onDrag) {
+            if (!handle || !targetEl) return;
+            let startX = 0, startY = 0, origLeft = 0, origTop = 0, moved = false, dragging = false;
+            handle.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0 || (handle !== targetEl && e.target.closest('button,input,a'))) return;
+                dragging = true;
+                moved = false;
+                const rect = targetEl.getBoundingClientRect();
+                startX = e.clientX;
+                startY = e.clientY;
+                origLeft = rect.left;
+                origTop = rect.top;
+                handle.setPointerCapture?.(e.pointerId);
+            });
+            handle.addEventListener('pointermove', (e) => {
+                if (!dragging) return;
+                const dx = e.clientX - startX;
+                const dy = e.clientY - startY;
+                if (!moved && Math.hypot(dx, dy) < 4) return;
+                moved = true;
+                onDrag?.(true);
+                applySavedPos(targetEl, { left: origLeft + dx, top: origTop + dy });
+            });
+            const end = (e) => {
+                if (!dragging) return;
+                dragging = false;
+                handle.releasePointerCapture?.(e.pointerId);
+                if (moved) {
+                    const rect = targetEl.getBoundingClientRect();
+                    GM_setValue(`${posKey}:${key}`, { left: rect.left, top: rect.top });
+                    setTimeout(() => onDrag?.(false), 0);
+                }
+            };
+            handle.addEventListener('pointerup', end);
+            handle.addEventListener('pointercancel', end);
+        }
+        makeDraggable(root.querySelector('header'), panel, 'panel');
+        makeDraggable(toggle, host, 'toggle', (v) => { toggleDragged = v; });
+        applySavedPos(host, GM_getValue(`${posKey}:toggle`, null));
+        window.addEventListener('resize', () => {
+            if (!panel.hidden) applySavedPos(panel, GM_getValue(`${posKey}:panel`, null));
+            applySavedPos(host, GM_getValue(`${posKey}:toggle`, null));
         });
-        if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('打开千川商品统计', () => setOpen(true));
+
+        toggle.onclick = () => {
+            if (toggleDragged) return;
+            setOpen(panel.hidden);
+            if (!panel.hidden) applySavedPos(panel, GM_getValue(`${posKey}:panel`, null));
+        };
+        get('close').onclick = () => { setOpen(false); toggle.focus(); };
+        if (typeof GM_registerMenuCommand === 'function') {
+            GM_registerMenuCommand('打开千川商品统计', () => setOpen(true));
+            GM_registerMenuCommand('清除千川缓存', () => {
+                setOpen(true);
+                confirmClearCache();
+            });
+        }
         renderArchive();
         if (resumed?.paused) {
             setOpen(true);

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>小助手后台</title>
+    <title>w-小助手后台</title>
     <style>
         :root,
         :root[data-theme="sun"],
@@ -778,7 +778,20 @@
             border-bottom: 1px solid var(--border-color);
         }
 
-        .qianchuan-header h2 { font-size: 19px; }
+        .qianchuan-header h2 { font-size: 19px; margin: 0; }
+        .qc-title-group { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+        .qc-compare-bar { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+        .qc-compare-bar[hidden] { display: none; }
+        .qc-cmp-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--pill-border); background: var(--glass-subcard-bg); font-size: 12px; font-weight: 500; color: var(--text-main); cursor: pointer; transition: all .16s ease; }
+        .qc-cmp-pill:hover { border-color: rgba(0, 113, 227, 0.35); background: var(--pill-bg); }
+        .qc-cmp-pill[aria-pressed="true"] { background: rgba(0, 113, 227, 0.10); border-color: rgba(0, 113, 227, 0.36); color: #0071e3; font-weight: 600; }
+        .qc-cmp-pill.is-total { font-weight: 600; }
+        .qc-cmp-name { color: var(--text-muted); }
+        .qc-cmp-pill[aria-pressed="true"] .qc-cmp-name { color: #0071e3; }
+        .qc-cmp-cnt { font-variant-numeric: tabular-nums; font-weight: 600; }
+        .qc-cmp-delta { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; font-variant-numeric: tabular-nums; background: rgba(15, 23, 42, 0.06); color: var(--text-muted); }
+        .qc-cmp-delta[data-dir="up"] { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+        .qc-cmp-delta[data-dir="down"] { background: rgba(239, 68, 68, 0.13); color: #dc2626; }
         .qianchuan-filters, .qianchuan-pages {
             display: flex;
             align-items: center;
@@ -797,6 +810,16 @@
             padding: 5px 9px;
             font: inherit;
             font-size: 13px;
+        }
+        .qianchuan-filters select {
+            appearance: none;
+            -webkit-appearance: none;
+            padding-right: 32px;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236e6e73' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+            background-repeat: no-repeat;
+            background-position: right 12px center;
+            background-size: 12px 12px;
+            cursor: pointer;
         }
         .qianchuan-filters input { width: min(245px, 70vw); }
         .qianchuan-filters > button { align-self: end; }
@@ -957,8 +980,21 @@
         @media (max-width: 640px) {
             .qc-modal-kv-list, .qc-modal-kpi-grid { grid-template-columns: 1fr; }
         }
-        .qianchuan-pages { padding: 12px 18px; color: var(--text-muted); font-size: 13px; }
+        .qianchuan-pages { padding: 12px 18px; color: var(--text-muted); font-size: 13px; justify-content: space-between; flex-wrap: wrap; }
         .qianchuan-pages button:disabled { opacity: .45; cursor: default; }
+        .qianchuan-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 8px 18px; border-bottom: 1px solid var(--table-border); }
+        .qianchuan-toolbar .qianchuan-status { padding: 0; min-height: 0; }
+        .qianchuan-pager { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-muted); }
+        .qianchuan-pager[hidden] { display: none; }
+        .qianchuan-page-nums { display: inline-flex; align-items: center; gap: 4px; }
+        .qianchuan-page-btn { min-width: 28px; height: 28px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--pill-border); background: var(--pill-bg); color: var(--text-main); font-size: 12px; font-weight: 500; cursor: pointer; }
+        .qianchuan-page-btn[aria-current="page"] { background: #0071e3; color: #fff; border-color: #0071e3; font-weight: 600; }
+        .qianchuan-page-btn:disabled { opacity: .45; cursor: default; }
+        .qianchuan-page-size { height: 28px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--pill-border); background: var(--pill-bg); color: var(--text-main); font-size: 12px; }
+        .qc-sort-btn { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; padding: 2px 6px; margin: -2px -6px; border-radius: 6px; font: inherit; color: inherit; cursor: pointer; transition: background-color .15s ease, color .15s ease; }
+        .qc-sort-btn:hover { background: rgba(0, 113, 227, 0.08); color: #0071e3; }
+        .qc-sort-btn[data-active="true"] { color: #0071e3; font-weight: 700; }
+        .qc-sort-ind { font-size: 11px; opacity: .75; }
 
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after {
@@ -984,7 +1020,7 @@
                 <span class="pulse-dot"></span>
                 <span>总控实时服务已就绪</span>
             </span>
-            <h1>小助手后台</h1>
+            <h1>w-小助手后台</h1>
         </div>
 
         <div class="top-actions">
@@ -1053,7 +1089,10 @@
 
         <section id="qianchuanPanel" class="qianchuan-shell" role="tabpanel" aria-labelledby="qianchuanTab" hidden>
             <div class="qianchuan-header">
-                <h2>千川推商品数据</h2>
+                <div class="qc-title-group">
+                    <h2>千川推商品数据</h2>
+                    <div class="qc-compare-bar" id="qianchuanCompareBar" role="group" aria-label="较昨日素材增减对比" hidden></div>
+                </div>
                 <div class="qianchuan-filters">
                     <label>统计日期<select id="qianchuanDate"></select></label>
                     <label>店铺<select id="qianchuanShop"></select></label>
@@ -1068,13 +1107,27 @@
                     <button type="button" data-qianchuan-view="plans" aria-pressed="false">乘方数据</button>
                 </div>
             </div>
-            <p class="qianchuan-status" id="qianchuanStatus" role="status"></p>
+            <div class="qianchuan-toolbar">
+                <p class="qianchuan-status" id="qianchuanStatus" role="status"></p>
+                <div class="qianchuan-pager" id="qianchuanPagesTop" hidden></div>
+            </div>
             <div class="qianchuan-summaries" id="qianchuanSummaries" hidden></div>
             <div class="qianchuan-results" id="qianchuanResults"></div>
             <div class="qianchuan-pages" id="qianchuanPages" hidden>
-                <button type="button" class="toggle-all-btn" id="qianchuanPrev">上一页</button>
-                <span id="qianchuanPageLabel"></span>
-                <button type="button" class="toggle-all-btn" id="qianchuanNext">下一页</button>
+                <div class="qianchuan-pager" id="qianchuanPagesNav">
+                    <button type="button" class="toggle-all-btn" id="qianchuanPrev">上一页</button>
+                    <div class="qianchuan-page-nums" id="qianchuanPageNums"></div>
+                    <button type="button" class="toggle-all-btn" id="qianchuanNext">下一页</button>
+                    <span id="qianchuanPageLabel"></span>
+                </div>
+                <label class="qianchuan-pager">每页
+                    <select class="qianchuan-page-size" id="qianchuanPageSize" aria-label="每页条数">
+                        <option value="20">20 条</option>
+                        <option value="30" selected>30 条</option>
+                        <option value="50">50 条</option>
+                        <option value="100">100 条</option>
+                    </select>
+                </label>
             </div>
         </section>
 
@@ -1091,7 +1144,7 @@
 
     <script>
         const qianchuanViews = {
-            overview: { headings: ['店铺', '商品素材', '来源 / 创建时间', '整体消耗（元）', '乘方数据'], empty: '该日期暂无千川素材归档。' },
+            overview: { headings: ['店铺', '商品素材', '来源 / 创建时间', '整体消耗（元）', '详情'], empty: '该日期暂无千川素材归档。' },
             materials: { headings: ['店铺', '商品素材', '来源 / 创建时间', '整体消耗（元）', '详情'], empty: '该日期没有推商品素材归档。' },
             auxiliary: { headings: ['店铺', '商品素材', '来源 / 创建时间', '整体消耗（元）', '详情'], empty: '该日期没有素材筛选明细。' },
             associations: { headings: ['店铺', '商品', '关联素材 / 日期', '整体消耗（元）', '详情'], empty: '该日期暂无关联商品。可在千川素材分析里打开素材的「关联商品」查看并同步。' },
@@ -1225,13 +1278,38 @@
             totalCostPerPayOrderForRoi2: '直接支付订单成本',
             totalOrderSettleAmountForRoi21H: '1 小时净成交金额',
             totalOrderRealSettleAmountForRoi21H: '1 小时实际净成交金额',
+            totalOrderSettleAmountForRoi224H: '24 小时净成交金额',
+            totalOrderRealSettleAmountForRoi224H: '24 小时实际净成交金额',
             totalOrderSettleAmountForRoi27D: '7 天净成交金额',
             totalOrderSettleAmountRateForRoi21H: '1 小时净成交金额率',
+            totalOrderSettleAmountRateForRoi224H: '24 小时净成交金额率',
             totalOrderSettleCountForRoi21H: '1 小时净成交订单数',
+            totalOrderSettleCountForRoi224H: '24 小时净成交订单数',
             totalCostPerPayOrderSettleForOverallRoi21H: '1 小时净成交综合成本',
+            totalCostPerPayOrderSettleForOverallRoi224H: '24 小时净成交综合成本',
             totalPrepayAndPaySettleOverallRoi21H: '1 小时净成交综合 ROI',
+            totalPrepayAndPaySettleOverallRoi224H: '24 小时净成交综合 ROI',
             totalRefundOrderGmvForRoi21HRate: '1 小时内退款率',
-            id: 'ID', name: '名称', budget: '预算', status: '状态', bid: '出价'
+            totalRefundOrderGmvForRoi224HRate: '24 小时内退款率',
+            total_order_settle_amount_for_roi2_24h: '24 小时净成交金额',
+            total_prepay_and_pay_settle_overall_roi2_24h: '24 小时净成交综合 ROI',
+            total_cost_per_pay_order_settle_for_overall_roi2_24h: '24 小时净成交综合成本',
+            total_refund_order_gmv_for_roi2_24h_rate: '24 小时内退款率',
+            total_prepay_and_pay_order_roi2: '整体支付 ROI',
+            totalPrepayAndPayOrderRoi2: '整体支付 ROI',
+            id: '计划 ID', name: '计划名称', budget: '日预算', budgetMode: '预算模式', status: '状态', bid: '出价',
+            advId: '千川账户 ID', adDeliveryName: '投放状态', ecpRoi2Goal: '净成交 ROI 目标',
+            externalActionName: '优化目标', deepExternalActionName: '深度优化目标',
+            startTime: '开始时间', endTime: '结束时间', createTime: '创建时间', modifyTime: '更新时间',
+            orderId: '推广单 ID', aggregateCid: '聚合计划 ID',
+            isMultiProduct: '多商品投放', isMultiAwemeUid: '多抖音号投放', autoAwemeMaterial: '自动抖音号素材',
+            boostQcpx: '极速放量', marGoal: '营销目标', promWay: '推广方式', smartBidType: '出价方式',
+            qcpxMode: '全域模式', adlabMode: '托管模式', labAdType: '全域计划类型',
+            sellNum: '销量', shopId: '店铺 ID', discountPrice: '折扣价', stockNum: '库存',
+            auditTime: '审核时间', isDepositPresale: '定金预售', doudianInPool: '抖店商品池',
+            isProductNew: '新品', isRecommended: '推荐商品', commentNum: '评价数',
+            commentGood: '好评数', commentPercent: '好评率', isBlueSea: '蓝海商品',
+            payType: '支付方式', purchasableStockNum: '可售库存', checkStatus: '审核状态'
         };
 
         function qianchuanDisplay(value) {
@@ -1313,8 +1391,12 @@
             const refresh = get('qianchuanReload');
             const status = get('qianchuanStatus');
             const summaries = get('qianchuanSummaries');
+            const compareBar = get('qianchuanCompareBar');
             const results = get('qianchuanResults');
             const pages = get('qianchuanPages');
+            const pagesTop = get('qianchuanPagesTop');
+            const pageNums = get('qianchuanPageNums');
+            const pageSizeSelect = get('qianchuanPageSize');
             const prev = get('qianchuanPrev');
             const next = get('qianchuanNext');
             const pageLabel = get('qianchuanPageLabel');
@@ -1323,13 +1405,16 @@
             const modalBody = get('qianchuanModalBody');
             const modalClose = get('qianchuanModalClose');
             const viewButtons = [...panels[1].querySelectorAll('[data-qianchuan-view]')];
-            const pageSize = 30;
+            let pageSize = 30;
             let archiveIndex = [];
             let records = [];
             let previous = [];
+            let fallbackAssociations = [];
             let view = 'overview';
             let page = 1;
+            let spendSort = 'none';
             let change = null;
+            const compareCache = new Map();
             let requestId = 0;
             let loading = false;
             let error = '';
@@ -1458,15 +1543,19 @@
                         card.append(make('p', `${fromHar ? '已抓到' : '已打开'} ${new Set(imports.map((item) => item.id)).size} 个素材的关联商品` + (partial ? ` · ${partial} 组待翻完` : '')));
                     } else {
                         const cost = qianchuanSpend(data.summary?.metrics ?? data.summary);
+                        const fromPlanList = Array.isArray(data.listPages);
                         const parts = fromHar
                             ? [`已抓 ${data.captured ?? data.plansChecked ?? 0} / ${data.total ?? '?'} 个计划`, `抓包内 ${data.productCount ?? 0} 件商品`]
-                            : [`已核对 ${data.plansChecked ?? 0} 个计划`, `${data.productCount ?? 0} 件商品的消耗已归属`];
+                            : fromPlanList
+                                ? [`已采集 ${data.listPages.length} 页，共 ${data.plansChecked ?? data.planRows?.length ?? 0} 个计划`, `列表关联 ${data.productCount ?? 0} 件商品`]
+                                : [`已核对 ${data.plansChecked ?? 0} 个计划`, `${data.productCount ?? 0} 件商品的消耗已归属`];
                         if (cost != null) parts.push(`计划汇总消耗 ${cost}`);
                         if (data.keyword) parts.push(`抖音号 ${data.keyword}`);
                         if (view === 'products' && !Array.isArray(data.allProducts)) parts.push(`此归档保存前 ${data.products?.length ?? 0} 名`);
                         card.append(make('p', parts.join(' · ')));
+                        if (fromPlanList) card.append(make('p', '列表接口提供计划级消耗，关联商品金额暂空。'));
                         if (fromHar && view === 'products') card.append(make('p', '本次抓包仅返回计划级消耗，商品金额暂空。'));
-                        if (data.attributionIssues?.length) {
+                        if (!fromPlanList && data.attributionIssues?.length) {
                             card.append(make('p', `${data.attributionIssues.length} 个计划的商品消耗待归属。商品金额为已归属的小计，计划指标已完整归档。`));
                         }
                         metricDetails(card, '计划指标汇总', data.summary?.metrics ?? data.summary);
@@ -1520,14 +1609,63 @@
                 return primary ? `基础 · ${label}` : label;
             }
 
-            function formatFieldValue(value) {
+            function formatUnixTime(sec) {
+                const n = Number(sec);
+                if (!Number.isFinite(n) || n <= 0) return n === 0 ? '不限' : String(sec);
+                const d = new Date(n * 1000);
+                if (Number.isNaN(d.getTime())) return String(sec);
+                const pad = (v) => String(v).padStart(2, '0');
+                return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+            }
+
+            function formatFieldValue(value, field = '') {
                 const shown = qianchuanDisplay(value);
                 if (shown == null || shown === '') return '—';
+                if (typeof shown === 'boolean') return shown ? '是' : '否';
                 if (typeof shown === 'object') {
-                    if (Array.isArray(shown)) return shown.length ? shown.map((v) => qianchuanDisplay(v)).join('、') : '—';
-                    return Object.entries(shown).map(([k, v]) => `${formatFieldLabel(k)}: ${qianchuanDisplay(v) ?? '—'}`).join(' · ');
+                    if (Array.isArray(shown)) return shown.length ? shown.map((v) => formatFieldValue(v)).join('、') : '—';
+                    const parts = Object.entries(shown)
+                        .map(([k, v]) => `${formatFieldLabel(k)}: ${formatFieldValue(v, k)}`)
+                        .filter(Boolean);
+                    return parts.length ? parts.join(' · ') : '—';
                 }
-                return String(shown);
+                const str = String(shown);
+                if (field === 'material_content_v2' && str.startsWith('{')) {
+                    try {
+                        const parsed = JSON.parse(str);
+                        const v = parsed?.video_info;
+                        if (v) return [v.width && v.height ? `${v.width}×${v.height}` : '', v.duration_str || ''].filter(Boolean).join(' · ') || '视频素材';
+                    } catch {}
+                }
+                if (str === '{}' || str === '[]') return '—';
+                if (/(Time|time)$/.test(field) && /^\d{9,11}$/.test(str)) return formatUnixTime(str);
+                if (field === 'budget' && /^\d+$/.test(str)) {
+                    const yuan = Number(str) / 100000;
+                    return Number.isFinite(yuan) ? `¥${yuan.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : str;
+                }
+                if (field === 'budgetMode' && (str === '0' || str === '1')) return str === '0' ? '日预算' : '总预算';
+                return str;
+            }
+
+            const planDimensionOrder = [
+                'name', 'id', 'adDeliveryName', 'advId', 'budget', 'ecpRoi2Goal',
+                'externalActionName', 'deepExternalActionName',
+                'startTime', 'endTime', 'createTime', 'modifyTime',
+                'orderId', 'aggregateCid', 'isMultiProduct', 'isMultiAwemeUid'
+            ];
+            const goodsDimensionOrder = [
+                'name', 'id', 'sellNum', 'stockNum', 'purchasableStockNum',
+                'discountPrice', 'commentPercent', 'commentNum', 'auditTime'
+            ];
+
+            function pickDimensionPairs(source, keys, prefixPairs = []) {
+                const pairs = [...prefixPairs];
+                for (const k of keys) {
+                    const v = source?.[k];
+                    if (v === undefined || v === null || v === '') continue;
+                    pairs.push([formatFieldLabel(k), formatFieldValue(v, k)]);
+                }
+                return pairs;
             }
 
             function modalSection(title, entries) {
@@ -1549,7 +1687,7 @@
                 if (!entries.length) return [];
                 const cost = [], settle = [], traffic = [], assist = [], other = [];
                 for (const [k, v] of entries) {
-                    const pair = [formatFieldLabel(k), formatFieldValue(v)];
+                    const pair = [formatFieldLabel(k), formatFieldValue(v, k)];
                     if (k.startsWith('additional_delivery_')) assist.push(pair);
                     else if (k.includes('stat_cost') || k.includes('StatCost') || k.includes('cost_per') || k.includes('CostPer') || k.includes('subsidy') || k.includes('coupon') || k.includes('comission') || k.includes('Comission')) cost.push(pair);
                     else if (k.includes('order') || k.includes('Order') || k.includes('settle') || k.includes('Settle') || k.includes('roi') || k.includes('Roi') || k.includes('refund') || k.includes('Refund')) settle.push(pair);
@@ -1557,27 +1695,70 @@
                     else other.push(pair);
                 }
                 return [
-                    ['消耗与成本', cost],
                     ['成交、ROI 与退款', settle],
+                    ['消耗与成本', cost],
                     ['商品曝光与视频互动', traffic],
                     ['追投辅助指标', assist],
                     ['其他指标', other]
                 ].map(([t, list]) => modalSection(t, list)).filter(Boolean);
             }
 
+            function materialVideoId(item) {
+                const raw = qianchuanDisplay(item?.dimensions?.material_content_v2);
+                if (typeof raw === 'string' && raw.startsWith('{')) {
+                    try { return JSON.parse(raw)?.video_info?.video_id || ''; } catch {}
+                }
+                return '';
+            }
+
+            function planMatchesMaterial(plan, itemId, videoId, productIds) {
+                const mats = plan?.materials;
+                if (Array.isArray(mats) && mats.some((m) => String(m.id ?? m.materialId ?? m) === itemId)) return true;
+                if (mats && typeof mats === 'object') {
+                    const pvm = mats.promotionVideoMaterial;
+                    if (videoId && pvm?.videoId && String(pvm.videoId) === videoId) return true;
+                    if (pvm?.materialId && String(pvm.materialId) === itemId) return true;
+                }
+                if (productIds.size && Array.isArray(plan.goods) && plan.goods.some((g) => productIds.has(String(g.id)))) return true;
+                return false;
+            }
+
             function matchedChengfangForMaterial(shopName, item, visibleRecords) {
-                const assocList = visibleRecords
+                const itemId = String(item.id ?? '');
+                const videoId = materialVideoId(item);
+                const directAssoc = visibleRecords
                     .filter((r) => r.kind === 'associations' && r.shop === shopName)
                     .flatMap((r) => r.data.items || [])
-                    .filter((m) => String(m.id) === String(item.id));
-                const productIds = new Set(assocList.flatMap((m) => (m.associatedProducts || []).map((p) => String(p.id))));
+                    .filter((m) => String(m.id) === itemId);
+                const assocList = directAssoc.length
+                    ? directAssoc
+                    : fallbackAssociations
+                        .filter((r) => r.kind === 'associations' && r.shop === shopName)
+                        .flatMap((r) => r.data.items || [])
+                        .filter((m) => String(m.id) === itemId);
                 const allPlans = qianchuanRows('plans', visibleRecords).filter((r) => r.shop === shopName);
-                const matchedPlans = allPlans.filter(({ item: plan }) => {
-                    if (Array.isArray(plan.materials) && plan.materials.some((m) => String(m.id ?? m.materialId ?? m) === String(item.id))) return true;
-                    if (productIds.size && Array.isArray(plan.goods) && plan.goods.some((g) => productIds.has(String(g.id)))) return true;
-                    return false;
-                });
-                return { assocList, matchedPlans, allPlans };
+                const productMap = new Map();
+                for (const assoc of assocList) {
+                    for (const p of assoc.associatedProducts || []) {
+                        const pid = String(p.id ?? '');
+                        if (pid && !productMap.has(pid)) productMap.set(pid, p);
+                    }
+                }
+                if (!productMap.size) {
+                    for (const { item: plan } of allPlans) {
+                        if (!planMatchesMaterial(plan, itemId, videoId, new Set())) continue;
+                        for (const g of plan.goods || []) {
+                            const gid = String(g.id ?? '');
+                            if (gid && !productMap.has(gid)) productMap.set(gid, g);
+                        }
+                    }
+                }
+                const productIds = new Set(productMap.keys());
+                const matchedPlans = productIds.size
+                    ? allPlans.filter(({ item: plan }) =>
+                        Array.isArray(plan.goods) && plan.goods.some((g) => productIds.has(String(g.id))))
+                    : [];
+                return { assocList, matchedPlans, linkedProducts: [...productMap.values()], allPlans };
             }
 
             function openDetailModal(mode, row, visibleRecords) {
@@ -1589,12 +1770,12 @@
                 modalBody.append(nameBlock);
 
                 if (mode === 'chengfang') {
-                    modalTitle.textContent = '对应乘方全部数据';
-                    const { assocList, matchedPlans } = matchedChengfangForMaterial(shopName, item, visibleRecords);
+                    modalTitle.textContent = '关联商品与乘方计划数据';
+                    const { assocList, matchedPlans, linkedProducts } = matchedChengfangForMaterial(shopName, item, visibleRecords);
                     const totalSpend = matchedPlans.reduce((acc, r) => acc + Math.max(0, qianchuanSpendNum(r.item.metrics)), 0);
                     const kpis = make('div', null, 'qc-modal-kpi-grid');
                     for (const [lbl, val, cls] of [
-                        ['素材整体消耗', qianchuanSpend(item.metrics) ?? '—', 'accent'],
+                        ['关联商品', `${linkedProducts.length} 件`, 'accent'],
                         ['关联乘方计划', `${matchedPlans.length} 个`, 'blue'],
                         ['关联计划消耗合计', matchedPlans.length ? `¥${totalSpend.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—', '']
                     ]) {
@@ -1603,15 +1784,16 @@
                         kpis.append(kpi);
                     }
                     modalBody.append(kpis);
-                    for (const assoc of assocList) {
-                        const sec = modalSection('素材关联商品汇总', Object.entries(assoc.summary?.metrics ?? assoc.summary ?? {}).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v)]));
-                        if (sec) modalBody.append(sec);
+                    if (linkedProducts.length) {
+                        const productPairs = linkedProducts.map((p, idx) => [`关联商品 #${idx + 1} ID`, p.id || '—']);
+                        const pSec = modalSection('关联商品', productPairs);
+                        if (pSec) modalBody.append(pSec);
                     }
                     if (matchedPlans.length) {
                         matchedPlans.forEach(({ item: plan }, idx) => {
                             const headerSec = make('div', null, 'qc-modal-section');
                             headerSec.append(make('div', `关联乘方计划 #${idx + 1} · ${plan.name || plan.id}`, 'qc-modal-section-title'));
-                            const info = Object.entries({ ...plan.details, ...plan.dimensions }).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v)]);
+                            const info = pickDimensionPairs({ ...plan.details, ...plan.dimensions }, planDimensionOrder);
                             if (info.length) {
                                 const kvList = make('div', null, 'qc-modal-kv-list');
                                 for (const [l, v] of info) {
@@ -1621,58 +1803,74 @@
                                 }
                                 headerSec.append(kvList);
                             }
-                            modalBody.append(headerSec, ...groupedMetricSections(plan.metrics));
+                            modalBody.append(...groupedMetricSections(plan.metrics), headerSec);
                         });
-                    } else {
+                    } else if (!linkedProducts.length) {
                         const emptySec = make('div', null, 'qc-modal-section');
-                        emptySec.append(make('div', '暂未在当前归档中匹配到该素材关联的乘方计划（可在千川打开该素材的「关联商品」并同步乘方计划后查看）。', 'qc-modal-section-title'));
+                        emptySec.append(make('div', '暂未在当前归档中匹配到该素材关联的商品或乘方计划。', 'qc-modal-section-title'));
                         modalBody.append(emptySec);
                     }
                 } else if (view === 'materials' || view === 'auxiliary' || view === 'overview') {
                     modalTitle.textContent = '商品素材完整数据';
                     const m = item.metrics || {};
+                    const settleVal = m.total_order_settle_amount_for_roi2_1h ?? m.total_order_settle_amount_for_roi2_24h ?? m.total_pay_order_gmv_include_coupon_for_roi2 ?? m.total_pay_order_gmv_for_roi2;
+                    const settleLbl = m.total_order_settle_amount_for_roi2_1h != null ? '1 小时净成交金额'
+                        : m.total_order_settle_amount_for_roi2_24h != null ? '24 小时净成交金额' : '整体支付金额';
+                    const roiVal = m.total_prepay_and_pay_settle_overall_roi2_1h ?? m.total_prepay_and_pay_settle_overall_roi2_24h ?? m.total_prepay_and_pay_order_roi2;
+                    const roiLbl = m.total_prepay_and_pay_settle_overall_roi2_1h != null ? '1 小时净成交综合 ROI'
+                        : m.total_prepay_and_pay_settle_overall_roi2_24h != null ? '24 小时净成交综合 ROI' : '整体支付 ROI';
                     const kpis = make('div', null, 'qc-modal-kpi-grid');
                     for (const [lbl, val, cls] of [
                         ['整体消耗', qianchuanSpend(m) ?? '—', 'accent'],
-                        ['1 小时净成交金额', formatFieldValue(m.total_order_settle_amount_for_roi2_1h), 'blue'],
-                        ['1 小时净成交综合 ROI', formatFieldValue(m.total_prepay_and_pay_settle_overall_roi2_1h), '']
+                        [settleLbl, formatFieldValue(settleVal), 'blue'],
+                        [roiLbl, formatFieldValue(roiVal), '']
                     ]) {
                         const kpi = make('div', null, 'qc-modal-kpi');
                         kpi.append(make('span', lbl, 'qc-modal-kpi-label'), make('span', val, `qc-modal-kpi-val ${cls}`));
                         kpis.append(kpi);
                     }
                     modalBody.append(kpis);
+                    modalBody.append(...groupedMetricSections(item.metrics));
                     const dimPairs = [
                         ['所属店铺', shopName],
-                        ...Object.entries(item.dimensions || {}).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v)]),
-                        ...Object.entries(item.fields || {}).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v)])
+                        ...Object.entries(item.dimensions || {}).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v, k)]),
+                        ...Object.entries(item.fields || {}).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v, k)])
                     ];
                     const dimSec = modalSection('素材维度信息', dimPairs);
                     if (dimSec) modalBody.append(dimSec);
-                    modalBody.append(...groupedMetricSections(item.metrics));
                 } else {
                     modalTitle.textContent = '乘方计划完整数据';
                     const m = item.metrics || {};
+                    const settle1h = m.totalOrderSettleAmountForRoi21H ?? m.total_order_settle_amount_for_roi2_1h;
+                    const settle24h = m.totalOrderSettleAmountForRoi224H ?? m.total_order_settle_amount_for_roi2_24h;
+                    const settlePay = m.totalPayOrderGmvIncludeCouponForRoi2 ?? m.totalPayOrderGmvForRoi2;
+                    const settleVal = settle1h ?? settle24h ?? settlePay;
+                    const settleLbl = settle1h != null ? '1 小时净成交金额' : settle24h != null ? '24 小时净成交金额' : '整体支付金额';
+                    const roi1h = m.totalPrepayAndPaySettleOverallRoi21H ?? m.total_prepay_and_pay_settle_overall_roi2_1h;
+                    const roi24h = m.totalPrepayAndPaySettleOverallRoi224H ?? m.total_prepay_and_pay_settle_overall_roi2_24h;
+                    const roiVal = roi1h ?? roi24h ?? m.totalPrepayAndPayOrderRoi2;
+                    const roiLbl = roi1h != null ? '1 小时净成交综合 ROI' : roi24h != null ? '24 小时净成交综合 ROI' : '整体支付 ROI';
                     const kpis = make('div', null, 'qc-modal-kpi-grid');
                     for (const [lbl, val, cls] of [
                         ['整体消耗', qianchuanSpend(m) ?? '—', 'accent'],
-                        ['1 小时净成交金额', formatFieldValue(m.totalOrderSettleAmountForRoi21H ?? m.total_order_settle_amount_for_roi2_1h), 'blue'],
-                        ['1 小时净成交综合 ROI', formatFieldValue(m.totalPrepayAndPaySettleOverallRoi21H ?? m.total_prepay_and_pay_settle_overall_roi2_1h), '']
+                        [settleLbl, formatFieldValue(settleVal), 'blue'],
+                        [roiLbl, formatFieldValue(roiVal), '']
                     ]) {
                         const kpi = make('div', null, 'qc-modal-kpi');
                         kpi.append(make('span', lbl, 'qc-modal-kpi-label'), make('span', val, `qc-modal-kpi-val ${cls}`));
                         kpis.append(kpi);
                     }
                     modalBody.append(kpis);
-                    const dimPairs = [
-                        ['所属店铺', shopName],
-                        ...Object.entries({ ...item.details, ...item.dimensions }).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v)])
-                    ];
+                    modalBody.append(...groupedMetricSections(item.metrics));
+                    const dimPairs = pickDimensionPairs(
+                        { ...item.details, ...item.dimensions },
+                        planDimensionOrder,
+                        [['所属店铺', shopName]]
+                    );
                     const dimSec = modalSection('计划与商品维度', dimPairs);
                     if (dimSec) modalBody.append(dimSec);
-                    modalBody.append(...groupedMetricSections(item.metrics));
                     for (const g of item.goods || []) {
-                        const gSec = modalSection(`关联商品 · ${g.name || g.id}`, Object.entries(g).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v)]));
+                        const gSec = modalSection(`关联商品 · ${g.name || g.id}`, pickDimensionPairs(g, goodsDimensionOrder));
                         if (gSec) modalBody.append(gSec);
                     }
                 }
@@ -1709,13 +1907,98 @@
                 tr.append(make('td', cost ?? '—', 'qianchuan-number'));
                 const last = make('td', null, 'qianchuan-number');
                 const isOverview = view === 'overview';
-                const btn = make('button', isOverview ? '查看乘方' : '详情', 'qianchuan-detail-btn');
+                const btn = make('button', isOverview ? '查看' : '详情', 'qianchuan-detail-btn');
                 btn.type = 'button';
                 btn.addEventListener('click', () => openDetailModal(isOverview ? 'chengfang' : 'detail', row, visibleRecords));
                 last.append(btn);
                 tr.append(last);
                 body.append(tr);
             }
+
+            function materialIdsOf(record) {
+                const list = record?.data?.rows ?? record?.data?.items ?? [];
+                return list.map((row) => String(row?.Dimensions?.material_id?.Value ?? row?.id ?? '')).filter(Boolean);
+            }
+
+            function shortShopLabel(name) {
+                return name.replace(/^chikoku/i, '').replace(/旗舰店$/, '') || name;
+            }
+
+            function updateCompareCache(selectedDate, currentRecs, priorRecs) {
+                if (!selectedDate) return;
+                const matCur = currentRecs.filter((r) => r.kind === 'materials');
+                if (!matCur.length) return;
+                const matPrev = priorRecs.filter((r) => r.kind === 'materials');
+                const byShop = new Map();
+                for (const rec of matCur) {
+                    const curList = rec.data?.rows ?? rec.data?.items ?? [];
+                    const prevRec = matPrev.find((p) => p.shop === rec.shop);
+                    const prevList = prevRec ? (prevRec.data?.rows ?? prevRec.data?.items ?? []) : null;
+                    let added = 0, removed = 0;
+                    if (prevRec) {
+                        const curIds = new Set(materialIdsOf(rec));
+                        const prevIds = new Set(materialIdsOf(prevRec));
+                        for (const id of curIds) if (!prevIds.has(id)) added++;
+                        for (const id of prevIds) if (!curIds.has(id)) removed++;
+                    }
+                    byShop.set(rec.shop, {
+                        shop: rec.shop,
+                        label: shortShopLabel(rec.shop),
+                        today: curList.length,
+                        yesterday: prevList ? prevList.length : null,
+                        added,
+                        removed
+                    });
+                }
+                const existing = compareCache.get(selectedDate) || new Map();
+                for (const [k, v] of byShop) existing.set(k, v);
+                compareCache.set(selectedDate, existing);
+            }
+
+            function renderCompareBar() {
+                const map = compareCache.get(date.value);
+                if (!map || !map.size) {
+                    compareBar.hidden = true;
+                    compareBar.replaceChildren();
+                    return;
+                }
+                const shopStats = [...map.values()];
+                const hasAnyPrior = shopStats.some((s) => s.yesterday != null);
+                const totalToday = shopStats.reduce((acc, s) => acc + s.today, 0);
+                const totalYesterday = hasAnyPrior ? shopStats.reduce((acc, s) => acc + (s.yesterday ?? s.today), 0) : null;
+                const totalAdded = shopStats.reduce((acc, s) => acc + s.added, 0);
+                const totalRemoved = shopStats.reduce((acc, s) => acc + s.removed, 0);
+                const entries = [
+                    { shop: '', label: '总计', today: totalToday, yesterday: totalYesterday, added: totalAdded, removed: totalRemoved },
+                    ...shopStats
+                ];
+                compareBar.hidden = false;
+                compareBar.replaceChildren(...entries.map((s) => {
+                    const pill = make('button', null, `qc-cmp-pill${s.shop === '' ? ' is-total' : ''}`);
+                    pill.type = 'button';
+                    pill.dataset.cmpShop = s.shop;
+                    pill.setAttribute('aria-pressed', String(shop.value === s.shop));
+                    const diff = s.yesterday != null ? s.today - s.yesterday : null;
+                    const dir = diff == null ? 'flat' : diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat';
+                    const diffText = diff == null ? '昨日待同步' : diff > 0 ? `较昨日 +${diff} ↑` : diff < 0 ? `较昨日 ${diff} ↓` : '较昨日 持平';
+                    pill.title = diff == null
+                        ? `${s.shop || '全部店铺'}：今日 ${s.today} 条（暂无昨日归档）`
+                        : `${s.shop || '全部店铺'}：今日 ${s.today} 条 / 昨日 ${s.yesterday} 条（新增 +${s.added} · 减少 -${s.removed}）`;
+                    const nameSpan = make('span', s.label, 'qc-cmp-name');
+                    const cntSpan = make('span', s.today.toLocaleString('zh-CN'), 'qc-cmp-cnt');
+                    const deltaSpan = make('span', diffText, 'qc-cmp-delta');
+                    deltaSpan.dataset.dir = dir;
+                    pill.append(nameSpan, cntSpan, deltaSpan);
+                    return pill;
+                }));
+            }
+
+            compareBar.addEventListener('click', (event) => {
+                const pill = event.target.closest('[data-cmp-shop]');
+                if (!pill) return;
+                shop.value = pill.dataset.cmpShop;
+                void load();
+            });
 
             function render() {
                 results.replaceChildren();
@@ -1727,9 +2010,12 @@
                 }
                 for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.qianchuanView === view));
                 const visibleRecords = recordsForView();
-                renderSummaries(visibleRecords);
+                renderCompareBar();
+                summaries.replaceChildren();
+                summaries.hidden = true;
                 status.toggleAttribute('data-error', Boolean(error));
                 pages.hidden = true;
+                pagesTop.hidden = true;
                 if (loading || error) {
                     status.textContent = error || '正在读取千川归档…';
                     return;
@@ -1748,33 +2034,88 @@
                         .slice(0, 5)
                         .forEach((r, idx) => top5RankMap.set(r, idx + 1));
                 }
-                if (!rows.length) {
+                const displayRows = spendSort === 'none' ? rows : rows.slice().sort((a, b) => {
+                    const av = qianchuanSpendNum(a.item.metrics);
+                    const bv = qianchuanSpendNum(b.item.metrics);
+                    if (av < 0 && bv < 0) return 0;
+                    if (av < 0) return 1;
+                    if (bv < 0) return -1;
+                    return spendSort === 'desc' ? bv - av : av - bv;
+                });
+                if (!displayRows.length) {
                     status.textContent = query ? '没有匹配的记录。' : change ? '所选素材增减名单为空。' : qianchuanViews[view].empty;
                     return;
                 }
-                const pageCount = Math.ceil(rows.length / pageSize);
+                const pageCount = Math.ceil(displayRows.length / pageSize);
                 page = Math.min(page, pageCount);
                 const first = (page - 1) * pageSize;
                 const table = make('table', null, 'qianchuan-table');
                 const head = make('thead');
                 const title = make('tr');
                 for (const heading of qianchuanViews[view].headings) {
-                    const cell = make('th', heading);
+                    const cell = make('th');
                     cell.scope = 'col';
                     if (heading === '整体消耗（元）' || heading === '详情' || heading === '乘方数据') cell.className = 'qianchuan-number';
+                    if (heading === '整体消耗（元）') {
+                        cell.setAttribute('aria-sort', spendSort === 'desc' ? 'descending' : spendSort === 'asc' ? 'ascending' : 'none');
+                        const sortBtn = make('button', null, 'qc-sort-btn');
+                        sortBtn.type = 'button';
+                        sortBtn.dataset.active = String(spendSort !== 'none');
+                        sortBtn.title = spendSort === 'desc' ? '当前降序，点击切换升序' : spendSort === 'asc' ? '当前升序，点击恢复默认' : '点击按消耗排序';
+                        sortBtn.append(
+                            make('span', heading),
+                            make('span', spendSort === 'desc' ? '↓' : spendSort === 'asc' ? '↑' : '⇅', 'qc-sort-ind')
+                        );
+                        sortBtn.addEventListener('click', () => {
+                            spendSort = spendSort === 'none' ? 'desc' : spendSort === 'desc' ? 'asc' : 'none';
+                            page = 1;
+                            render();
+                        });
+                        cell.append(sortBtn);
+                    } else {
+                        cell.textContent = heading;
+                    }
                     title.append(cell);
                 }
                 head.append(title);
                 const body = make('tbody');
-                for (const row of rows.slice(first, first + pageSize)) renderRow(body, row, top5RankMap, visibleRecords);
+                for (const row of displayRows.slice(first, first + pageSize)) renderRow(body, row, top5RankMap, visibleRecords);
                 table.append(head, body);
                 results.append(table);
                 const label = change ? `${change.shop} · ${change.which === 'added' ? '新增素材' : '减少素材'} · ` : '';
-                status.textContent = `${label}显示 ${first + 1}–${Math.min(first + pageSize, rows.length)} / ${rows.length} 条`;
-                pages.hidden = pageCount === 1;
+                status.textContent = `${label}显示 ${first + 1}–${Math.min(first + pageSize, displayRows.length)} / ${displayRows.length} 条`;
+                pages.hidden = false;
+                pagesTop.hidden = false;
                 prev.disabled = page === 1;
                 next.disabled = page === pageCount;
                 pageLabel.textContent = `第 ${page} / ${pageCount} 页`;
+                const pageItems = [];
+                for (let i = 1; i <= pageCount; i++) {
+                    if (i === 1 || i === pageCount || Math.abs(i - page) <= 1) pageItems.push(i);
+                    else if (pageItems.at(-1) !== '...') pageItems.push('...');
+                }
+                const buildPageNums = (container) => {
+                    container.replaceChildren(...pageItems.map((p) => {
+                        if (p === '...') return make('span', '…');
+                        const btn = make('button', String(p), 'qianchuan-page-btn');
+                        btn.type = 'button';
+                        if (p === page) btn.setAttribute('aria-current', 'page');
+                        btn.addEventListener('click', () => { page = p; render(); });
+                        return btn;
+                    }));
+                };
+                buildPageNums(pageNums);
+                const topPrev = make('button', '上一页', 'qianchuan-page-btn');
+                topPrev.type = 'button';
+                topPrev.disabled = page === 1;
+                topPrev.addEventListener('click', () => { page--; render(); });
+                const topNums = make('div', null, 'qianchuan-page-nums');
+                buildPageNums(topNums);
+                const topNext = make('button', '下一页', 'qianchuan-page-btn');
+                topNext.type = 'button';
+                topNext.disabled = page === pageCount;
+                topNext.addEventListener('click', () => { page++; render(); });
+                pagesTop.replaceChildren(topPrev, topNums, topNext, make('span', `第 ${page} / ${pageCount} 页`));
             }
 
             function options(select, entries, preferred) {
@@ -1803,6 +2144,7 @@
                 refresh.disabled = true;
                 records = [];
                 previous = [];
+                fallbackAssociations = [];
                 render();
                 try {
                     if (reloadIndex) {
@@ -1821,14 +2163,24 @@
                         const params = (day) => new URLSearchParams({ date: day, ...(shop.value ? { shop: shop.value } : {}) });
                         const currentRecords = await readArchives(params(selected));
                         if (id !== requestId) return;
-                        const legacyShops = new Set(currentRecords.filter((record) =>
-                            record.kind === 'materials' && record.data.source !== 'har' && Array.isArray(record.data.items)).map((record) => record.shop));
-                        const priorRecords = archiveIndex.some((record) => record.date === prior && record.kind === 'materials' && legacyShops.has(record.shop))
+                        const materialShops = new Set(currentRecords.filter((record) =>
+                            record.kind === 'materials' && record.data.source !== 'har').map((record) => record.shop));
+                        const priorRecords = archiveIndex.some((record) => record.date === prior && record.kind === 'materials' && materialShops.has(record.shop))
                             ? await readArchives(params(prior))
+                            : [];
+                        const latestAssocDates = [...new Set(
+                            archiveIndex
+                                .filter((r) => r.kind === 'associations' && r.date !== selected && (!shop.value || r.shop === shop.value))
+                                .map((r) => r.date)
+                        )].sort().reverse().slice(0, 1);
+                        fallbackAssociations = latestAssocDates.length
+                            ? (await readArchives(new URLSearchParams({ date: latestAssocDates[0], ...(shop.value ? { shop: shop.value } : {}) })).catch(() => []))
+                                .filter((r) => r.kind === 'associations')
                             : [];
                         if (id !== requestId) return;
                         records = currentRecords;
                         previous = priorRecords;
+                        updateCompareCache(selected, currentRecords, priorRecords);
                     }
                 } catch (exception) {
                     if (id === requestId) error = exception.message;
@@ -1885,6 +2237,7 @@
             search.addEventListener('input', () => { page = 1; render(); });
             prev.addEventListener('click', () => { page--; render(); });
             next.addEventListener('click', () => { page++; render(); });
+            pageSizeSelect.addEventListener('change', () => { pageSize = Number(pageSizeSelect.value) || 30; page = 1; render(); });
             if (window.location.hash === '#qianchuan') selectTab(1);
         }
         window.addEventListener('DOMContentLoaded', setupQianchuan);
