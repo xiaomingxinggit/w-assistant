@@ -147,3 +147,44 @@ test('all six product metrics expose accessible sort controls', () => {
         assert.match(html, new RegExp(`renderProductSortHeader\\(room\\.roomId, '${key}'`));
     }
 });
+
+function loadQianchuanRuntime(html = fs.readFileSync(rendererPath, 'utf8')) {
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+        .find((match) => match[1].includes('function qianchuanRows('));
+    const context = vm.createContext({ window: { addEventListener() {} } });
+    vm.runInContext(script[1], context);
+    return context;
+}
+
+test('Qianchuan tabs show full product results, plan rows, and separate material associations', () => {
+    const html = fs.readFileSync(rendererPath, 'utf8');
+    const context = loadQianchuanRuntime(html);
+    assert.match(html, /role="tab"[^>]+aria-controls="qianchuanPanel"/);
+    const products = { shop: '测试店', kind: 'products', data: {
+        products: [{ id: '001' }], allProducts: [{ id: '001' }, { id: '002' }], planRows: [{ id: '003' }]
+    } };
+    const material = { id: '004', associatedProducts: [{ id: '005' }] };
+    const associations = { shop: '测试店', kind: 'associations', data: { items: [material] } };
+    const fullRows = context.qianchuanRows('products', [products, associations]);
+    assert.deepEqual(Array.from(fullRows, (row) => [row.item.id, row.top]), [['001', true], ['002', false]]);
+    assert.equal(context.qianchuanRows('plans', [products])[0].item.id, '003');
+    assert.equal(context.qianchuanRows('associations', [products, associations])[0].material, material);
+    assert.equal(context.qianchuanSpend({
+        statCostForRoi2: { value: 123.45, valueStr: '123.45' },
+        statCostForOverallRoi2: { value: 234.56, valueStr: '234.56' }
+    }), '123.45');
+});
+
+test('Qianchuan renders raw material rows in archive order with duplicate and missing IDs', () => {
+    const runtime = loadQianchuanRuntime();
+    const row = (id, name, spend) => ({
+        Dimensions: { material_id: { Value: id }, material_name_v2: { Value: name } },
+        Metrics: { stat_cost_for_roi2: { Value: spend } }
+    });
+    const rows = [row('001', '第一条', 7), row(undefined, '缺少 ID', 5), row('001', '重复 ID', 3)];
+    const records = [{ shop: '测试店', kind: 'materials', data: { rows } }];
+    const displayed = runtime.qianchuanRows('materials', records);
+    assert.deepEqual(Array.from(displayed, ({ item }) => [item.id, item.name, runtime.qianchuanSpend(item.metrics)]), [
+        ['001', '第一条', 7], [undefined, '缺少 ID', 5], ['001', '重复 ID', 3]
+    ]);
+});

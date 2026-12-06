@@ -1,10 +1,11 @@
 // ==UserScript==
-// @name         抖音电商罗盘大屏数据监控哨兵 (Douyin Live Sentinel)
+// @name         小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.15.0
-// @description  实时监听抖音电商罗盘大屏数据（基础信息、核心指标、商品列表、讲解商品、弹幕互动），清洗后安全回传本地总控客户端
+// @version      1.19.0
+// @description  监控抖音电商罗盘大屏，统计千川推商品视频素材和商品消耗
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
+// @match        https://qianchuan.jinritemai.com/*
 // @noframes
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/LiveStreamingDataMonitoring/main/frontend/src/douyin_sentinel.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/LiveStreamingDataMonitoring/main/frontend/src/douyin_sentinel.user.js
@@ -46,7 +47,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.13.1',
+        version: '1.19.0',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -1340,10 +1341,10 @@
         style.textContent = `
             :host {
                 position: fixed;
-                right: 18px;
-                bottom: 18px;
+                left: max(12px, min(666px, calc(100vw - 428px)));
+                top: 50px;
                 z-index: 2147483647;
-                width: min(416px, calc(100vw - 36px));
+                width: min(416px, calc(100vw - 24px));
                 font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
                 color: #f5f5f7;
                 color-scheme: dark;
@@ -1373,7 +1374,7 @@
             :host([hidden]), [hidden] { display: none !important; }
             .sentinel-frame { width: 100%; }
             .sentinel-card {
-                max-height: min(620px, calc(100dvh - 88px));
+                max-height: min(620px, calc(100dvh - 115px));
                 overflow: hidden;
                 border: 1px solid rgba(255, 255, 255, 0.15);
                 border-radius: 20px;
@@ -1383,13 +1384,13 @@
                 box-shadow: 0 28px 64px rgba(0, 0, 0, 0.65),
                             inset 0 1px 1px 0 rgba(255, 255, 255, 0.34),
                             inset 0 -1px 2px 0 rgba(0, 0, 0, 0.45);
-                transform-origin: bottom right;
+                transform-origin: top left;
                 transition: transform 0.34s var(--ease-spring), opacity 0.22s var(--ease-out);
             }
             @starting-style {
                 .sentinel-card {
                     opacity: 0;
-                    transform: translateY(10px) scale(0.92);
+                    transform: translateY(-10px) scale(0.92);
                 }
             }
             .sentinel-card > .el-card__body { padding: 0; }
@@ -1502,7 +1503,7 @@
                 overflow-wrap: anywhere;
                 user-select: text;
             }
-            .toggle-row { display: flex; justify-content: flex-end; margin-top: 10px; }
+            .toggle-row { display: flex; justify-content: flex-start; margin-bottom: 10px; }
             #douyin-sentinel-toggle.el-button {
                 height: 40px;
                 padding-inline: 18px;
@@ -1580,6 +1581,11 @@
             },
             template: `
                 <div class="sentinel-frame" v-show="model.active">
+                    <div class="toggle-row">
+                        <el-button id="douyin-sentinel-toggle" type="default" :aria-expanded="String(model.expanded)" aria-controls="douyin-sentinel-panel" @click="togglePanel">
+                            <strong>罗盘哨兵</strong><span class="toggle-status" id="douyin-sentinel-toggle-status">{{ model.toggleStatus }}</span><span class="chevron" aria-hidden="true">⌄</span>
+                        </el-button>
+                    </div>
                     <el-card v-show="model.expanded" class="sentinel-card" id="douyin-sentinel-panel" shadow="never" aria-labelledby="douyin-sentinel-title">
                         <header class="panel-head">
                             <div class="head-line">
@@ -1625,11 +1631,6 @@
                             </div>
                         </el-scrollbar>
                     </el-card>
-                    <div class="toggle-row">
-                        <el-button id="douyin-sentinel-toggle" type="default" :aria-expanded="String(model.expanded)" aria-controls="douyin-sentinel-panel" @click="togglePanel">
-                            <strong>罗盘哨兵</strong><span class="toggle-status" id="douyin-sentinel-toggle-status">{{ model.toggleStatus }}</span><span class="chevron" aria-hidden="true">⌃</span>
-                        </el-button>
-                    </div>
                 </div>
             `
         };
@@ -1657,8 +1658,8 @@
             <style>
                 :host {
                     position: fixed;
-                    right: 18px;
-                    bottom: 18px;
+                    left: max(12px, min(666px, calc(100vw - 428px)));
+                    top: 50px;
                     z-index: 2147483647;
                     font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
                     color: #f5f5f7;
@@ -1680,7 +1681,7 @@
                     display: flex;
                     align-items: center;
                     gap: 10px;
-                    margin: 10px 0 0 auto;
+                    margin: 0 0 10px 0;
                     padding: 10px 18px;
                     border-radius: 9999px;
                     border: 1px solid rgba(255, 255, 255, 0.18);
@@ -1717,7 +1718,7 @@
                     display: flex;
                     flex-direction: column;
                     width: min(404px, calc(100vw - 36px));
-                    max-height: min(600px, calc(100dvh - 88px));
+                    max-height: min(600px, calc(100dvh - 115px));
                     overflow: hidden;
                     border: 1px solid rgba(255, 255, 255, 0.15);
                     border-radius: 20px;
@@ -1727,13 +1728,13 @@
                     box-shadow: 0 28px 64px rgba(0, 0, 0, 0.65),
                                 inset 0 1px 1px 0 rgba(255, 255, 255, 0.34),
                                 inset 0 -1px 2px 0 rgba(0, 0, 0, 0.45);
-                    transform-origin: bottom right;
+                    transform-origin: top left;
                     transition: transform 0.34s var(--ease-spring), opacity 0.22s var(--ease-out);
                 }
                 @starting-style {
                     .panel {
                         opacity: 0;
-                        transform: translateY(10px) scale(0.92);
+                        transform: translateY(-10px) scale(0.92);
                     }
                 }
                 .panel-head { padding: 16px 18px 14px; border-bottom: 1px solid var(--line); }
@@ -1857,6 +1858,11 @@
                     .panel, #douyin-sentinel-toggle { backdrop-filter: none; -webkit-backdrop-filter: none; background: #16181f; }
                 }
             </style>
+            <button id="douyin-sentinel-toggle" type="button" aria-controls="douyin-sentinel-panel" aria-expanded="false">
+                <strong>罗盘哨兵</strong>
+                <span class="toggle-status" id="douyin-sentinel-toggle-status"></span>
+                <span class="chevron" aria-hidden="true"></span>
+            </button>
             <section class="panel" id="douyin-sentinel-panel" aria-labelledby="douyin-sentinel-title" hidden>
                 <header class="panel-head">
                     <div class="head-line">
@@ -1892,11 +1898,6 @@
                     </div>
                 </div>
             </section>
-            <button id="douyin-sentinel-toggle" type="button" aria-controls="douyin-sentinel-panel" aria-expanded="false">
-                <strong>罗盘哨兵</strong>
-                <span class="toggle-status" id="douyin-sentinel-toggle-status"></span>
-                <span class="chevron" aria-hidden="true"></span>
-            </button>
         `;
         const find = name => root.querySelector(`#douyin-sentinel-${name}`);
         hud = {
@@ -2100,4 +2101,1198 @@
     setTimeout(createHud, 1000);
 
     log(`抖音电商罗盘哨兵 v${CONFIG.version} 已注入就绪`);
+})();
+
+// 千川素材重放当前店铺的页面请求，乘方使用页面控件查询。
+(() => {
+    'use strict';
+
+    const origin = 'https://qianchuan.jinritemai.com';
+    if (window.location.origin !== origin) return;
+
+    const defaultAccounts = {
+        'chikoku鞋类旗舰店': '74044191239',
+        'chikoku女鞋旗舰店': '91073750640',
+        'chikoku官方旗舰店': '32375266730'
+    };
+    const shops = Object.keys(defaultAccounts);
+    const materialPage = '/dataV3/roi2-material-analysis';
+    const productPage = '/overall-prom';
+    const prefix = 'xiaozhushou:qianchuan:v1';
+    const jobKey = `${prefix}:job`;
+    const settingsKey = `${prefix}:settings`;
+    const materialPageSize = 100;
+    const materialPageDelay = 300;
+    const materialRequestTimeout = 20000;
+    const paths = {
+        material: '/ad/api/data/v1/common/statQuery',
+        plans: '/ad/api/pmc/v1/uni-promotion/ad/list-required',
+        planDetails: '/ad/api/pmc/v1/uni-promotion/ad/list-optional',
+        summary: '/ad/api/pmc/v1/uni-promotion/ad/list-summary',
+        aweme: '/ad/api/pmc/v1/ad/get_ad_aweme_list',
+        products: '/ad/api/pmc/v1/ad/product/list'
+    };
+    const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
+    const account = () => new URL(window.location.href).searchParams.get('aavid');
+    const readJob = () => JSON.parse(sessionStorage.getItem(jobKey) || 'null');
+    const writeJob = (job) => sessionStorage.setItem(jobKey, JSON.stringify(job));
+    const pendingJob = readJob();
+    if (pendingJob?.shops.some((shop) => !shops.includes(shop))) sessionStorage.removeItem(jobKey);
+    if (![materialPage, productPage].includes(window.location.pathname) && !readJob()) return;
+
+    const pageWindow = typeof unsafeWindow === 'object' ? unsafeWindow : window;
+    const currency = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const today = () => shanghaiDate.format(new Date());
+    const yesterday = () => previousDay(today());
+    const dateStart = (date) => `${date} 00:00:00`;
+    const dateEnd = (date) => `${date} 23:59:59`;
+    const records = [];
+    let querySequence = 0;
+    let showStatus = () => {};
+    let renderArchive = () => {};
+
+    function previousDay(date) {
+        return new Date(Date.parse(`${date}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+    }
+
+    function archiveKey(type, shop, date, keyword = '') {
+        return JSON.stringify([prefix, type, shop, date, keyword]);
+    }
+
+    function businessData(value) {
+        if (Array.isArray(value)) return value.map(businessData);
+        if (value && typeof value === 'object') {
+            return Object.fromEntries(Object.entries(value)
+                .filter(([key]) => !/^(?:sessionid|secureuid|secuid|auth|authorization|(?:request|response)?headers|verifyfp|fp|abogus|adcreatorinfo|creatoruserid|proto|prototype|constructor)$|cookie|token|secret|credential|password|signature|phone|email/i
+                    .test(key.replace(/[^a-z0-9]/gi, '')))
+                .map(([key, item]) => [key, businessData(item)]));
+        }
+        if (typeof value !== 'string') return value;
+        if (/^\s*[{\[]/.test(value)) {
+            try { return JSON.stringify(businessData(JSON.parse(value))); } catch {}
+        }
+        return value.replace(/(?:https?:)?\/\/[^\s<>"']+|https?%3a%2f%2f[^\s<>"']+|data:(?:image|video|audio)\/[^\s<>"']+/gi, '〔链接已省略〕');
+    }
+
+    function statRow(row, idKey, nameKey) {
+        const id = row?.Dimensions?.[idKey]?.Value;
+        if (typeof id !== 'string' || !id.trim()) throw new Error('千川记录缺少有效 ID');
+        return {
+            id,
+            name: typeof row.Dimensions[nameKey]?.Value === 'string' ? businessData(row.Dimensions[nameKey].Value) : id,
+            dimensions: businessData(row.Dimensions),
+            metrics: businessData(row.Metrics ?? {}),
+            ...(row.Fields && Object.keys(row.Fields).length ? { fields: businessData(row.Fields) } : {})
+        };
+    }
+
+    function statSummary(stats) {
+        const total = Array.isArray(stats.Totals) ? stats.Totals[0] : stats.Totals;
+        return businessData(total?.Metrics ?? total ?? {});
+    }
+
+    async function syncSnapshot(shop, date, kind, archive) {
+        const backend = new URL(GM_getValue('backend_url', 'http://127.0.0.1:28888'));
+        if (!['http:', 'https:'].includes(backend.protocol) || !['127.0.0.1', 'localhost'].includes(backend.hostname)
+            || backend.username || backend.password) throw new Error('后台地址需要使用本机地址');
+        const { collectedAt, ...data } = archive;
+        const archiveData = kind === 'materials' && Array.isArray(data.rows) ? data : businessData(data);
+        const body = JSON.stringify({ shop, date, kind, collectedAt, data: archiveData });
+        await new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'POST',
+                url: new URL('/api/qianchuan/snapshots', backend).href,
+                headers: { 'Content-Type': 'application/json' },
+                data: body,
+                anonymous: true,
+                redirect: 'error',
+                timeout: 8000,
+                onload: ({ status }) => {
+                    if (status >= 200 && status < 300) resolve();
+                    else reject(new Error(`后台同步失败（HTTP ${status}）`));
+                },
+                onerror: () => reject(new Error('后台连接失败')),
+                ontimeout: () => reject(new Error('后台同步超时')),
+                onabort: () => reject(new Error('后台同步中止'))
+            });
+        });
+    }
+
+    function archiveProducts(products, limit = Infinity) {
+        const grouped = new Map();
+        for (const { id, name, cents, planId, metrics, detailMetrics, details } of products) {
+            const product = grouped.get(id) || { id, name, details, spendCents: 0, plans: [] };
+            product.spendCents += cents;
+            product.plans.push({ id: planId, spendCents: cents, metrics, detailMetrics });
+            grouped.set(id, product);
+        }
+        const allProducts = [...grouped.values()].sort((a, b) => b.spendCents - a.spendCents || a.id.localeCompare(b.id));
+        return {
+            productCount: grouped.size,
+            products: Number.isFinite(limit) ? allProducts.slice(0, limit) : allProducts,
+            allProducts
+        };
+    }
+
+    function materialFilter(body, field) {
+        const filters = body.Filters?.Conditions;
+        const filter = Array.isArray(filters) && filters.find((item) => item?.Field === field);
+        return filter?.Values?.length === 1 ? String(filter.Values[0]) : '';
+    }
+
+    function isPushVideo(body) {
+        return materialFilter(body, 'marketing_goal') === '1' && materialFilter(body, 'material_type') === '3';
+    }
+
+    async function archiveAssociation(queryInfo, response) {
+        const { body, shop } = queryInfo;
+        const startDate = body.StartTime?.slice(0, 10);
+        const endDate = body.EndTime?.slice(0, 10);
+        const id = materialFilter(body, 'material_id');
+        const stats = response?.data?.StatsData;
+        if (!stats || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)
+            || startDate > endDate || !id.trim()) return;
+        const total = parseCount(stats.TotalCount, '关联商品总数');
+        const offset = parseCount(body.PageParams?.Offset, '关联商品分页');
+        const rows = stats.Rows ?? (total === 0 ? [] : null);
+        if (!Array.isArray(rows) || offset + rows.length > total || (!rows.length && offset < total)) return;
+        const key = archiveKey('associations', shop, endDate);
+        const existing = GM_getValue(key, null);
+        const items = (existing?.items ?? []).map((item) => ({ collectedAt: existing.collectedAt, ...item }));
+        const matches = (item) => item.id === id && item.startDate === startDate && item.endDate === endDate;
+        const previous = items.find(matches);
+        const productMap = new Map(previous?.total === total ? previous.associatedProducts.map((item) => [item.id, item]) : []);
+        for (const row of rows) {
+            const item = statRow(row, 'qianchuan_product_id', 'qianchuan_product_name');
+            productMap.set(item.id, item);
+        }
+        const daily = startDate === endDate ? GM_getValue(archiveKey('materials', shop, endDate), null) : null;
+        const collectedAt = new Date().toISOString();
+        const item = {
+            id, startDate, endDate, name: daily?.items?.find((item) => item.id === id)?.name || id,
+            associatedProducts: [...productMap.values()], total, captured: productMap.size,
+            complete: productMap.size === total, summary: statSummary(stats), collectedAt
+        };
+        const archive = { collectedAt, items: [item, ...items.filter((item) => !matches(item))] };
+        GM_setValue(key, archive);
+        if (!readJob()) renderArchive();
+        await syncSnapshot(shop, endDate, 'associations', { collectedAt, items: [item] });
+        if (!readJob()) showStatus(item.complete ? '关联商品明细已同步' : `关联商品已同步 ${item.captured}/${total} 条`);
+    }
+
+    function query(method, input, rawBody) {
+        let url;
+        let body;
+        try {
+            url = new URL(input, window.location.href);
+            if (String(method).toUpperCase() !== 'POST' || url.origin !== origin || !Object.values(paths).includes(url.pathname)) return;
+            body = JSON.parse(rawBody);
+        } catch {
+            return;
+        }
+        if (!body || typeof body !== 'object') return;
+        let requestFrom;
+        if (url.pathname === paths.material) {
+            requestFrom = body.reqFrom ?? url.searchParams.get('reqFrom');
+            if (requestFrom === 'roi2-material-analysis-associated-product' && body.DataSetKey === 'roi2_product_analysis' && isPushVideo(body)) {
+                const shop = currentShop();
+                const expectedAccount = account();
+                if (!shops.includes(shop) || materialFilter(body, 'advertiser_id') !== expectedAccount) return;
+                return { path: url.pathname, account: expectedAccount, shop, body, association: true };
+            }
+            if (body.DataSetKey !== 'roi2_video_material_analysis' || requestFrom !== 'roi2_material_list') return;
+        }
+        const job = readJob();
+        if (!job) return;
+        return { path: url.pathname, account: url.searchParams.get('aavid') || account(), jobId: job.id, body, requestFrom, sequence: ++querySequence };
+    }
+
+    function record(queryInfo, status, response) {
+        if (queryInfo.association) {
+            if (status === 200 && String(response?.status_code) === '0' && queryInfo.account === account()
+                && queryInfo.shop === currentShop()) {
+                void archiveAssociation(queryInfo, response).catch((error) => {
+                    if (!readJob()) showStatus(`关联商品明细处理失败 · ${error.message}`, true);
+                });
+            }
+            return;
+        }
+        const existingJob = readJob();
+        if (!existingJob || existingJob.id !== queryInfo.jobId || queryInfo.account !== account()) return;
+        records.push({ ...queryInfo, status, response });
+        if (records.length > 100) records.shift();
+    }
+
+    function materialTemplateJob(method, input) {
+        if (String(method).toUpperCase() !== 'POST') return;
+        const job = readJob();
+        if (job?.type !== 'materials') return;
+        try {
+            const url = new URL(input, window.location.href);
+            const advertiser = url.searchParams.get('aavid');
+            if (url.origin === origin && url.pathname === paths.material && advertiser && advertiser === account()) return job.id;
+        } catch {}
+    }
+
+    function isMaterialTemplate(info, jobId) {
+        if (info?.jobId !== jobId || info.requestFrom !== 'roi2_material_list' || !isPushVideo(info.body)) return false;
+        const { body, account: advertiser } = info;
+        const filter = body.Filters.Conditions.find((item) => item?.Field === 'advertiser_id');
+        return (body.aavid == null || String(body.aavid) === advertiser)
+            && (!filter || materialFilter(body, 'advertiser_id') === advertiser);
+    }
+
+    function readXhrResponse(xhr) {
+        try {
+            return xhr.responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+        } catch {}
+    }
+
+    function readFetchResult(pending) {
+        return pending.then(async (response) => {
+            let json;
+            try { json = await response.clone().json(); } catch {}
+            return { status: response.status, response: json };
+        }, () => ({ status: 0 }));
+    }
+
+    function installCapture() {
+        const xhr = pageWindow.XMLHttpRequest.prototype;
+        const open = xhr.open;
+        const send = xhr.send;
+        const setRequestHeader = xhr.setRequestHeader;
+        const requests = new WeakMap();
+        const replays = new WeakSet();
+        xhr.open = function (method, url, ...args) {
+            const result = open.call(this, method, url, ...args);
+            if (!replays.has(this)) {
+                const jobId = materialTemplateJob(method, url);
+                requests.set(this, { method, url, jobId, headers: jobId ? [] : null });
+            }
+            return result;
+        };
+        if (typeof setRequestHeader === 'function') {
+            xhr.setRequestHeader = function (name, value) {
+                const result = setRequestHeader.apply(this, arguments);
+                const headers = requests.get(this)?.headers;
+                if (headers && !/^cookie2?$/i.test(name)) headers.push([name, value]);
+                return result;
+            };
+        }
+        xhr.send = function (body) {
+            const request = requests.get(this);
+            const info = request && query(request.method, request.url, body);
+            if (info && request.jobId && isMaterialTemplate(info, request.jobId)) {
+                const withCredentials = this.withCredentials;
+                const url = new URL(request.url, window.location.href).href;
+                info.replay = (nextBody) => new Promise((resolve) => {
+                    const replay = new pageWindow.XMLHttpRequest();
+                    replays.add(replay);
+                    replay.open('POST', url, true);
+                    replay.withCredentials = withCredentials;
+                    replay.timeout = materialRequestTimeout;
+                    for (const [name, value] of request.headers) replay.setRequestHeader(name, value);
+                    replay.addEventListener('loadend', () => resolve({ status: replay.status, response: readXhrResponse(replay) }), { once: true });
+                    replay.send(nextBody);
+                });
+            }
+            if (info) this.addEventListener('loadend', () => {
+                record(info, this.status, readXhrResponse(this));
+            }, { once: true });
+            return send.apply(this, arguments);
+        };
+        const fetch = pageWindow.fetch;
+        if (typeof fetch !== 'function') return;
+        pageWindow.fetch = function (input, options) {
+            const url = input?.url ?? input;
+            const method = options?.method ?? input?.method;
+            const jobId = materialTemplateJob(method, url);
+            let snapshot;
+            if (jobId) {
+                try { snapshot = new pageWindow.Request(input?.clone?.() ?? input, options); } catch {}
+            }
+            const pending = fetch.apply(this, arguments);
+            if (snapshot) {
+                const receiver = this;
+                const result = readFetchResult(pending);
+                snapshot.clone().text().then(async (body) => {
+                    const info = query(method, url, body);
+                    if (!info) return;
+                    if (isMaterialTemplate(info, jobId)) {
+                        info.replay = (nextBody) => readFetchResult(fetch.call(receiver, snapshot.clone(), {
+                            body: nextBody, signal: pageWindow.AbortSignal.timeout(materialRequestTimeout)
+                        }));
+                    }
+                    const { status, response } = await result;
+                    record(info, status, response);
+                }).catch(() => {});
+            } else {
+                const info = query(method, url, options?.body);
+                if (info) readFetchResult(pending).then(({ status, response }) => record(info, status, response));
+            }
+            return pending;
+        };
+    }
+
+    async function waitFor(job, read, label, timeout = 20000) {
+        const deadline = Date.now() + timeout;
+        while (Date.now() < deadline) {
+            if (readJob()?.id !== job.id) throw new Error('采集已停止');
+            const result = read();
+            if (result) return result;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new Error(`等待${label}超时`);
+    }
+
+    function responseFor(job, path, matches, after = 0, timeout) {
+        return waitFor(job, () => {
+            const result = records.findLast((entry) => entry.path === path && entry.jobId === job.id
+                && entry.account === account() && entry.sequence > after && matches(entry.body, entry));
+            if (!result) return;
+            if (result.status !== 200 || String(result.response?.status_code) !== '0' || !result.response.data) {
+                throw new Error(`千川查询失败（HTTP ${result.status || '无响应'}），请检查登录状态后重试`);
+            }
+            return result.response.data;
+        }, '千川返回数据', timeout);
+    }
+
+    function visible(element) {
+        return element?.getClientRects().length > 0;
+    }
+
+    function find(selector, root = document) {
+        return [...root.querySelectorAll(selector)].find(visible);
+    }
+
+    function exact(selector, label, root = document) {
+        return [...root.querySelectorAll(selector)].find((element) => visible(element) && element.textContent.trim() === label);
+    }
+
+    function verifyShop(job, shop, expectedAccount) {
+        if (readJob()?.id !== job.id) throw new Error('采集已停止');
+        if (account() !== expectedAccount || currentShop() !== shop) throw new Error('千川账户已切换，请重新采集');
+    }
+
+    function currentShop() {
+        return find('.qc-navigator-account .shop-name:not(.gray)')?.textContent.trim();
+    }
+
+    function collectionPhase(job) {
+        return job.phase ?? job.type;
+    }
+
+    async function switchShop(job, shop) {
+        const previousAccount = job.type === 'batch' || job.type === 'materials' ? account() : null;
+        const menu = await waitFor(job, () => find('.qc-navigator-account [data-auto-id="popover-hover-slot"]'), '千川账户菜单');
+        menu.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        const switchButton = await waitFor(job, () => exact('.checkout-account', '切换'), '切换账户按钮');
+        switchButton.click();
+        const target = await waitFor(job, () => exact('.qc-ui-navigator-account-item .account-name', shop), shop);
+        target.click();
+        await waitFor(job, () => {
+            const selected = account();
+            return currentShop() === shop && selected && selected !== previousAccount;
+        }, shop, 30000);
+    }
+
+    function parseCount(value, label) {
+        const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+        if (!Number.isSafeInteger(number) || number < 0) throw new Error(`千川未返回有效的${label}`);
+        return number;
+    }
+
+    function nextPage(root, selector = 'li[title="下一页"] button') {
+        const button = find(selector, root);
+        if (!button || button.disabled || button.closest('[aria-disabled="true"], .main-vmok-plugin-page-turner__item--disabled')) {
+            throw new Error('千川分页提前结束，已保留原有归档');
+        }
+        button.click();
+    }
+
+    async function collectMaterials(job, shop, expectedAccount, endDate, explicitStartDate) {
+        const toDate = endDate || job.endDate || job.date;
+        const fromDate = explicitStartDate || job.startDate || (toDate.slice(0, 8) + '01');
+        const concurrency = Math.max(1, Math.min(10, Number(job.concurrency) || 1));
+        showStatus(`${shop} · 采集 ${fromDate} 至 ${toDate} 的素材（并发 ${concurrency}）`);
+        const tab = await waitFor(job, () => exact('[role=tab]', '视频素材'), '视频素材标签');
+        if (tab.getAttribute('aria-selected') !== 'true') tab.click();
+        const radio = await waitFor(job, () => exact('label', '推商品'), '推商品筛选');
+        if (!radio.querySelector('input')?.checked) radio.click();
+
+        const template = await waitFor(job, () => records.findLast((entry) => entry.replay
+            && entry.jobId === job.id && entry.account === expectedAccount
+            && entry.status === 200 && String(entry.response?.status_code) === '0'), '当前店铺的素材请求模板');
+
+        const baseRequest = {
+            ...template.body,
+            StartTime: dateStart(fromDate),
+            EndTime: dateEnd(toDate),
+            PageParams: { ...template.body.PageParams, Offset: 0, Limit: materialPageSize },
+            OrderBy: [{ Field: 'stat_cost_for_roi2', Type: 2 }]
+        };
+
+        async function fetchMaterialPage(offset) {
+            verifyShop(job, shop, expectedAccount);
+            const payload = { ...baseRequest, PageParams: { ...baseRequest.PageParams, Offset: offset } };
+            const { status, response } = await template.replay(JSON.stringify(payload));
+            verifyShop(job, shop, expectedAccount);
+            if (status !== 200 || String(response?.status_code) !== '0') {
+                throw new Error(`素材请求失败（HTTP ${status || '无响应'}）`);
+            }
+            return response.data?.StatsData;
+        }
+
+        const firstStats = await fetchMaterialPage(0);
+        const total = firstStats?.TotalCount;
+        const totals = firstStats?.Totals;
+        const count = parseCount(total, '素材总数');
+        const firstRows = firstStats?.Rows ?? (count === 0 ? [] : null);
+        if (!Array.isArray(firstRows) || (!firstRows.length && count > 0)) {
+            throw new Error('素材分页提前结束，已保留原有归档');
+        }
+        const rows = [...firstRows];
+        showStatus(`${shop} · 素材 ${rows.length}/${count}`);
+
+        if (rows.length < count) {
+            const offsets = [];
+            for (let offset = rows.length; offset < count; offset += materialPageSize) {
+                offsets.push(offset);
+            }
+            for (let i = 0; i < offsets.length; i += concurrency) {
+                const batchOffsets = offsets.slice(i, i + concurrency);
+                const batchStats = await Promise.all(batchOffsets.map((offset) => fetchMaterialPage(offset)));
+                for (const stats of batchStats) {
+                    const pageRows = stats?.Rows;
+                    if (!Array.isArray(pageRows) || (!pageRows.length && rows.length < count)) {
+                        throw new Error('素材分页提前结束，已保留原有归档');
+                    }
+                    rows.push(...pageRows);
+                }
+                showStatus(`${shop} · 素材 ${rows.length}/${count}`);
+                if (i + concurrency < offsets.length) await new Promise((resolve) => setTimeout(resolve, materialPageDelay));
+            }
+        }
+        return { startDate: fromDate, endDate: toDate, rows, total, totals };
+    }
+
+    function jobRange(job) {
+        const startDate = job.startDate || job.date;
+        const endDate = job.endDate || job.date;
+        return { startDate, endDate };
+    }
+
+    function planFilter(params, job, keyword) {
+        const filter = params?.AdFilter;
+        const period = filter?.DataTimeRange ?? filter;
+        const { startDate, endDate } = jobRange(job);
+        return params?.SearchFilter?.Type === 4 && params.SearchFilter.Keyword === keyword
+            && filter?.MarGoal === 1 && period?.StartTime === dateStart(startDate) && period?.EndTime === dateEnd(endDate);
+    }
+
+    function buildPage(job, expectedAccount, keyword) {
+        const collectingMaterials = collectionPhase(job) === 'materials';
+        const url = new URL(collectingMaterials ? materialPage : productPage, origin);
+        url.searchParams.set('aavid', expectedAccount);
+        if (!collectingMaterials) {
+            const { startDate, endDate } = jobRange(job);
+            url.searchParams.set('campaignType', '1');
+            url.searchParams.set('dateRange', `${startDate},${endDate}`);
+            url.searchParams.set('uniTab', 'ad');
+            url.hash = '?' + new URLSearchParams({
+                marGoal: '1', uniVideoTab: '1', overallPromViewTab: 'plan', smartBidType: '7',
+                page: '1', pageSize: '10', sortType: 'desc', searchOption: '4', searchValue: keyword
+            });
+        }
+        return url;
+    }
+
+    function findPlanBlock(id, label) {
+        if (!/^\d+$/.test(id)) return;
+        const row = document.getElementById(`ad-name-${id}`);
+        return row && [...row.querySelectorAll('.aurora-qc-promotion-product-adinfo-block')]
+            .find((item) => visible(item) && exact('[class*="arrow-name-title-text"]', label, item));
+    }
+
+    function aliases(info) {
+        return [info?.awemeUid, info?.id, info?.shortId, info?.uniqueId, info?.showId, info?.name]
+            .filter((value) => typeof value === 'string' && value).map((value) => value.trim().toLowerCase());
+    }
+
+    function spendFromMetrics(metrics) {
+        if (metrics == null) return 0;  // 千川对无投放数据的行不返回指标对象。
+        const value = (metrics.statCostForRoi2 ?? metrics.statCostForOverallRoi2)?.value;
+        if (!Number.isFinite(value) || value < 0) throw new Error('千川明细缺少有效的整体消耗');
+        return Math.round(value * 100);
+    }
+
+    function metricValues(metrics) {
+        return Object.fromEntries(Object.entries(metrics || {}).flatMap(([key, value]) => {
+            if (typeof value?.valueStr === 'string') return [[key, value.valueStr]];
+            return Number.isFinite(value?.value) ? [[key, value.value]] : [];
+        }));
+    }
+
+    async function detailPages(job, planId, type, after, dialog) {
+        const users = type === 'aweme';
+        const results = [];
+        let page = 1;
+        let total;
+        let read = 0;
+        const { startDate, endDate } = jobRange(job);
+        do {
+            const data = await responseFor(job, paths[type], (body) => {
+                const queryDate = users ? body.Filter?.StartTime : body.startTime;
+                const queryEnd = users ? body.Filter?.EndTime : body.endTime;
+                const requestPage = users ? body.PageParams?.Page : body.page;
+                return String(users ? body.AdID : body.adId) === planId && queryDate === dateStart(startDate)
+                    && queryEnd === dateEnd(endDate) && Number(requestPage) === page;
+            }, after);
+            const count = parseCount(data.pagination?.totalNum, '明细总数');
+            const rows = (users ? data.adAwemeUsers : data.adProductInfos) ?? (count === 0 ? [] : null);
+            if ((total !== undefined && total !== count) || !Array.isArray(rows) || read + rows.length > count || (!rows.length && read < count)) {
+                throw new Error(`计划 ${planId} 的明细分页未读完整`);
+            }
+            total = count;
+            read += rows.length;
+            for (const row of rows) results.push({ row, data });
+            if (read < total) {
+                after = querySequence;
+                page++;
+                nextPage(dialog, 'li:has(.main-vmok-plugin-page-turner__next-icon)');
+            }
+        } while (read < total);
+        return results;
+    }
+
+    const closeDrawer = '[role="button"]:has(iconpark-icon[name="oc-icon-close"])';
+
+    function unresolvedProductAttribution(job, uid, message) {
+        if (job.type !== 'batch') throw new Error(message);
+        return { uid, products: [], attributionIssue: message };
+    }
+
+    async function planProducts(job, planId, keyword) {
+        const start = querySequence;
+        const link = await waitFor(job, () => findPlanBlock(planId, '抖音号'), '计划抖音号明细');
+        link.click();
+        const drawer = await waitFor(job, () => find(`[role=dialog]:has(${closeDrawer})`), '计划详情');
+        try {
+            const users = await detailPages(job, planId, 'aweme', start, drawer);
+            const matching = users.filter(({ row }) => aliases(row.awemeUserInfo).includes(keyword) || aliases(row).includes(keyword));
+            if (!matching.length) return null;
+            if (matching.length !== 1 || !matching[0].row.awemeUid) throw new Error('多个抖音号匹配，请使用明确的抖音号或 ID');
+            const { row, data } = matching[0];
+            const uid = row.awemeUid;
+            const count = parseCount(row.productTotalCnt, '抖音号关联商品数');
+            if (count === 0) return { uid, products: [] };
+            const metrics = data.adAwemeUserStatsMap?.[uid]?.metrics;
+            const linked = row.productInfos ?? [];
+            if (count === new Set(linked.map((product) => product.id)).size && linked.length === count
+                && (count === 1 || spendFromMetrics(metrics) === 0)) {
+                return { uid, products: linked.map((product) => productContribution(product, planId, count === 1 ? metrics : undefined)) };
+            }
+
+            const beforeProducts = querySequence;
+            const tab = await waitFor(job, () => exact('[role=tab]', '商品', drawer), '计划商品标签');
+            tab.click();
+            const detail = await detailPages(job, planId, 'products', beforeProducts, drawer);
+            const related = new Set((row.productInfos || []).map((product) => product.id));
+            const accountAliases = new Set([uid, ...aliases(row.awemeUserInfo)].map((value) => value.toLowerCase()));
+            const products = [];
+            for (const { row: product } of detail) {
+                const accounts = product.awemeUsers || [];
+                const belongs = related.has(product.productInfo?.id) || accounts.some((user) =>
+                    aliases(user).concat(aliases(user.awemeUserInfo)).some((value) => accountAliases.has(value)));
+                if (!belongs) continue;
+                if (parseCount(product.awemeUserTotalCnt, '商品关联抖音号数') !== 1) {
+                    return unresolvedProductAttribution(job, uid, `计划 ${planId} 有多个商品和共用抖音号，千川未提供可归属的商品消耗`);
+                }
+                products.push(productContribution(product.productInfo, planId, product.materialStatsMap));
+            }
+            if (products.length !== count || new Set(products.map((product) => product.id)).size !== count) {
+                return unresolvedProductAttribution(job, uid, `计划 ${planId} 的商品和抖音号关联不完整`);
+            }
+            return { uid, products };
+        } finally {
+            find(closeDrawer, drawer)?.click();
+            if (readJob()?.id === job.id) await waitFor(job, () => !visible(drawer), '关闭计划明细', 3500);
+        }
+    }
+
+    function productContribution(product, planId, metrics) {
+        if (typeof product?.id !== 'string' || !/^\d+$/.test(product.id)) throw new Error(`计划 ${planId} 缺少可核验的商品 ID`);
+        return {
+            id: product.id, name: businessData(product.name || product.id), planId,
+            cents: spendFromMetrics(metrics), metrics: metricValues(metrics),
+            details: businessData(product), detailMetrics: businessData(metrics ?? {})
+        };
+    }
+
+    function planSnapshot(plan, required, optional) {
+        const id = plan.id;
+        return {
+            id,
+            name: businessData(plan.name || id),
+            details: businessData({ ...plan, ...optional?.adInfos?.find((item) => item.id === id) }),
+            metrics: businessData({ ...required.adStatsMap?.[id]?.metrics, ...optional?.adStatsMap?.[id]?.metrics }),
+            goods: businessData(optional?.adGoodsMap?.[id] ?? required.adGoodsMap?.[id] ?? []),
+            pairs: businessData(optional?.adId2PairsMap?.[id] ?? {}),
+            accounts: businessData(optional?.adRoomInfoMap?.[id] ?? required.adRoomInfoMap?.[id] ?? []),
+            dimensions: businessData(optional?.adDimensionsMap?.[id] ?? required.adDimensionsMap?.[id] ?? {}),
+            materials: businessData(optional?.adShowMaterialInfoMap?.[id] ?? []),
+            recommendedRoi: businessData(optional?.suggestedRoi2GoalMap?.[id] ?? {})
+        };
+    }
+
+    async function collectProducts(job, shop, expectedAccount, keyword) {
+        showStatus(`${shop} · 按抖音号查询计划`);
+        const summary = await responseFor(job, paths.summary, (body) => planFilter(body, job, keyword));
+        const total = parseCount(summary.totalNum, '计划总数');
+        const plans = new Set();
+        const planRows = [];
+        const collected = [];
+        let uid;
+        let page = 1;
+        let after = 0;
+        await waitFor(job, () => find('[role=tab][id$="-tab-plan"][aria-selected="true"]'), '计划视图');
+        do {
+            const data = await responseFor(job, paths.plans, (body) => planFilter(body.Params, job, keyword)
+                && Number(body.Params?.PageParams?.Page) === page, after);
+            const rows = data.adInfos ?? (total === 0 ? [] : null);
+            if (!Array.isArray(rows) || plans.size + rows.length > total || !rows.length && plans.size < total) {
+                throw new Error('计划列表分页未读完整');
+            }
+            let optional;
+            if (rows.length && data.sessionId) {
+                optional = await responseFor(job, paths.planDetails, (body) =>
+                    (body.SessionId ?? body.SessionID) === data.sessionId, after, 2500).catch(() => null);
+            }
+            for (const plan of rows) {
+                verifyShop(job, shop, expectedAccount);
+                if (plans.has(plan.id) || plan.advId !== expectedAccount) throw new Error('计划分页重复或所属账户发生变化');
+                plans.add(plan.id);
+                const planRow = planSnapshot(plan, data, optional);
+                planRows.push(planRow);
+                showStatus(`${shop} · 核对计划 ${plans.size}/${total}`);
+                const result = await planProducts(job, plan.id, keyword.toLowerCase());
+                if (!result) continue;
+                if (uid && uid !== result.uid) throw new Error('发现重名抖音号，请使用抖音号 ID 重新采集');
+                uid = result.uid;
+                if (result.attributionIssue) planRow.attributionIssue = result.attributionIssue;
+                collected.push(...result.products);
+            }
+            if (plans.size < total) {
+                after = querySequence;
+                page++;
+                nextPage(document, 'li[title="下一页"]:not([aria-disabled="true"]) button');
+            }
+        } while (plans.size < total);
+        if (total && collected.length === 0 && !uid) throw new Error(`未核验到抖音号「${keyword}」，请检查名称或改用 ID`);
+        const attributionIssues = planRows.filter((plan) => plan.attributionIssue)
+            .map((plan) => ({ planId: plan.id, message: plan.attributionIssue }));
+        const ranking = archiveProducts(collected);
+        if (attributionIssues.length) ranking.products = [];
+        return {
+            ...ranking, plansChecked: plans.size,
+            ...(attributionIssues.length ? { attributionIssues } : {}),
+            planRows, summary: businessData(summary.totalMetrics?.metrics ?? {})
+        };
+    }
+
+    async function syncForJob(job, shop, date, kind, archive) {
+        try {
+            await syncSnapshot(shop, date, kind, archive);
+        } catch (error) {
+            job.errors.push(`${shop} · ${date} 已本地归档，${error.message}`);
+        }
+    }
+
+    async function captureStage(job, shop, phase, date, keyword, key) {
+        await waitFor(job, () => currentShop() && account(), '千川账户');
+        if (currentShop() !== shop) await switchShop(job, shop);
+        const expectedAccount = account();
+        verifyShop(job, shop, expectedAccount);
+        const target = buildPage(job, expectedAccount, keyword);
+        const preparation = job.type === 'batch' ? `${phase}:${expectedAccount}` : expectedAccount;
+        if (job.prepared !== preparation || location.pathname !== target.pathname) {
+            job.prepared = preparation;
+            writeJob(job);
+            if (location.pathname === target.pathname && location.search === target.search) {
+                if (location.hash !== target.hash) location.replace(target.href);
+                location.reload();
+            } else {
+                location.assign(target.href);
+            }
+            return null;
+        }
+        const material = phase === 'materials';
+        const fromDate = job.startDate || (material ? date.slice(0, 8) + '01' : date);
+        const toDate = job.endDate || date;
+        const result = material
+            ? await collectMaterials(job, shop, expectedAccount, toDate, job.startDate)
+            : await collectProducts(job, shop, expectedAccount, keyword);
+        verifyShop(job, shop, expectedAccount);
+        const archive = {
+            ...result,
+            ...(material ? {} : { startDate: fromDate, endDate: toDate, date, keyword }),
+            collectedAt: new Date().toISOString()
+        };
+        GM_setValue(key, archive);
+        return archive;
+    }
+
+    function resetBatchShop(job) {
+        job.phase = 'materials';
+        job.materialCollectedAt = '';
+        job.productCollectedAt = '';
+        job.materialSynced = false;
+        job.prepared = '';
+    }
+
+    async function run(job) {
+        if (job.paused) return;
+        const batch = job.type === 'batch';
+        while (job.shopIndex < job.shops.length) {
+            const shop = job.shops[job.shopIndex];
+            const keyword = job.accounts[shop] || '';
+            const phase = collectionPhase(job);
+            const material = phase === 'materials';
+            const materialDate = job.materialDate ?? job.date;
+            const date = material ? materialDate : job.date;
+            const key = archiveKey(phase, shop, date, material ? '' : keyword);
+            const label = `${shop} · ${job.shopIndex + 1}/${job.shops.length}`;
+            showStatus(batch ? `${label} · ${material ? '推商品素材' : '乘方商品计划'}` : label);
+            try {
+                const savedMaterials = batch && !material ? GM_getValue(archiveKey('materials', shop, materialDate), null) : null;
+                if (batch && !material && (!savedMaterials || savedMaterials.collectedAt !== job.materialCollectedAt)) {
+                    resetBatchShop(job);
+                    writeJob(job);
+                    continue;
+                }
+                let archive = batch && !material && job.productCollectedAt ? GM_getValue(key, null) : null;
+                if (!archive || archive.collectedAt !== job.productCollectedAt) {
+                    archive = await captureStage(job, shop, phase, date, keyword, key);
+                    if (!archive) return;
+                }
+                if (readJob()?.id !== job.id) return;
+                if (!batch) {
+                    await syncForJob(job, shop, date, phase, archive);
+                } else if (material) {
+                    job.materialCollectedAt = archive.collectedAt;
+                    job.phase = 'products';
+                    job.prepared = '';
+                    writeJob(job);
+                    renderArchive();
+                    continue;
+                } else {
+                    job.productCollectedAt = archive.collectedAt;
+                    writeJob(job);
+                    showStatus(`${label} · 回传素材与商品计划`);
+                    if (!job.materialSynced) {
+                        await syncSnapshot(shop, materialDate, 'materials', savedMaterials);
+                        if (readJob()?.id !== job.id) return;
+                        job.materialSynced = true;
+                        writeJob(job);
+                    }
+                    await syncSnapshot(shop, date, 'products', archive);
+                }
+            } catch (error) {
+                if (readJob()?.id !== job.id) return;
+                if (batch) {
+                    job.paused = true;
+                    job.prepared = '';
+                    job.error = `${shop} · ${material ? '推商品素材' : '乘方商品计划'} · ${error.message}`;
+                    writeJob(job);
+                    showStatus(`任务已暂停 · ${job.error}`, true);
+                    renderArchive();
+                    return;
+                }
+                job.errors.push(`${shop} · ${error.message}`);
+            }
+            if (readJob()?.id !== job.id) return;
+            job.shopIndex++;
+            if (batch) resetBatchShop(job);
+            else job.prepared = '';
+            writeJob(job);
+            renderArchive();
+        }
+        sessionStorage.removeItem(jobKey);
+        showStatus(job.errors.length ? job.errors.join('；') : '三家店铺采集并同步完成', job.errors.length > 0);
+    }
+
+    function mountPanel() {
+        const host = document.createElement('div');
+        host.id = 'xiaozhushou-qianchuan';
+        const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = `
+            <style>
+                :host{all:initial;position:fixed;right:20px;bottom:20px;z-index:2147483646;font:13px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f;-webkit-font-smoothing:antialiased}
+                *{box-sizing:border-box}
+                [hidden]{display:none!important}
+                button,input{font:inherit}
+                button{cursor:pointer;border:1px solid rgba(255,255,255,0.85);border-radius:11px;padding:8px 13px;color:#1d1d1f;background:rgba(255,255,255,0.68);font-weight:500;box-shadow:0 2px 8px rgba(15,23,42,0.06),inset 0 1px 0 rgba(255,255,255,0.92);transition:background-color .18s cubic-bezier(0.23,1,0.32,1),box-shadow .18s cubic-bezier(0.23,1,0.32,1),transform .12s ease}
+                button:hover:not(:disabled){background:rgba(255,255,255,0.90);box-shadow:0 4px 12px rgba(15,23,42,0.09),inset 0 1px 0 rgba(255,255,255,0.96)}
+                button:active:not(:disabled){transform:scale(0.985)}
+                button:disabled{cursor:not-allowed;opacity:.48}
+                :focus-visible{outline:2px solid #0071e3;outline-offset:2px}
+                .toggle,.primary{background:linear-gradient(180deg,rgba(10,132,255,0.92) 0%,rgba(0,113,227,0.98) 100%);color:#fff;border-color:rgba(255,255,255,0.35);box-shadow:0 6px 18px rgba(0,113,227,0.28),inset 0 1px 0 rgba(255,255,255,0.38)}
+                .toggle:hover:not(:disabled),.primary:hover:not(:disabled){background:linear-gradient(180deg,rgba(20,140,255,0.96) 0%,rgba(0,104,212,1) 100%);box-shadow:0 8px 22px rgba(0,113,227,0.34),inset 0 1px 0 rgba(255,255,255,0.45)}
+                .toggle{display:inline-flex;align-items:center;gap:6px;margin-left:auto;border-radius:999px;padding:9px 16px;font-weight:600}
+                .wrap{position:fixed;top:20px;right:20px;width:min(420px,calc(100vw - 32px));max-height:calc(100vh - 84px);overflow-y:auto;border:1px solid rgba(255,255,255,0.82);border-radius:22px;background:rgba(255,255,255,0.64);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);box-shadow:0 24px 60px rgba(15,23,42,0.14),0 4px 16px rgba(15,23,42,0.06),inset 0 1px 1.5px rgba(255,255,255,0.92)}
+                .wrap::-webkit-scrollbar{width:6px}
+                .wrap::-webkit-scrollbar-thumb{background:rgba(15,23,42,0.16);border-radius:999px}
+                .wrap::-webkit-scrollbar-track{background:transparent}
+                header{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid rgba(15,23,42,0.06);background:rgba(255,255,255,0.52);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+                .header-title{display:flex;align-items:center;gap:8px}
+                .header-dot{width:8px;height:8px;border-radius:50%;background:#15803d;box-shadow:0 0 0 3px rgba(22,163,74,0.16)}
+                header strong{font-size:15px;font-weight:600;color:#1d1d1f;letter-spacing:-.01em}
+                header button{border:0;background:rgba(15,23,42,0.05);box-shadow:none;font-size:16px;line-height:1;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;color:#6e6e73;padding:0}
+                header button:hover:not(:disabled){background:rgba(15,23,42,0.10);color:#1d1d1f;box-shadow:none}
+                main{padding:14px;display:grid;gap:12px}
+                fieldset{margin:0;padding:0;border:0;min-width:0;display:grid;gap:10px}
+                .card-group{background:rgba(255,255,255,0.58);border:1px solid rgba(255,255,255,0.86);border-radius:14px;padding:11px 12px;box-shadow:0 4px 18px rgba(15,23,42,0.04),inset 0 1px 0 rgba(255,255,255,0.92)}
+                .grid-range{display:grid;grid-template-columns:1fr 1fr 72px;gap:8px}
+                .shortcut-bar{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;padding:3px;border-radius:999px;background:rgba(15,23,42,0.06);border:1px solid rgba(15,23,42,0.07)}
+                .shortcut-btn{border:0;background:transparent;box-shadow:none;padding:5px 4px;font-size:12px;font-weight:500;border-radius:999px;color:#6e6e73}
+                .shortcut-btn:hover:not(:disabled){background:rgba(255,255,255,0.55);color:#1d1d1f;box-shadow:none}
+                .shortcut-btn[aria-pressed="true"]{background:rgba(255,255,255,0.96);color:#0071e3;font-weight:600;box-shadow:0 2px 6px rgba(15,23,42,0.10),inset 0 1px 0 rgba(255,255,255,0.95)}
+                .field{display:grid;gap:5px}
+                .field-label{font-size:12px;font-weight:500;color:#6e6e73}
+                input{width:100%;min-width:0;border:1px solid rgba(15,23,42,0.09);border-radius:10px;background:rgba(255,255,255,0.78);padding:7px 10px;color:#1d1d1f;font-size:13px;font-variant-numeric:tabular-nums;box-shadow:inset 0 1px 2px rgba(15,23,42,0.03);transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease}
+                input:focus{outline:none;background:#fff;border-color:rgba(0,113,227,0.65);box-shadow:0 0 0 3.5px rgba(0,113,227,0.14)}
+                input:disabled{background:rgba(255,255,255,0.45);color:#6e6e73}
+                .actions{display:grid;grid-template-columns:1fr 1.35fr;gap:9px}
+                .actions #batch{grid-column:1/-1}
+                .actions button{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:9px 12px}
+                .stop-btn{width:100%;color:#dc2626;border-color:rgba(239,68,68,0.28);background:rgba(254,226,226,0.68);box-shadow:0 2px 10px rgba(220,38,38,0.10),inset 0 1px 0 rgba(255,255,255,0.75)}
+                .stop-btn:hover:not(:disabled){background:rgba(254,202,202,0.82)}
+                .status{margin:0;padding:9px 12px;border-radius:12px;font-size:12.5px;background:rgba(22,163,74,0.10);color:#15803d;border:1px solid rgba(22,163,74,0.22);backdrop-filter:blur(10px);overflow-wrap:anywhere}
+                .status:empty{display:none}
+                .status[data-error]{background:rgba(239,68,68,0.10);color:#b91c1c;border-color:rgba(239,68,68,0.24)}
+                .results-section{display:grid;gap:8px}
+                .results-head{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:0 4px}
+                .results-actions{display:flex;gap:5px}
+                .results-title{font-size:12.5px;font-weight:600;color:#6e6e73}
+                .export-btn{padding:5px 11px;font-size:12px;border-radius:999px;color:#1d1d1f}
+                .results{display:grid;gap:8px}
+                article{background:rgba(255,255,255,0.62);border:1px solid rgba(255,255,255,0.88);border-radius:14px;padding:11px 13px;box-shadow:0 4px 18px rgba(15,23,42,0.04),inset 0 1px 0 rgba(255,255,255,0.92);transition:background-color .15s ease}
+                article:hover{background:rgba(255,255,255,0.76)}
+                .article-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+                article h3{font-size:13.5px;font-weight:600;margin:0;color:#1d1d1f}
+                .badge{font-size:11px;font-weight:500;padding:2px 8px;border-radius:999px;background:rgba(15,23,42,0.06);color:#6e6e73;white-space:nowrap}
+                .badge[data-active]{background:rgba(22,163,74,0.12);color:#15803d}
+                article p{margin:3px 0 0;font-size:12.5px;color:#6e6e73;font-variant-numeric:tabular-nums}
+                .metric-line{color:#3a3a3c}
+                ol.ranking-list{margin:8px 0 0;padding-left:20px;display:grid;gap:5px;font-variant-numeric:tabular-nums}
+                ol.ranking-list li{color:#1d1d1f;font-size:12.5px}
+                .ranking-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+                .ranking-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+                .ranking-spend{font-weight:600;color:#b45309;white-space:nowrap}
+                @media (max-width:360px){
+                    .grid-range,.actions{grid-template-columns:1fr}
+                }
+            </style>
+            <section class="wrap" aria-label="千川商品统计" hidden>
+                <header>
+                    <div class="header-title"><span class="header-dot" aria-hidden="true"></span><strong>千川商品统计</strong></div>
+                    <button type="button" id="close" aria-label="收起面板">×</button>
+                </header>
+                <main>
+                    <fieldset>
+                        <div class="card-group" style="display:grid;gap:9px">
+                            <div class="grid-range">
+                                <label class="field"><span class="field-label">开始日期</span><input id="startDate" type="date" required></label>
+                                <label class="field"><span class="field-label">结束日期</span><input id="endDate" type="date" required></label>
+                                <label class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="5" required></label>
+                            </div>
+                            <div class="shortcut-bar" role="group" aria-label="快捷时间范围">
+                                <button type="button" class="shortcut-btn" data-range="today" aria-pressed="false">今天</button>
+                                <button type="button" class="shortcut-btn" data-range="yesterday" aria-pressed="false">昨天</button>
+                                <button type="button" class="shortcut-btn" data-range="7d" aria-pressed="false">近7天</button>
+                                <button type="button" class="shortcut-btn" data-range="month" aria-pressed="true">本月</button>
+                            </div>
+                        </div>
+                        <div class="actions">
+                            <button type="button" class="primary" id="batch">一键采集三店</button>
+                            <button type="button" id="materials">采集所选素材</button>
+                            <button type="button" id="products">查询并归档消耗</button>
+                        </div>
+                    </fieldset>
+                    <button type="button" class="primary" id="resume" hidden>继续任务</button>
+                    <button type="button" id="stop" class="stop-btn" hidden>停止采集</button>
+                    <p class="status" role="status"></p>
+                    <section class="results-section" aria-label="归档结果">
+                        <div class="results-head">
+                            <span class="results-title">店铺归档</span>
+                            <div class="results-actions">
+                                <button type="button" id="sync" class="export-btn">同步到后台</button>
+                                <button type="button" id="export" class="export-btn">导出本日归档</button>
+                            </div>
+                        </div>
+                        <label class="field"><span class="field-label">归档日期</span><input id="archiveDate" type="date" required></label>
+                        <div class="results"></div>
+                    </section>
+                </main>
+            </section>
+            <button type="button" class="toggle" aria-expanded="false">小助手 · 千川</button>
+        `;
+        document.body.append(host);
+        const get = (id) => root.getElementById(id);
+        const panel = root.querySelector('.wrap');
+        const toggle = root.querySelector('.toggle');
+        const controls = root.querySelector('fieldset');
+        const status = root.querySelector('.status');
+        const results = root.querySelector('.results');
+        const startDate = get('startDate');
+        const endDate = get('endDate');
+        const concurrency = get('concurrency');
+        const archiveDate = get('archiveDate');
+        const shortcutBtns = [...root.querySelectorAll('.shortcut-btn')];
+        let syncing = false;
+        const stored = GM_getValue(settingsKey, {});
+        const resumed = readJob();
+
+        function offsetDay(base, delta) {
+            return new Date(Date.parse(`${base}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
+        }
+
+        function presetRange(key) {
+            const t = today();
+            const y = yesterday();
+            if (key === 'today') return [t, t];
+            if (key === 'yesterday') return [y, y];
+            if (key === '7d') return [offsetDay(t, -6), t];
+            return [t.slice(0, 8) + '01', t];
+        }
+
+        function syncShortcutHighlight() {
+            for (const btn of shortcutBtns) {
+                const [s, e] = presetRange(btn.dataset.range);
+                btn.setAttribute('aria-pressed', String(startDate.value === s && endDate.value === e));
+            }
+        }
+
+        const todayStr = today();
+        startDate.max = todayStr;
+        endDate.max = todayStr;
+        const [defaultStart, defaultEnd] = presetRange('month');
+        startDate.value = resumed?.startDate || defaultStart;
+        endDate.value = resumed?.endDate || resumed?.date || defaultEnd;
+        concurrency.value = resumed?.concurrency || stored.concurrency || 5;
+        syncShortcutHighlight();
+
+        archiveDate.max = todayStr;
+        const resumedDate = resumed?.endDate || resumed?.date;
+        archiveDate.value = resumedDate || (shops.some((shop) =>
+            GM_getValue(archiveKey('materials', shop, archiveDate.max), null)) ? archiveDate.max : endDate.value);
+
+        function configuration() {
+            return {
+                concurrency: Math.max(1, Math.min(10, Number(concurrency.value) || 5)),
+                accounts: { ...defaultAccounts }
+            };
+        }
+
+        function setOpen(open) {
+            panel.hidden = !open;
+            toggle.setAttribute('aria-expanded', String(open));
+        }
+
+        function selectedArchives() {
+            const day = archiveDate.value;
+            if (!day) return [];
+            const { accounts } = configuration();
+            return shops.map((shop) => ({
+                shop,
+                materials: GM_getValue(archiveKey('materials', shop, day), null),
+                ranking: GM_getValue(archiveKey('products', shop, day, accounts[shop]), null),
+                associations: GM_getValue(archiveKey('associations', shop, day), null)
+            }));
+        }
+
+        function textNode(tag, content, parent) {
+            const element = document.createElement(tag);
+            element.textContent = content;
+            parent.append(element);
+            return element;
+        }
+
+        renderArchive = () => {
+            const reports = selectedArchives();
+            results.replaceChildren();
+            get('export').disabled = !reports.some((report) => report.materials || report.ranking || report.associations);
+            get('sync').disabled = syncing || Boolean(readJob()) || get('export').disabled;
+            for (const { shop, materials, ranking, associations } of reports) {
+                const article = textNode('article', '', results);
+                const head = textNode('div', '', article);
+                head.className = 'article-head';
+                textNode('h3', shop, head);
+                const badge = textNode('span', materials || ranking || associations ? '已归档' : '暂无归档', head);
+                badge.className = 'badge';
+                if (materials || ranking || associations) badge.setAttribute('data-active', '');
+                if (materials) {
+                    const period = materials.startDate ? ` · ${materials.startDate} 至 ${materials.endDate}` : '';
+                    const count = (materials.rows ?? materials.items).length;
+                    textNode('p', `已采集素材 ${count} 条${period}`, article).className = 'metric-line';
+                }
+                if (ranking) {
+                    const rankingStatus = ranking.attributionIssues?.length
+                        ? `${ranking.attributionIssues.length} 个计划的商品消耗待归属`
+                        : `已全部归档 ${ranking.products.length} 件`;
+                    const line = textNode('p', `核对 ${ranking.plansChecked} 个计划 · 找到 ${ranking.productCount} 件商品 · ${rankingStatus}`, article);
+                    line.className = 'metric-line';
+                    const rows = textNode('ol', '', article);
+                    rows.className = 'ranking-list';
+                    for (const product of ranking.products.slice(0, 5)) {
+                        const li = textNode('li', '', rows);
+                        const row = textNode('div', '', li);
+                        row.className = 'ranking-row';
+                        const name = textNode('span', product.name, row);
+                        name.className = 'ranking-name';
+                        name.title = product.name;
+                        const spend = textNode('span', `¥${currency.format(product.spendCents / 100)}`, row);
+                        spend.className = 'ranking-spend';
+                    }
+                }
+                if (associations) textNode('p', `关联商品明细 ${associations.items.length} 份`, article);
+            }
+        };
+
+        showStatus = (message, error = false) => {
+            status.textContent = message;
+            status.toggleAttribute('data-error', error);
+            const active = readJob();
+            const running = Boolean(active);
+            controls.disabled = syncing || running;
+            get('sync').disabled = controls.disabled || get('export').disabled;
+            get('stop').hidden = !running;
+            get('resume').hidden = !active?.paused;
+        };
+
+        async function resume(job) {
+            setOpen(true);
+            try {
+                await run(job);
+            } catch (error) {
+                if (readJob()?.id !== job.id) return;
+                sessionStorage.removeItem(jobKey);
+                showStatus(`${job.shops[job.shopIndex] || ''} · ${error.message}`, true);
+                renderArchive();
+            }
+        }
+
+        function start(type) {
+            if (syncing || readJob() || !startDate.reportValidity() || !endDate.reportValidity() || !concurrency.reportValidity()) return;
+            if (startDate.value > endDate.value) {
+                showStatus('开始日期不能晚于结束日期', true);
+                startDate.focus();
+                return;
+            }
+            const settings = configuration();
+            GM_setValue(settingsKey, settings);
+            const current = currentShop();
+            const order = shops.includes(current) ? [current, ...shops.filter((shop) => shop !== current)] : shops;
+            archiveDate.max = today();
+            archiveDate.value = endDate.value;
+            const job = {
+                id: crypto.randomUUID(), type,
+                startDate: startDate.value, endDate: endDate.value, date: endDate.value,
+                ...settings, shops: order, shopIndex: 0, prepared: '', errors: []
+            };
+            if (type === 'batch') {
+                job.materialDate = endDate.value;
+                resetBatchShop(job);
+            }
+            writeJob(job);
+            renderArchive();
+            void resume(job);
+        }
+
+        for (const btn of shortcutBtns) {
+            btn.onclick = () => {
+                const [s, e] = presetRange(btn.dataset.range);
+                startDate.value = s;
+                endDate.value = e;
+                syncShortcutHighlight();
+            };
+        }
+        for (const input of [startDate, endDate, concurrency]) {
+            input.onchange = () => {
+                if (concurrency.validity.valid) GM_setValue(settingsKey, configuration());
+                syncShortcutHighlight();
+            };
+        }
+
+        get('batch').onclick = () => start('batch');
+        get('materials').onclick = () => start('materials');
+        get('products').onclick = () => start('products');
+        get('resume').onclick = () => {
+            const job = readJob();
+            if (!job?.paused) return;
+            job.paused = false;
+            job.error = '';
+            writeJob(job);
+            void resume(job);
+        };
+        get('stop').onclick = () => {
+            sessionStorage.removeItem(jobKey);
+            showStatus('已停止采集');
+        };
+        get('sync').onclick = async () => {
+            if (syncing || readJob()) return;
+            const selected = archiveDate.value;
+            const reports = selectedArchives();
+            const errors = [];
+            syncing = true;
+            showStatus('正在同步本日归档');
+            try {
+                for (const { shop, materials, ranking, associations } of reports) {
+                    const snapshots = [
+                        ['materials', selected, materials],
+                        ['products', selected, ranking],
+                        ['associations', selected, associations]
+                    ];
+                    for (const [kind, day, archive] of snapshots) {
+                        if (!archive) continue;
+                        try {
+                            await syncSnapshot(shop, day, kind, archive);
+                        } catch (error) {
+                            errors.push(`${shop} · ${day} ${error.message}`);
+                        }
+                    }
+                }
+            } finally {
+                syncing = false;
+                showStatus(errors.length ? errors.join('；') : '后台同步完成', errors.length > 0);
+            }
+        };
+        get('export').onclick = () => {
+            const download = document.createElement('a');
+            const blob = new Blob([JSON.stringify(selectedArchives(), null, 2)], { type: 'application/json' });
+            download.href = URL.createObjectURL(blob);
+            download.download = `小助手-千川商品统计-${archiveDate.value}.json`;
+            download.click();
+            setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+        };
+        toggle.onclick = () => setOpen(panel.hidden);
+        get('close').onclick = () => { setOpen(false); toggle.focus(); };
+        archiveDate.onchange = renderArchive;
+        endDate.addEventListener('change', () => {
+            archiveDate.value = endDate.value;
+            renderArchive();
+        });
+        if (typeof GM_registerMenuCommand === 'function') GM_registerMenuCommand('打开千川商品统计', () => setOpen(true));
+        renderArchive();
+        if (resumed?.paused) {
+            setOpen(true);
+            showStatus(`任务已暂停 · ${resumed.error}`, true);
+        } else if (resumed) {
+            void resume(resumed);
+        }
+    }
+
+    if ([materialPage, productPage].includes(location.pathname)) installCapture();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountPanel, { once: true });
+    else mountPanel();
 })();

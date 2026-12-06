@@ -14,6 +14,7 @@ const fs = require('fs');
 const { randomUUID } = require('crypto');
 const { MetricsCalculator } = require('../calculator/engine');
 const { LocalStore } = require('../storage/store');
+const { handleQianchuanRequest } = require('./qianchuan');
 
 class CollectorServer {
     constructor(options = {}) {
@@ -150,6 +151,13 @@ class CollectorServer {
     }
 
     _handleRequest(req, res) {
+        const url = new URL(req.url, 'http://127.0.0.1');
+        const pathname = url.pathname;
+        if (pathname === '/api/qianchuan/snapshots') {
+            void handleQianchuanRequest(req, res, url, this.store.qianchuan);
+            return;
+        }
+
         // 设置跨域头 (允许油猴脚本和本地前端任意访问)
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -160,9 +168,6 @@ class CollectorServer {
             res.end();
             return;
         }
-
-        const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
-        const pathname = url.pathname;
 
         // 路由分发
         if (req.method === 'POST' && pathname === '/api/stream/events') {

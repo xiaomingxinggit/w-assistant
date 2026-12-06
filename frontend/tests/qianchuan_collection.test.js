@@ -1,0 +1,594 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const source = readFileSync(path.resolve(__dirname, '../src/douyin_sentinel.user.js'), 'utf8');
+const entry = "    if ([materialPage, productPage].includes(location.pathname)) installCapture();";
+const instrumented = source.replace(entry, `
+    if (globalThis.queueStubs) {
+        collectMaterials = queueStubs.collectMaterials;
+        collectProducts = queueStubs.collectProducts;
+        showStatus = queueStubs.showStatus;
+    }
+    globalThis.qianchuan = {
+        archiveKey, archiveProducts, buildPage, planFilter, planProducts, previousDay,
+        productContribution, paths, collectMaterials, collectProducts, archiveAssociation,
+        query, record, records, readJob, writeJob, run, page: window
+    };
+    ${entry}`);
+
+const origin = 'https://qianchuan.jinritemai.com';
+const account = '1234567890123456';
+const shop = 'chikoku鞋类旗舰店';
+const date = '2026-12-05';
+const keyword = '测试抖音号';
+const job = { id: 'test', type: 'products', date };
+
+function setup(dom = {}, globals = {}, initialJob = job) {
+    const storage = new Map();
+    const location = new URL(`${origin}/overall-prom?aavid=${account}`);
+    const { window: windowOverrides, ...otherGlobals } = globals;
+    const context = {
+        URL, URLSearchParams, Request, AbortSignal, location,
+        window: { location, Request, AbortSignal, XMLHttpRequest: class {}, fetch: () => Promise.resolve(), ...windowOverrides },
+        sessionStorage: {
+            getItem: (key) => storage.get(key),
+            setItem: (key, value) => storage.set(key, value),
+            removeItem: (key) => storage.delete(key)
+        },
+        document: { readyState: 'loading', addEventListener() {}, ...dom },
+        setTimeout,
+        ...otherGlobals
+    };
+    vm.runInNewContext(instrumented, context, { filename: 'douyin_sentinel.user.js' });
+    if (initialJob) context.qianchuan.writeJob(initialJob);
+    return context.qianchuan;
+}
+
+const plain = (data) => JSON.parse(JSON.stringify(data));
+
+test('keeps archive keys distinct by reporting date and Douyin query', () => {
+    const qc = setup();
+    assert.equal(qc.previousDay('2027-01-01'), '2026-12-31');
+    assert.notEqual(qc.archiveKey('materials', shop, date), qc.archiveKey('materials', shop, qc.previousDay(date)));
+    assert.notEqual(qc.archiveKey('products', shop, date, keyword), qc.archiveKey('products', shop, date, '另一抖音号'));
+});
+
+test('opens plans filtered by Douyin account and scopes the response to the same day and account filter', () => {
+    const qc = setup();
+    const url = qc.buildPage(job, account, keyword);
+    const params = new URLSearchParams(url.hash.slice(2));
+    assert.equal(url.searchParams.get('dateRange'), `${date},${date}`);
+    assert.equal(params.get('searchValue'), keyword);
+    assert.equal(params.get('searchOption'), '4');
+    assert.equal(params.has('productId'), false);
+    const request = {
+        SearchFilter: { Type: 4, Keyword: keyword },
+        AdFilter: { MarGoal: 1, DataTimeRange: { StartTime: date + ' 00:00:00', EndTime: date + ' 23:59:59' } }
+    };
+    assert.equal(qc.planFilter(request, job, keyword), true);
+    assert.equal(qc.planFilter(request, job, '另一个抖音号'), false);
+    assert.equal(qc.planFilter({ ...request, SearchFilter: { ...request.SearchFilter, Type: 1 } }, job, keyword), false);
+});
+
+test('aggregates same-product plan spend in cents before ranking and limits the archived rows', () => {
+    const qc = setup();
+    const id = '3850000000000000001';
+    const contributions = [
+        qc.productContribution({ id, name: '同一件商品' }, '1', {
+            statCostForRoi2: { value: 3259.69, valueStr: '3,259.69' },
+            statCostForOverallRoi2: { value: 3300, valueStr: '3,300.00' }
+        }),
+        qc.productContribution({ id, name: '同一件商品' }, '2', {
+            statCostForOverallRoi2: { value: 0.01, valueStr: '0.01' }
+        }),
+        qc.productContribution({ id: '3850000000000000002' }, '3', undefined)
+    ];
+    const archive = qc.archiveProducts(contributions.reverse(), 1);
+    assert.equal(archive.productCount, 2);
+    assert.equal(archive.products.length, 1);
+    assert.equal(archive.allProducts.length, 2);
+    assert.equal(archive.products[0].id, id);
+    assert.equal(archive.products[0].spendCents, 325970);
+    assert.equal(archive.products[0].plans[1].metrics.statCostForOverallRoi2, '3,300.00');
+    assert.equal(archive.products[0].plans[1].detailMetrics.statCostForRoi2.value, 3259.69);
+    assert.throws(() => qc.productContribution({ id }, '2', {}), /整体消耗/);
+});
+
+function element(textContent = '', properties = {}) {
+    return { textContent, getClientRects: () => [1], ...properties };
+}
+
+function respond(qc, route, body, data) {
+    const endpoint = `${origin}${qc.paths[route]}?aavid=${account}`;
+    qc.record(qc.query('POST', endpoint, JSON.stringify(body)), 200, { status_code: 0, data });
+}
+
+function materialResponse(rows, totals, offset, limit) {
+    return { status_code: 0, data: { StatsData: {
+        TotalCount: String(rows.length), Totals: totals, Rows: rows.slice(offset, offset + limit)
+    } } };
+}
+
+function materialHarness(rows, { failedOffset, xhr } = {}) {
+    const calls = [];
+    const totals = { stat_cost_for_roi2: { Value: 36.3, ValueStr: '36.30', Unit: '元' }, Unknown: null };
+    const selects = {
+        '[role=tab]': [element('视频素材', { getAttribute: () => 'true' })],
+        label: [element('推商品', { querySelector: () => ({ checked: true }) })],
+        '.qc-navigator-account .shop-name:not(.gray)': [element(shop)]
+    };
+    const qc = setup({ querySelectorAll: (selector) => selects[selector] || [] }, {
+        window: {
+            ...(xhr ? { XMLHttpRequest: xhr } : {}),
+            async fetch(input, options) {
+                const request = new Request(input, options);
+                const body = await request.json();
+                calls.push({ receiver: this, request, body });
+                const { Offset: offset, Limit: limit } = body.PageParams;
+                if (limit === 100 && offset === failedOffset) return new Response(null, { status: 503 });
+                return Response.json(materialResponse(rows, totals, offset, limit));
+            }
+        }
+    });
+    const materialJob = { ...job, type: 'materials' };
+    qc.writeJob(materialJob);
+    const template = {
+        DataSetKey: 'roi2_video_material_analysis', reqFrom: 'roi2_material_list',
+        StartTime: '2026-11-15 00:00:00', EndTime: '2026-11-21 23:59:59',
+        Filters: { Conditions: [
+            { Field: 'advertiser_id', Values: [account] },
+            { Field: 'marketing_goal', Values: ['1'] },
+            { Field: 'material_type', Values: ['3'] }
+        ] },
+        PageParams: { Offset: 0, Limit: 10, ExtraPageParam: true },
+        OrderBy: [{ Field: 'product_show_count_for_roi2', Type: 2 }],
+        Fields: ['material_id', 'stat_cost_for_roi2']
+    };
+    const endpoint = `${origin}${qc.paths.material}`;
+    const capture = (body = template, urlAccount = account) => qc.page.fetch(new Request(`${endpoint}?aavid=${urlAccount}`, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Template-Test': 'preserve' }, body: JSON.stringify(body)
+    }));
+    return { page: qc.page, records: qc.records, endpoint, calls, capture, template, totals,
+        collect: () => qc.collectMaterials(materialJob, shop, account, date) };
+}
+
+test('replays the current shop material template for all month-to-date pages and preserves raw row order', async () => {
+    const rows = Array.from({ length: 205 }, (_, index) => ({
+        Dimensions: { material_id: { Value: String(7700000000000000001n + BigInt(index)) } },
+        Metrics: { stat_cost_for_roi2: { Value: index, ValueStr: String(index) } },
+        Extra: { index }
+    }));
+    rows[100].Dimensions.material_id = rows[0].Dimensions.material_id;
+    rows[204] = { Extra: { index: 204, isMissingMaterialId: true } };
+    const { page, calls, capture, template, totals, collect } = materialHarness(rows);
+    const first = await capture();
+    assert.equal((await first.json()).data.StatsData.Rows.length, 10);
+    await capture({ ...template, reqFrom: 'video-filter-list' });
+    await capture(template, '9876543210987654');
+    await capture({ ...template, Filters: { Conditions: [
+        { Field: 'advertiser_id', Values: ['9876543210987654'] },
+        ...template.Filters.Conditions.slice(1)
+    ] } });
+
+    const materials = await collect();
+    const replayCalls = calls.slice(4);
+    assert.deepEqual(replayCalls.map(({ body }) => body.PageParams.Offset), [0, 100, 200]);
+    for (const { receiver, request, body } of replayCalls) {
+        assert.equal(receiver, page);
+        assert.equal(request.credentials, 'include');
+        assert.equal(request.headers.get('X-Template-Test'), 'preserve');
+        assert.equal(new URL(request.url).searchParams.get('aavid'), account);
+        assert.deepEqual(body, {
+            ...template,
+            StartTime: '2026-12-01 00:00:00', EndTime: date + ' 23:59:59',
+            PageParams: { ...template.PageParams, Offset: body.PageParams.Offset, Limit: 100 },
+            OrderBy: [{ Field: 'stat_cost_for_roi2', Type: 2 }]
+        });
+    }
+    assert.equal(materials.startDate, '2026-12-01');
+    assert.equal(materials.endDate, date);
+    assert.equal(materials.total, '205');
+    assert.deepEqual(plain(materials.totals), totals);
+    assert.equal(materials.rows.length, rows.length);
+    for (const [index, row] of rows.entries()) {
+        assert.deepEqual(plain(materials.rows[index]), row, `raw row ${index}`);
+    }
+});
+
+test('stops a material capture when a replay page fails', async () => {
+    const { calls, capture, collect } = materialHarness(Array.from({ length: 205 }, () => ({})), { failedOffset: 100 });
+    await capture();
+    await assert.rejects(collect(), /503/);
+    assert.deepEqual(calls.slice(1).map(({ body }) => body.PageParams.Offset), [0, 100]);
+});
+
+test('replays native material XHR with its headers and credentials without recording replay responses', async () => {
+    const rows = Array.from({ length: 101 }, (_, index) => ({ raw: index }));
+    const requests = [];
+    class MockXhr extends EventTarget {
+        headers = [];
+
+        open(method, url, async) {
+            this.opened = { method, url, async };
+        }
+
+        setRequestHeader(name, value) {
+            this.headers.push([name, value]);
+        }
+
+        send(body) {
+            const { Offset: offset, Limit: limit } = JSON.parse(body).PageParams;
+            requests.push({ ...this.opened, headers: this.headers, withCredentials: this.withCredentials, offset, limit });
+            this.status = 200;
+            this.responseText = JSON.stringify(materialResponse(rows, {}, offset, limit));
+            this.dispatchEvent(new Event('loadend'));
+        }
+    }
+    const { page, records, endpoint, template, collect } = materialHarness(rows, { xhr: MockXhr });
+    const url = `${endpoint}?aavid=${account}`;
+    const headers = [['Content-Type', 'application/json'], ['X-Template-Test', 'preserve']];
+    const native = new page.XMLHttpRequest();
+    native.open('POST', url, true);
+    native.withCredentials = true;
+    for (const [name, value] of headers) native.setRequestHeader(name, value);
+    native.send(JSON.stringify(template));
+    assert.equal(records.length, 1);
+
+    const result = await collect();
+    assert.deepEqual(plain(result.rows), rows);
+    assert.deepEqual(requests.slice(1), [0, 100].map((offset) => ({
+        method: 'POST', url, async: true, headers, withCredentials: true, offset, limit: 100
+    })));
+    assert.equal(records.length, 1);
+});
+
+test('syncs observed native association pages with an explicit date range and no credential or image URLs', async () => {
+    const archives = new Map();
+    const posted = [];
+    const qc = setup({
+        querySelectorAll: () => [element(shop)]
+    }, {
+        GM_getValue: (key, fallback) => archives.get(key) ?? fallback,
+        GM_setValue: (key, value) => archives.set(key, value),
+        GM_xmlhttpRequest: (options) => {
+            assert.equal(options.url, 'http://127.0.0.1:28888/api/qianchuan/snapshots');
+            assert.equal(options.anonymous, true);
+            posted.push(JSON.parse(options.data));
+            options.onload({ status: 200 });
+        }
+    });
+    const body = {
+        DataSetKey: 'roi2_product_analysis', reqFrom: 'roi2-material-analysis-associated-product',
+        StartTime: '2026-12-01 00:00:00', EndTime: date + ' 23:59:59',
+        Filters: { Conditions: [
+            { Field: 'advertiser_id', Values: [account] }, { Field: 'marketing_goal', Values: ['1'] },
+            { Field: 'material_type', Values: ['3'] }, { Field: 'material_id', Values: ['7700000000000000001'] }
+        ] },
+        PageParams: { Offset: '0', Limit: '1' }
+    };
+    const url = new URL(qc.paths.material, origin);
+    url.searchParams.set('aavid', account);
+    for (const offset of [0, 1]) {
+        body.PageParams.Offset = String(offset);
+        const info = qc.query('POST', url, JSON.stringify(body));
+        assert.ok(info.association);
+        await qc.archiveAssociation(info, { data: { StatsData: {
+            TotalCount: '2',
+            Rows: [{
+                Dimensions: {
+                    qianchuan_product_id: { Value: `384080130748514335${offset}` },
+                    qianchuan_product_name: { Value: '商品' },
+                    qianchuan_product_image: { Value: 'https://example.com/item.jpg?msToken=do-not-keep' }
+                },
+                Metrics: { stat_cost_for_roi2: { Value: 6.25, ValueStr: '6.25' } },
+                Fields: { sessionId: 'do-not-keep' }
+            }]
+        } } });
+    }
+    assert.equal(posted[0].kind, 'associations');
+    assert.equal(posted[0].data.items[0].complete, false);
+    assert.equal(posted[1].data.items[0].complete, true);
+    assert.equal(posted[1].data.items[0].startDate, '2026-12-01');
+    assert.equal(posted[1].data.items[0].endDate, date);
+    assert.equal(posted[1].data.items[0].associatedProducts[1].id, '3840801307485143351');
+    assert.equal(posted[1].data.items[0].associatedProducts[1].metrics.stat_cost_for_roi2.Value, 6.25);
+    assert.doesNotMatch(JSON.stringify(posted), /do-not-keep|example\.com/);
+});
+
+async function collectSharedProduct(secondUid, { shared = false, batch = false } = {}) {
+    const product = { id: '3850000000000000001', name: '共用商品' };
+    const anotherProduct = { id: '3850000000000000002', name: '第二件商品' };
+    const productsForPlan = (plan) => shared && Number(plan) === 2 ? [product, anotherProduct] : [product];
+    const from = date + ' 00:00:00';
+    const to = date + ' 23:59:59';
+    let drawerOpen = false;
+    let openedPlan;
+    const drawer = element('', {
+        getClientRects: () => drawerOpen ? [1] : [],
+        querySelectorAll(selector) {
+            if (selector !== '[role=tab]') return [element('', { click: () => { drawerOpen = false; } })];
+            return [element('商品', {
+                click() {
+                    respond(qc, 'products', { adId: openedPlan, startTime: from, endTime: to, page: 1 }, {
+                        adProductInfos: productsForPlan(openedPlan).map((info, index) => ({
+                            productInfo: info, awemeUserTotalCnt: index === 0 ? '2' : '1'
+                        })),
+                        pagination: { totalNum: '2' }
+                    });
+                }
+            })];
+        }
+    });
+    const activeJob = { ...job, top: 5, ...(batch ? { type: 'batch', phase: 'products' } : {}) };
+    const qc = setup({
+        getElementById(id) {
+            const plan = id.slice('ad-name-'.length);
+            const uid = plan === '1' ? 'test-uid' : secondUid;
+            return { querySelectorAll: () => [element('', {
+                querySelectorAll: () => [element('抖音号')],
+                click() {
+                    drawerOpen = true;
+                    openedPlan = plan;
+                    const user = (awemeUid, name, productInfos = [product]) => ({
+                        awemeUid, awemeUserInfo: { name }, productTotalCnt: String(productInfos.length), productInfos
+                    });
+                    const stats = (value) => ({ metrics: { statCostForOverallRoi2: { value } } });
+                    respond(qc, 'aweme', { AdID: plan, Filter: { StartTime: from, EndTime: to }, PageParams: { Page: 1 } }, {
+                        adAwemeUsers: [user(uid, keyword, productsForPlan(plan)), user('external', '其他抖音号')],
+                        adAwemeUserStatsMap: { [uid]: stats(plan === '1' ? 10.01 : 3.02), external: stats(999) },
+                        pagination: { totalNum: '2' }
+                    });
+                }
+            })] };
+        },
+        querySelectorAll(selector) {
+            if (selector.includes('next') || selector.includes('下一页')) {
+                return [element('', { closest: () => null, click: () => planPage(2) })];
+            }
+            if (selector.includes('.shop-name')) return [element(shop)];
+            if (selector.includes('aria-selected')) return [element('计划视图')];
+            if (selector.includes('[role=dialog]')) return [drawer];
+            return [];
+        }
+    }, {}, activeJob);
+    const filter = {
+        SearchFilter: { Type: 4, Keyword: keyword },
+        AdFilter: { MarGoal: 1, StartTime: from, EndTime: to }
+    };
+    function planPage(page) {
+        const sessionId = `private-session-${page}`;
+        respond(qc, 'plans', { Params: { ...filter, PageParams: { Page: page } } }, {
+            adInfos: [{ id: String(page), advId: account }], sessionId,
+            adStatsMap: { [page]: { metrics: { statCostForRoi2: { value: page, valueStr: page + '.00' } } } }
+        });
+        respond(qc, 'planDetails', { SessionId: sessionId }, {
+            adGoodsMap: { [page]: productsForPlan(page) },
+            adId2PairsMap: { [page]: { [product.id]: [page === 1 ? 'test-uid' : secondUid] } },
+            sessionId
+        });
+    }
+    respond(qc, 'summary', filter, {
+        totalNum: '2', totalMetrics: { metrics: { statCostForRoi2: { value: 3, valueStr: '3.00' } } }
+    });
+    planPage(1);
+    return qc.collectProducts(activeJob, shop, account, keyword);
+}
+
+test('scans all plan pages and archives only the spend of the matching Douyin ID', async () => {
+    const result = await collectSharedProduct('test-uid');
+    assert.equal(result.plansChecked, 2);
+    assert.equal(result.productCount, 1);
+    assert.equal(result.products[0].spendCents, 1303);
+    assert.equal(result.planRows.length, 2);
+    assert.equal(result.planRows[1].metrics.statCostForRoi2.valueStr, '2.00');
+    assert.equal(result.planRows[1].goods[0].id, '3850000000000000001');
+    assert.equal(result.planRows[1].pairs['3850000000000000001'][0], 'test-uid');
+    assert.equal(result.summary.statCostForRoi2.valueStr, '3.00');
+    assert.doesNotMatch(JSON.stringify(result), /private-session-/);
+});
+
+test('rejects a ranking when one configured nickname resolves to multiple Douyin IDs', async () => {
+    await assert.rejects(collectSharedProduct('second-uid'), /重名抖音号/);
+});
+
+test('keeps all batch plan rows but withholds ranking when a shared product spend cannot be attributed', async () => {
+    await assert.rejects(collectSharedProduct('test-uid', { shared: true }), /共用抖音号/);
+
+    const result = await collectSharedProduct('test-uid', { shared: true, batch: true });
+    assert.equal(result.plansChecked, 2);
+    assert.deepEqual(Array.from(result.planRows, (plan) => plan.id), ['1', '2']);
+    assert.equal(result.planRows[0].attributionIssue, undefined);
+    assert.match(result.planRows[1].attributionIssue, /共用抖音号/);
+    assert.deepEqual(plain(result.attributionIssues), [{ planId: '2', message: result.planRows[1].attributionIssue }]);
+    assert.equal(result.products.length, 0);
+    assert.equal(result.allProducts[0].spendCents, 1001);
+});
+
+const queueShops = [
+    { name: shop, aavid: account, douyin: '10000001' },
+    { name: 'chikoku女鞋旗舰店', aavid: '2345678901234567', douyin: '10000002' },
+    { name: 'chikoku官方旗舰店', aavid: '3456789012345678', douyin: '10000003' }
+];
+const materialPath = '/dataV3/roi2-material-analysis';
+const planPath = '/overall-prom';
+const materialDate = '2026-12-06';
+
+function queueHarness({ type = 'batch', rejectUpload = () => false } = {}) {
+    const actions = [];
+    const uploads = [];
+    const statuses = [];
+    const archives = new Map();
+    const session = new Map();
+    const sessionStorage = {
+        getItem: (key) => session.get(key),
+        setItem: (key, value) => session.set(key, value),
+        removeItem: (key) => session.delete(key)
+    };
+    const queueJob = {
+        id: 'queue', type, date, top: 5, prepared: '', errors: [], shopIndex: 0,
+        ...(type === 'batch' ? { phase: 'materials', materialDate } : {}),
+        shops: queueShops.map(({ name }) => name),
+        accounts: Object.fromEntries(queueShops.map(({ name, douyin }) => [name, douyin]))
+    };
+    let current = queueShops[0];
+    let location = new URL(`${origin}${planPath}?aavid=${current.aavid}`);
+    let nextLocation;
+    let runtime;
+
+    function openDocument(initialJob) {
+        if (nextLocation) {
+            location = nextLocation;
+            nextLocation = undefined;
+        }
+        function navigate(value) {
+            assert.equal(nextLocation, undefined, 'only one full navigation per document');
+            nextLocation = new URL(value);
+            actions.push(['navigate', current.name, nextLocation.pathname]);
+        }
+        location.assign = navigate;
+        location.replace = (url) => { location.href = url; };
+        location.reload = () => navigate(location.href);
+
+        return setup({
+            querySelectorAll(selector) {
+                if (selector === '.qc-navigator-account .shop-name:not(.gray)') return [element(current.name)];
+                if (selector.includes('popover-hover-slot')) return [element('', { dispatchEvent() {} })];
+                if (selector === '.checkout-account') return [element('切换', { click() {} })];
+                if (selector.includes('.qc-ui-navigator-account-item')) {
+                    return queueShops.map((candidate) => element(candidate.name, {
+                        click() {
+                            current = candidate;
+                            location.searchParams.set('aavid', current.aavid);
+                            actions.push(['switch', current.name]);
+                        }
+                    }));
+                }
+                return [];
+            }
+        }, {
+            window: { location }, location, sessionStorage, MouseEvent: class {},
+            GM_getValue: (key, fallback) => archives.get(key) ?? fallback,
+            GM_setValue: (key, value) => archives.set(key, plain(value)),
+            GM_xmlhttpRequest(options) {
+                assert.equal(options.url, 'http://127.0.0.1:28888/api/qianchuan/snapshots');
+                const snapshot = JSON.parse(options.data);
+                uploads.push(snapshot);
+                actions.push(['upload', snapshot.shop, snapshot.kind]);
+                options.onload({ status: rejectUpload(snapshot) ? 503 : 200 });
+            },
+            queueStubs: {
+                async collectMaterials(_job, name, aavid, reportingDate) {
+                    actions.push(['collect', name, 'materials']);
+                    assert.equal(location.pathname, materialPath);
+                    assert.equal(name, current.name);
+                    assert.equal(aavid, current.aavid);
+                    assert.equal(reportingDate, type === 'batch' ? materialDate : date);
+                    return { startDate: reportingDate.slice(0, 8) + '01', endDate: reportingDate, rows: [], total: '0' };
+                },
+                async collectProducts(activeJob, name, aavid, douyin) {
+                    actions.push(['collect', name, 'products']);
+                    assert.equal(location.pathname, planPath);
+                    assert.equal(name, current.name);
+                    assert.equal(aavid, current.aavid);
+                    assert.equal(douyin, current.douyin);
+                    const params = new URLSearchParams(location.hash.slice(2));
+                    assert.equal(params.get('searchValue'), douyin);
+                    assert.equal(params.get('searchOption'), '4');
+                    assert.equal(location.searchParams.get('dateRange'), `${activeJob.date},${activeJob.date}`);
+                    return { productCount: 0, products: [], allProducts: [], planRows: [], plansChecked: 0 };
+                },
+                showStatus(message, error) { statuses.push({ message, error }); }
+            }
+        }, initialJob);
+    }
+
+    runtime = openDocument(queueJob);
+    return {
+        actions, uploads, statuses, archives,
+        get state() { return runtime.readJob(); },
+        get navigating() { return Boolean(nextLocation); },
+        retry() { runtime.writeJob({ ...runtime.readJob(), paused: false }); },
+        async runDocument() {
+            if (nextLocation) runtime = openDocument(null);
+            await runtime.run(runtime.readJob());
+        }
+    };
+}
+
+test('collects materials then Douyin plans and uploads both before switching to the next shop', async () => {
+    const batch = queueHarness();
+    for (const [storeIndex, store] of queueShops.entries()) {
+        await batch.runDocument();
+        assert.equal(batch.state.shopIndex, storeIndex);
+        assert.equal(batch.state.phase, 'materials');
+        assert.deepEqual(batch.actions.at(-1), ['navigate', store.name, materialPath]);
+
+        await batch.runDocument();
+        assert.equal(batch.state.shopIndex, storeIndex);
+        assert.equal(batch.state.phase, 'products');
+        assert.deepEqual(batch.actions.at(-1), ['navigate', store.name, planPath]);
+    }
+    await batch.runDocument();
+    assert.deepEqual(batch.actions.filter(([action]) => action === 'collect' || action === 'upload' || action === 'switch'),
+        queueShops.flatMap(({ name }, index) => [
+            ...(index === 0 ? [] : [['switch', name]]),
+            ['collect', name, 'materials'], ['collect', name, 'products'],
+            ['upload', name, 'materials'], ['upload', name, 'products']
+        ]));
+    assert.deepEqual(batch.actions.filter(([action]) => action === 'switch'),
+        queueShops.slice(1).map(({ name }) => ['switch', name]));
+    assert.equal(batch.archives.size, 6);
+    assert.deepEqual(batch.uploads.map((snapshot) => snapshot.date),
+        queueShops.flatMap(() => [materialDate, date]));
+    assert.equal(batch.state, null);
+    assert.equal(batch.navigating, false);
+    assert.match(batch.statuses.at(-1).message, /完成/);
+    assert.equal(Boolean(batch.statuses.at(-1).error), false);
+});
+
+test('pauses on a failed plan upload and resumes with the locally collected result', async () => {
+    let failOnce = true;
+    const batch = queueHarness({
+        rejectUpload(snapshot) {
+            if (!failOnce || snapshot.kind !== 'products') return false;
+            failOnce = false;
+            return true;
+        }
+    });
+    await batch.runDocument();
+    await batch.runDocument();
+    await batch.runDocument();
+    assert.equal(batch.state.paused, true);
+    assert.equal(batch.state.shopIndex, 0);
+    assert.equal(batch.state.phase, 'products');
+    assert.equal(batch.navigating, false);
+    assert.match(batch.state.error, /503/);
+    assert.equal(batch.archives.size, 2);
+    assert.equal(batch.statuses.at(-1).error, true);
+
+    batch.retry();
+    await batch.runDocument();
+    assert.deepEqual(batch.actions.filter(([action]) => action === 'collect' || action === 'upload'), [
+        ['collect', shop, 'materials'], ['collect', shop, 'products'],
+        ['upload', shop, 'materials'], ['upload', shop, 'products'], ['upload', shop, 'products']
+    ]);
+    assert.deepEqual(batch.uploads[1], batch.uploads[2]);
+    assert.equal(batch.state.shopIndex, 1);
+    assert.equal(batch.state.phase, 'materials');
+    assert.equal(batch.navigating, true);
+});
+
+test('keeps standalone material and product collection jobs on their own stage', async () => {
+    for (const type of ['materials', 'products']) {
+        const single = queueHarness({ type });
+        for (let index = 0; index <= queueShops.length; index++) await single.runDocument();
+        assert.equal(single.state, null);
+        assert.deepEqual(single.uploads.map(({ kind }) => kind), queueShops.map(() => type));
+        assert.deepEqual(single.actions.filter(([action]) => action === 'collect'),
+            queueShops.map(({ name }) => ['collect', name, type]));
+    }
+});

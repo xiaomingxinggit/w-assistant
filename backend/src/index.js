@@ -19,7 +19,7 @@ server.start((err, info) => {
         process.exit(1);
     }
     console.log(`====================================================`);
-    console.log(`  抖音直播多房间监控总控服务已就绪`);
+    console.log(`  小助手后台已就绪`);
     console.log(`  大屏访问地址: http://${info.host}:${info.port}`);
     console.log(`  油猴哨兵上报: http://${info.host}:${info.port}/api/stream/events`);
     console.log(`  按 Ctrl + C 可终止服务`);
