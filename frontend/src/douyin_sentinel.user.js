@@ -2154,7 +2154,6 @@
     };
     const pendingJob = readJob();
     if (pendingJob?.shops.some((shop) => !shops.includes(shop))) sessionStorage.removeItem(jobKey);
-    if (![materialPage, productPage].includes(window.location.pathname) && !readJob()) return;
 
     const pageWindow = typeof unsafeWindow === 'object' ? unsafeWindow : window;
     const currency = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
