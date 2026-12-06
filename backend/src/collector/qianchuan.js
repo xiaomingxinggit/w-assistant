@@ -51,7 +51,7 @@ function parseSnapshot(payload) {
     if (kind === 'products') {
         if (!Array.isArray(data.products) && !Array.isArray(data.allProducts)) throw new Error('Invalid product snapshot');
     } else if (kind === 'materials' && Array.isArray(data.rows)) {
-        if (!isDate(data.startDate) || data.startDate > date || data.endDate !== date) {
+        if (!isDate(data.startDate) || !isDate(data.endDate) || data.startDate > data.endDate || data.endDate > date) {
             throw new Error('Invalid material snapshot date range');
         }
     } else {
@@ -59,7 +59,7 @@ function parseSnapshot(payload) {
             throw new Error('Invalid material snapshot');
         }
         if (kind === 'associations' && data.items.some(item =>
-            !isDate(item.startDate) || item.endDate !== date || item.startDate > date || !Array.isArray(item.associatedProducts))) {
+            !isDate(item.startDate) || !isDate(item.endDate) || item.startDate > item.endDate || item.endDate > date || !Array.isArray(item.associatedProducts))) {
             throw new Error('Invalid association snapshot');
         }
     }
