@@ -975,8 +975,8 @@
             padding-bottom: 5px;
             border-bottom: 1px solid var(--border-subtle);
         }
-        .qc-modal-kv span:first-child { color: var(--text-muted); flex: none; }
-        .qc-modal-kv span:last-child { color: var(--text-main); font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+        .qc-modal-kv span:first-child { color: var(--text-muted); flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+        .qc-modal-kv span:last-child { color: var(--text-main); font-weight: 500; text-align: right; flex: none; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
         @media (max-width: 640px) {
             .qc-modal-kv-list, .qc-modal-kpi-grid { grid-template-columns: 1fr; }
         }
@@ -1236,6 +1236,13 @@
             video_comment_count_for_roi2_v2: '视频评论数',
             video_follow_count_for_roi2: '视频关注数',
             additional_delivery_stat_cost_for_roi2_assist: '追投整体消耗',
+            additional_delivery_stat_cost_for_overall_roi2_assist: '追投综合成本',
+            additional_delivery_total_cost_per_pay_order_settle_for_overall_roi2_1h_assist: '追投 1 小时净成交综合成本',
+            additional_delivery_total_prepay_and_pay_settle_overall_roi2_1h_assist: '追投 1 小时净成交综合 ROI',
+            material_suggest_v2: '素材建议',
+            material_suggest_reason_v2: '建议原因',
+            material_type: '素材类型',
+            material_image_mode_v2: '画面比例 / 版式',
             additional_delivery_show_cnt_for_roi2_assist: '追投展示数',
             additional_delivery_click_cnt_for_roi2_assist: '追投点击数',
             additional_delivery_ctr_for_roi2_assist: '追投点击率',

@@ -2907,9 +2907,51 @@
         };
     }
 
+    function compactSyncedArchive(kind, archive) {
+        if (!archive || typeof archive !== 'object') return archive;
+        if (kind === 'materials') {
+            return {
+                startDate: archive.startDate, endDate: archive.endDate,
+                total: archive.total,
+                rowCount: archive.rowCount ?? (archive.rows ?? archive.items ?? []).length,
+                collectedAt: archive.collectedAt, synced: true
+            };
+        }
+        if (kind === 'products') {
+            return {
+                startDate: archive.startDate, endDate: archive.endDate,
+                date: archive.date, keyword: archive.keyword,
+                plansChecked: archive.plansChecked, productCount: archive.productCount,
+                products: (archive.products || []).slice(0, 5),
+                ...(archive.attributionIssues ? { attributionIssues: archive.attributionIssues } : {}),
+                collectedAt: archive.collectedAt, synced: true
+            };
+        }
+        if (kind === 'associations') {
+            return {
+                collectedAt: archive.collectedAt,
+                itemCount: archive.itemCount ?? (archive.items ?? []).length,
+                synced: true
+            };
+        }
+        return archive;
+    }
+
+    function pruneOldArchives() {
+        if (typeof GM_listValues !== 'function' || typeof GM_deleteValue !== 'function') return;
+        const cutoff = new Date(Date.parse(`${today()}T00:00:00Z`) - 7 * 86400000).toISOString().slice(0, 10);
+        const archivePrefix = `${prefix}:archive:`;
+        for (const key of GM_listValues()) {
+            if (!key.startsWith(archivePrefix)) continue;
+            const parts = key.slice(archivePrefix.length).split(':');
+            if (parts[2] && parts[2] < cutoff) GM_deleteValue(key);
+        }
+    }
+
     async function syncForJob(job, shop, date, kind, archive) {
         try {
             await syncSnapshot(shop, date, kind, archive);
+            GM_setValue(archiveKey(kind, shop, date, kind === 'products' ? (job.accounts[shop] || '') : ''), compactSyncedArchive(kind, archive));
         } catch (error) {
             job.errors.push(`${shop} · ${date} 已本地归档，${error.message}`);
         }
@@ -2934,10 +2976,10 @@
             return null;
         }
         const material = phase === 'materials';
-        const fromDate = job.startDate || (material ? date.slice(0, 8) + '01' : date);
-        const toDate = job.endDate || date;
+        const fromDate = material ? (job.materialStartDate || job.startDate || date.slice(0, 8) + '01') : (job.startDate || date);
+        const toDate = material ? (job.materialEndDate || job.endDate || date) : (job.endDate || date);
         const result = material
-            ? await collectMaterials(job, shop, expectedAccount, toDate, job.startDate)
+            ? await collectMaterials(job, shop, expectedAccount, toDate, fromDate)
             : await collectProducts(job, shop, expectedAccount, keyword);
         verifyShop(job, shop, expectedAccount);
         const archive = {
@@ -3002,7 +3044,8 @@
                     job.phase = order[1];
                     job.prepared = '';
                     writeJob(job);
-                    renderArchive();
+                    pruneOldArchives();
+        renderArchive();
                     continue;
                 } else {
                     if (material) job.materialCollectedAt = archive.collectedAt;
@@ -3014,15 +3057,19 @@
                     if (!job.materialSynced) {
                         await syncSnapshot(shop, materialDate, 'materials', matArchive);
                         if (readJob()?.id !== job.id) return;
+                        GM_setValue(matKey, compactSyncedArchive('materials', matArchive));
                         const savedAssoc = GM_getValue(archiveKey('associations', shop, materialDate), null);
                         if (savedAssoc?.items?.length) {
                             await syncSnapshot(shop, materialDate, 'associations', savedAssoc);
                             if (readJob()?.id !== job.id) return;
+                            GM_setValue(archiveKey('associations', shop, materialDate), compactSyncedArchive('associations', savedAssoc));
                         }
                         job.materialSynced = true;
                         writeJob(job);
                     }
                     await syncSnapshot(shop, job.date, 'products', prodArchive);
+                    if (readJob()?.id !== job.id) return;
+                    GM_setValue(prodKey, compactSyncedArchive('products', prodArchive));
                 }
             } catch (error) {
                 if (readJob()?.id !== job.id) return;
@@ -3032,7 +3079,8 @@
                     job.error = `${shop} · ${material ? '推商品素材' : '乘方商品计划'} · ${error.message}`;
                     writeJob(job);
                     showStatus(`任务已暂停 · ${job.error}`, true);
-                    renderArchive();
+                    pruneOldArchives();
+        renderArchive();
                     return;
                 }
                 job.errors.push(`${shop} · ${error.message}`);
@@ -3042,7 +3090,8 @@
             if (batch) resetBatchShop(job);
             else job.prepared = '';
             writeJob(job);
-            renderArchive();
+            pruneOldArchives();
+        renderArchive();
         }
         sessionStorage.removeItem(jobKey);
         const doneMsg = job.errors.length ? job.errors.join('；') : '三家店铺采集并同步完成';
@@ -3051,6 +3100,7 @@
     }
 
     function mountPanel() {
+        if (!document?.body || typeof document.createElement !== 'function' || document.getElementById?.('xiaozhushou-qianchuan')) return;
         const host = document.createElement('div');
         host.id = 'xiaozhushou-qianchuan';
         const root = host.attachShadow({ mode: 'open' });
@@ -3164,6 +3214,10 @@
                 <main>
                     <fieldset>
                         <div class="card-group" style="display:grid;gap:9px">
+                            <div class="field">
+                                <span class="field-label">归档日期 <span id="rangeHint" style="font-weight:400;color:#6e6e73"></span></span>
+                                <input id="archiveDate" type="date" required>
+                            </div>
                             <div class="grid-range">
                                 <label class="field"><span class="field-label">开始日期</span><input id="startDate" type="date" required></label>
                                 <label class="field"><span class="field-label">结束日期</span><input id="endDate" type="date" required></label>
@@ -3218,6 +3272,8 @@
         const controls = root.querySelector('fieldset');
         const status = root.querySelector('.status');
         const results = root.querySelector('.results');
+        const archiveDate = get('archiveDate');
+        const rangeHint = get('rangeHint');
         const startDate = get('startDate');
         const endDate = get('endDate');
         const concurrency = get('concurrency');
@@ -3232,10 +3288,15 @@
             return new Date(Date.parse(`${base}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
         }
 
-        function presetRange(key) {
-            const t = today();
-            if (key === '3d') return [offsetDay(t, -2), t];
-            return [offsetDay(t, -2), t];
+        function presetRange(key, anchor = archiveDate.value || today()) {
+            return [offsetDay(anchor, -2), anchor];
+        }
+
+        function updateRangeHint() {
+            const d = archiveDate.value || today();
+            const matStart = offsetDay(d, -3);
+            const matEnd = offsetDay(d, -1);
+            rangeHint.textContent = `· 乘方 ${startDate.value.slice(5)}~${endDate.value.slice(5)} · 素材(T-1) ${matStart.slice(5)}~${matEnd.slice(5)}`;
         }
 
         function syncShortcutHighlight() {
@@ -3243,14 +3304,17 @@
                 const [s, e] = presetRange(btn.dataset.range);
                 btn.setAttribute('aria-pressed', String(startDate.value === s && endDate.value === e));
             }
+            updateRangeHint();
         }
 
         const todayStr = today();
+        archiveDate.max = todayStr;
+        archiveDate.value = resumed?.date || todayStr;
         startDate.max = todayStr;
         endDate.max = todayStr;
-        const [defaultStart, defaultEnd] = presetRange('3d');
+        const [defaultStart, defaultEnd] = presetRange('3d', archiveDate.value);
         startDate.value = resumed?.startDate || defaultStart;
-        endDate.value = resumed?.endDate || resumed?.date || defaultEnd;
+        endDate.value = resumed?.endDate || defaultEnd;
         concurrency.value = resumed?.concurrency || stored.concurrency || 5;
         syncShortcutHighlight();
 
@@ -3268,7 +3332,7 @@
         }
 
         function selectedArchives() {
-            const day = today();
+            const day = archiveDate.value || today();
             const { accounts } = configuration();
             return shops.map((shop) => ({
                 shop,
@@ -3300,10 +3364,10 @@
                 if (materials || ranking || associations) badge.setAttribute('data-active', '');
                 if (materials) {
                     const period = materials.startDate ? ` · ${materials.startDate} 至 ${materials.endDate}` : '';
-                    const count = (materials.rows ?? materials.items).length;
+                    const count = materials.rowCount ?? (materials.rows ?? materials.items ?? []).length;
                     textNode('p', `已采集素材 ${count} 条${period}`, article).className = 'metric-line';
                 }
-                if (Array.isArray(ranking?.listPages)) {
+                if (Array.isArray(ranking?.listPages) || ranking?.synced) {
                     textNode('p', `已归档 ${ranking.plansChecked} 个计划 · ${ranking.productCount} 件关联商品`, article).className = 'metric-line';
                 } else if (ranking) {
                     const rankingStatus = ranking.attributionIssues?.length
@@ -3324,7 +3388,7 @@
                         spend.className = 'ranking-spend';
                     }
                 }
-                if (associations) textNode('p', `关联商品明细 ${associations.items.length} 份`, article);
+                if (associations) textNode('p', `关联商品明细 ${associations.itemCount ?? (associations.items ?? []).length} 份`, article);
             }
         };
 
@@ -3469,28 +3533,32 @@
                 if (readJob()?.id !== job.id) return;
                 sessionStorage.removeItem(jobKey);
                 showStatus(`${job.shops[job.shopIndex] || ''} · ${error.message}`, true);
-                renderArchive();
+                pruneOldArchives();
+        renderArchive();
             }
         }
 
         function start(type) {
-            if (syncing || readJob() || !startDate.reportValidity() || !endDate.reportValidity() || !concurrency.reportValidity()) return;
+            if (syncing || readJob() || !archiveDate.reportValidity() || !startDate.reportValidity() || !endDate.reportValidity() || !concurrency.reportValidity()) return;
             if (startDate.value > endDate.value) {
                 showStatus('开始日期不能晚于结束日期', true);
                 startDate.focus();
                 return;
             }
+            pruneOldArchives();
             const settings = configuration();
             GM_setValue(settingsKey, settings);
             const current = currentShop();
             const order = shops.includes(current) ? [current, ...shops.filter((shop) => shop !== current)] : shops;
-            const archiveDay = today();
+            const archiveDay = archiveDate.value || today();
             const phaseOrder = location.pathname.startsWith(productPage)
                 ? ['products', 'materials']
                 : ['materials', 'products'];
             const job = {
                 id: crypto.randomUUID(), type, cacheGeneration: cacheGeneration(),
                 startDate: startDate.value, endDate: endDate.value, date: archiveDay,
+                materialStartDate: offsetDay(archiveDay, -3),
+                materialEndDate: offsetDay(archiveDay, -1),
                 phaseOrder,
                 ...settings, shops: order, shopIndex: 0, prepared: '', errors: []
             };
@@ -3501,7 +3569,8 @@
             lastJobSnapshot = null;
             lastProgressDetail = '';
             writeJob(job);
-            renderArchive();
+            pruneOldArchives();
+        renderArchive();
             void resume(job);
         }
 
@@ -3513,6 +3582,13 @@
                 syncShortcutHighlight();
             };
         }
+        archiveDate.onchange = () => {
+            const [s, e] = presetRange('3d', archiveDate.value || today());
+            startDate.value = s;
+            endDate.value = e;
+            syncShortcutHighlight();
+            renderArchive();
+        };
         for (const input of [startDate, endDate, concurrency]) {
             input.onchange = () => {
                 if (concurrency.validity.valid) GM_setValue(settingsKey, configuration());
@@ -3540,7 +3616,8 @@
         function resetCacheView(message, error = false) {
             lastJobSnapshot = null;
             lastProgressDetail = '';
-            renderArchive();
+            pruneOldArchives();
+        renderArchive();
             showStatus(message, error);
         }
 
@@ -3567,7 +3644,7 @@
 
         get('sync').onclick = async () => {
             if (syncing || readJob()) return;
-            const selected = today();
+            const selected = archiveDate.value || today();
             const generation = cacheGeneration();
             const reports = selectedArchives();
             const errors = [];
@@ -3585,6 +3662,8 @@
                         if (!archive) continue;
                         try {
                             await syncSnapshot(shop, day, kind, archive);
+                            const key = archiveKey(kind, shop, day, kind === 'products' ? (configuration().accounts[shop] || '') : '');
+                            GM_setValue(key, compactSyncedArchive(kind, archive));
                         } catch (error) {
                             errors.push(`${shop} · ${day} ${error.message}`);
                         }
@@ -3603,7 +3682,7 @@
             const download = document.createElement('a');
             const blob = new Blob([JSON.stringify(selectedArchives(), null, 2)], { type: 'application/json' });
             download.href = URL.createObjectURL(blob);
-            download.download = `w-小助手-千川商品统计-${today()}.json`;
+            download.download = `w-小助手-千川商品统计-${archiveDate.value || today()}.json`;
             download.click();
             setTimeout(() => URL.revokeObjectURL(download.href), 1000);
         };
@@ -3678,6 +3757,7 @@
                 confirmClearCache();
             });
         }
+        pruneOldArchives();
         renderArchive();
         if (resumed?.paused) {
             setOpen(true);
@@ -3690,4 +3770,5 @@
     if ([materialPage, productPage].includes(location.pathname)) installCapture();
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountPanel, { once: true });
     else mountPanel();
+    setTimeout(mountPanel, 1000);
 })();
