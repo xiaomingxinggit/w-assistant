@@ -975,8 +975,8 @@
             padding-bottom: 5px;
             border-bottom: 1px solid var(--border-subtle);
         }
-        .qc-modal-kv span:first-child { color: var(--text-muted); flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-        .qc-modal-kv span:last-child { color: var(--text-main); font-weight: 500; text-align: right; flex: none; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+        .qc-modal-kv span:first-child { color: var(--text-muted); flex: none; white-space: nowrap; }
+        .qc-modal-kv span:last-child { color: var(--text-main); font-weight: 500; text-align: right; flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
         @media (max-width: 640px) {
             .qc-modal-kv-list, .qc-modal-kpi-grid { grid-template-columns: 1fr; }
         }
@@ -1644,6 +1644,29 @@
                         if (v) return [v.width && v.height ? `${v.width}×${v.height}` : '', v.duration_str || ''].filter(Boolean).join(' · ') || '视频素材';
                     } catch {}
                 }
+                if (field === 'material_suggest_v2' && str.startsWith('[')) {
+                    try {
+                        const list = JSON.parse(str);
+                        const suggestLabels = { high_quality: '优质素材', low_quality: '低质素材', normal: '普通素材' };
+                        if (Array.isArray(list)) return list.length ? list.map((v) => suggestLabels[v] || String(v)).join('、') : '—';
+                    } catch {}
+                }
+                if (field === 'material_suggest_reason_v2' && (str.startsWith('{') || str.startsWith('['))) {
+                    try {
+                        const parsed = JSON.parse(str);
+                        const rawList = Array.isArray(parsed) ? parsed
+                            : Array.isArray(parsed?.aggregate) ? parsed.aggregate
+                                : Object.values(parsed || {}).flat();
+                        const cleaned = rawList
+                            .map((s) => String(s ?? '')
+                                .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+                                .replace(/\[([^\]]+)\]\([^〕]*〕?/g, '$1')
+                                .replace(/\(〔链接已省略〕/g, '')
+                                .trim())
+                            .filter(Boolean);
+                        if (cleaned.length) return cleaned.join('、');
+                    } catch {}
+                }
                 if (str === '{}' || str === '[]') return '—';
                 if (/(Time|time)$/.test(field) && /^\d{9,11}$/.test(str)) return formatUnixTime(str);
                 if (field === 'budget' && /^\d+$/.test(str)) {
@@ -1791,28 +1814,11 @@
                         kpis.append(kpi);
                     }
                     modalBody.append(kpis);
-                    if (linkedProducts.length) {
-                        const productPairs = linkedProducts.map((p, idx) => [`关联商品 #${idx + 1} ID`, p.id || '—']);
-                        const pSec = modalSection('关联商品', productPairs);
-                        if (pSec) modalBody.append(pSec);
-                    }
                     if (matchedPlans.length) {
-                        matchedPlans.forEach(({ item: plan }, idx) => {
-                            const headerSec = make('div', null, 'qc-modal-section');
-                            headerSec.append(make('div', `关联乘方计划 #${idx + 1} · ${plan.name || plan.id}`, 'qc-modal-section-title'));
-                            const info = pickDimensionPairs({ ...plan.details, ...plan.dimensions }, planDimensionOrder);
-                            if (info.length) {
-                                const kvList = make('div', null, 'qc-modal-kv-list');
-                                for (const [l, v] of info) {
-                                    const kv = make('div', null, 'qc-modal-kv');
-                                    kv.append(make('span', l), make('span', v));
-                                    kvList.append(kv);
-                                }
-                                headerSec.append(kvList);
-                            }
-                            modalBody.append(...groupedMetricSections(plan.metrics), headerSec);
+                        matchedPlans.forEach(({ item: plan }) => {
+                            modalBody.append(...groupedMetricSections(plan.metrics));
                         });
-                    } else if (!linkedProducts.length) {
+                    } else {
                         const emptySec = make('div', null, 'qc-modal-section');
                         emptySec.append(make('div', '暂未在当前归档中匹配到该素材关联的商品或乘方计划。', 'qc-modal-section-title'));
                         modalBody.append(emptySec);
@@ -1876,10 +1882,6 @@
                     );
                     const dimSec = modalSection('计划与商品维度', dimPairs);
                     if (dimSec) modalBody.append(dimSec);
-                    for (const g of item.goods || []) {
-                        const gSec = modalSection(`关联商品 · ${g.name || g.id}`, pickDimensionPairs(g, goodsDimensionOrder));
-                        if (gSec) modalBody.append(gSec);
-                    }
                 }
                 modal.hidden = false;
             }
