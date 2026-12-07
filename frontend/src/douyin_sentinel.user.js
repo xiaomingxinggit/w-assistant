@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.20.6
+// @version      1.20.13
 // @description  监控抖音电商罗盘大屏，统计千川推商品视频素材和商品消耗
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
@@ -50,7 +50,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.20.6',
+        version: '1.20.13',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -2161,6 +2161,7 @@
     const dateStart = (date) => `${date} 00:00:00`;
     const dateEnd = (date) => `${date} 23:59:59`;
     const records = [];
+    const pendingPlanRequests = new Set();
     let querySequence = 0;
     let showStatus = () => {};
     let showToast = () => {};
@@ -2180,6 +2181,7 @@
         try {
             sessionStorage.removeItem(jobKey);
             records.length = 0;
+            pendingPlanRequests.clear();
             const keys = GM_listValues().filter((key) => {
                 if (!key.startsWith(`["${prefix}",`)) return false;
                 try {
@@ -2328,10 +2330,15 @@
         }
         const job = readJob();
         if (!job) return;
-        return { path: url.pathname, account: url.searchParams.get('aavid') || account(), jobId: job.id, body, requestFrom, sequence: ++querySequence };
+        const info = { path: url.pathname, account: url.searchParams.get('aavid') || account(), jobId: job.id, body, requestFrom, sequence: ++querySequence };
+        if (collectionPhase(job) === 'products' && (info.path === paths.summary || info.path === paths.plans)) {
+            pendingPlanRequests.add(info);
+        }
+        return info;
     }
 
     function record(queryInfo, status, response) {
+        pendingPlanRequests.delete(queryInfo);
         if (queryInfo.association) {
             if (status === 200 && String(response?.status_code) === '0' && queryInfo.account === account()
                 && queryInfo.shop === currentShop() && queryInfo.cacheGeneration === cacheGeneration()) {
@@ -2359,7 +2366,7 @@
             if (url.origin !== origin || !advertiser || advertiser !== account()) return;
             const phase = collectionPhase(job);
             if ((phase === 'materials' && url.pathname === paths.material)
-                || (phase === 'products' && [paths.plans, paths.planOptional].includes(url.pathname))) return job.id;
+                || (phase === 'products' && [paths.plans, paths.planOptional, paths.summary].includes(url.pathname))) return job.id;
         } catch {}
     }
 
@@ -2387,16 +2394,21 @@
         }, () => ({ status: 0 }));
     }
 
-    function installCapture() {
+    const replayXhrs = new WeakSet();
+    const observedXhrs = new WeakSet();
+    let xhrCapture;
+
+    function installXhrCapture() {
         const xhr = pageWindow.XMLHttpRequest.prototype;
         const open = xhr.open;
         const send = xhr.send;
         const setRequestHeader = xhr.setRequestHeader;
+        if (xhrCapture && open === xhrCapture.open && send === xhrCapture.send
+            && setRequestHeader === xhrCapture.setRequestHeader) return;
         const requests = new WeakMap();
-        const replays = new WeakSet();
         xhr.open = function (method, url, ...args) {
             const result = open.call(this, method, url, ...args);
-            if (!replays.has(this)) {
+            if (!replayXhrs.has(this)) {
                 const jobId = replayTemplateJob(method, url);
                 requests.set(this, { method, url, jobId, headers: jobId ? [] : null });
             }
@@ -2412,13 +2424,14 @@
         }
         xhr.send = function (body) {
             const request = requests.get(this);
-            const info = request && query(request.method, request.url, body);
-            if (info && request.jobId && isReplayTemplate(info, request.jobId)) {
+            const info = request && !observedXhrs.has(this) && query(request.method, request.url, body);
+            if (!info) return send.apply(this, arguments);
+            if (request.jobId && isReplayTemplate(info, request.jobId)) {
                 const withCredentials = this.withCredentials;
                 const url = new URL(request.url, window.location.href).href;
                 info.replay = (nextBody) => new Promise((resolve) => {
                     const replay = new pageWindow.XMLHttpRequest();
-                    replays.add(replay);
+                    replayXhrs.add(replay);
                     replay.open('POST', url, true);
                     replay.withCredentials = withCredentials;
                     replay.timeout = replayTimeout;
@@ -2427,11 +2440,26 @@
                     replay.send(nextBody);
                 });
             }
-            if (info) this.addEventListener('loadend', () => {
+            observedXhrs.add(this);
+            const onLoadEnd = () => {
+                observedXhrs.delete(this);
                 record(info, this.status, readXhrResponse(this));
-            }, { once: true });
-            return send.apply(this, arguments);
+            };
+            this.addEventListener('loadend', onLoadEnd, { once: true });
+            try {
+                return send.apply(this, arguments);
+            } catch (error) {
+                this.removeEventListener('loadend', onLoadEnd);
+                observedXhrs.delete(this);
+                pendingPlanRequests.delete(info);
+                throw error;
+            }
         };
+        xhrCapture = { open: xhr.open, send: xhr.send, setRequestHeader: xhr.setRequestHeader };
+    }
+
+    function installCapture() {
+        installXhrCapture();
         const fetch = pageWindow.fetch;
         if (typeof fetch !== 'function') return;
         pageWindow.fetch = function (input, options) {
@@ -2477,16 +2505,32 @@
         throw new Error(`等待${label}超时`);
     }
 
-    function planResponseData(result) {
-        if (result.status !== 200 || String(result.response?.status_code) !== '0' || !result.response.data) {
-            throw new Error(`千川查询失败（HTTP ${result.status || '无响应'}），请检查登录状态后重试`);
-        }
-        return result.response.data;
+    function successfulPlanResponse(result) {
+        return result.status === 200 && String(result.response?.status_code) === '0' && result.response.data;
     }
 
-    function waitForPlanResponse(job, path, matches, after, timeout) {
-        return waitFor(job, () => records.findLast((entry) => entry.path === path && entry.jobId === job.id
-            && entry.account === account() && entry.sequence > after && matches(entry.body)), '千川返回数据', timeout);
+    function planResponseData(result) {
+        const data = successfulPlanResponse(result);
+        if (!data) {
+            throw new Error(`千川查询失败（HTTP ${result.status || '无响应'}），请检查登录状态后重试`);
+        }
+        return data;
+    }
+
+    function matchesPlanRequest(entry, job, path, matches, after) {
+        return entry.path === path && entry.jobId === job.id && entry.account === account()
+            && entry.sequence > after && matches(entry.body);
+    }
+
+    function waitForPlanResponse(job, path, matches, after, label, timeout) {
+        const relevant = (entry) => matchesPlanRequest(entry, job, path, matches, after);
+        return waitFor(job, () => {
+            if (path !== paths.planOptional) verifyProductSelfSelection();
+            const completed = records.filter(relevant);
+            const success = completed.findLast(successfulPlanResponse);
+            if (success) return success;
+            if (![...pendingPlanRequests].some(relevant)) return completed.findLast((entry) => entry.status !== 0);
+        }, label, timeout);
     }
 
     function visible(element) {
@@ -2534,6 +2578,42 @@
         return number;
     }
 
+    const dailyMetricKeys = new Set([
+        'stat_cost_for_roi2', 'statCostForRoi2',
+        'total_pay_order_gmv_for_roi2', 'totalPayOrderGmvForRoi2',
+        'product_show_count_for_roi2', 'productShowCountForRoi2',
+        'product_click_count_for_roi2', 'productClickCountForRoi2',
+        'product_click_rate_for_roi2', 'productClickRateForRoi2',
+        'product_ctr_for_roi2', 'productCtrForRoi2'
+    ]);
+
+    function trendMetrics(metrics) {
+        return businessData(Object.fromEntries(
+            Object.entries(metrics ?? {}).filter(([key]) => dailyMetricKeys.has(key))
+        ));
+    }
+
+    async function collectDailyMetrics(job, shop, expectedAccount, collectDay) {
+        const { startDate, endDate } = jobRange(job);
+        const days = [];
+        if (startDate === endDate) return days;
+        const dates = [-2, -1, 0].map((offset) => offsetDay(job.date, offset))
+            .filter((date) => date >= startDate && date <= endDate);
+        for (const [index, date] of dates.entries()) {
+            if (index) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
+            verifyShop(job, shop, expectedAccount);
+            try {
+                const items = await collectDay(date);
+                verifyShop(job, shop, expectedAccount);
+                days.push({ date, items });
+            } catch {
+                // Keep the main archive when an individual trend date is unavailable.
+                verifyShop(job, shop, expectedAccount);
+            }
+        }
+        return days;
+    }
+
     async function collectMaterials(job, shop, expectedAccount) {
         const { startDate: fromDate, endDate: toDate } = jobRange(job);
         const concurrency = Math.max(1, Math.min(10, Number(job.concurrency) || 1));
@@ -2574,9 +2654,9 @@
             OrderBy: [{ Field: 'stat_cost_for_roi2', Type: 2 }]
         };
 
-        async function fetchMaterialPage(offset) {
+        async function fetchMaterialPage(request, offset) {
             verifyShop(job, shop, expectedAccount);
-            const payload = { ...baseRequest, PageParams: { ...baseRequest.PageParams, Offset: offset } };
+            const payload = { ...request, PageParams: { ...request.PageParams, Offset: offset } };
             const { status, response } = await template.replay(JSON.stringify(payload));
             verifyShop(job, shop, expectedAccount);
             if (status !== 200 || String(response?.status_code) !== '0') {
@@ -2585,40 +2665,57 @@
             return response.data?.StatsData;
         }
 
-        const firstStats = await fetchMaterialPage(0);
-        const total = firstStats?.TotalCount;
-        const totals = firstStats?.Totals;
-        const count = parseCount(total, '素材总数');
-        const firstRows = firstStats?.Rows ?? (count === 0 ? [] : null);
-        if (!Array.isArray(firstRows) || (!firstRows.length && count > 0)) {
-            throw new Error('素材分页提前结束，已保留原有归档');
-        }
-        const rows = [...firstRows];
-        showStatus(`${shop} 素材 ${rows.length}/${count}`);
-
-        if (rows.length < count) {
+        async function fetchMaterialRange(request, onProgress) {
+            const firstStats = await fetchMaterialPage(request, 0);
+            const total = firstStats?.TotalCount;
+            const totals = firstStats?.Totals;
+            const count = parseCount(total, '素材总数');
+            const firstRows = firstStats?.Rows ?? (count === 0 ? [] : null);
+            if (!Array.isArray(firstRows) || (!firstRows.length && count > 0)) {
+                throw new Error('素材分页提前结束，已保留原有归档');
+            }
+            const rows = [...firstRows];
+            onProgress(rows.length, count);
             const offsets = [];
             for (let offset = rows.length; offset < count; offset += materialPageSize) {
                 offsets.push(offset);
             }
             for (let i = 0; i < offsets.length; i += concurrency) {
                 const batchOffsets = offsets.slice(i, i + concurrency);
-                const batchStats = await Promise.all(batchOffsets.map((offset) => fetchMaterialPage(offset)));
-                for (const stats of batchStats) {
-                    const pageRows = stats?.Rows;
+                const batchStats = await Promise.allSettled(batchOffsets.map((offset) => fetchMaterialPage(request, offset)));
+                for (const result of batchStats) {
+                    if (result.status === 'rejected') throw result.reason;
+                    const pageRows = result.value?.Rows;
                     if (!Array.isArray(pageRows) || (!pageRows.length && rows.length < count)) {
                         throw new Error('素材分页提前结束，已保留原有归档');
                     }
                     rows.push(...pageRows);
                 }
-                showStatus(`${shop} 素材 ${rows.length}/${count}`);
+                onProgress(rows.length, count);
                 if (i + concurrency < offsets.length) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
             }
+            return { rows, total, totals };
         }
+
+        const materialRange = await fetchMaterialRange(baseRequest, (size, count) => showStatus(`${shop} 素材 ${size}/${count}`));
+        const { rows } = materialRange;
         if (job.type === 'batch' && rows.length) {
             await collectMaterialAssociations(job, shop, expectedAccount, fromDate, toDate, rows, template, concurrency);
         }
-        return { startDate: fromDate, endDate: toDate, rows, total, totals };
+        const requestedMetrics = Array.isArray(baseRequest.Metrics)
+            ? baseRequest.Metrics.filter((metric) => dailyMetricKeys.has(metric)) : [];
+        const dailyMetrics = rows.length ? await collectDailyMetrics(job, shop, expectedAccount, async (date) => {
+            const { rows: dailyRows, total } = await fetchMaterialRange({
+                ...baseRequest, StartTime: dateStart(date), EndTime: dateEnd(date),
+                ...(requestedMetrics.includes('stat_cost_for_roi2') ? { Metrics: requestedMetrics } : {})
+            }, (size, count) => showStatus(`${shop} 素材 ${rows.length}/${materialRange.total} 采集 ${date} 单日指标 ${size}/${count}`));
+            if (dailyRows.length !== parseCount(total, '单日素材总数')) throw new Error('单日素材分页不完整');
+            return dailyRows.flatMap((row) => {
+                const id = row?.Dimensions?.material_id?.Value;
+                return typeof id === 'string' && id ? [{ id, metrics: trendMetrics(row.Metrics) }] : [];
+            });
+        }) : [];
+        return { startDate: fromDate, endDate: toDate, ...materialRange, ...(dailyMetrics.length ? { dailyMetrics } : {}) };
     }
 
     const assocMetrics = [
@@ -2710,76 +2807,146 @@
             && period?.StartTime === dateStart(startDate) && period?.EndTime === dateEnd(endDate);
     }
 
-    async function ensureProductSelfSelection(job) {
-        const findLabel = () => exact('label', '商品自选');
-        const radioSelector = 'input[type="radio"]';
-        const label = await waitFor(job, () => {
-            const control = findLabel();
-            return control?.querySelector(radioSelector) && control;
-        }, '商品自选控件');
-        if (label.querySelector(radioSelector).checked) return 0;
-        const sequence = querySequence;
-        label.click();
-        await waitFor(job, () => findLabel()?.querySelector(radioSelector)?.checked, '商品自选选中');
-        return sequence;
+    function firstPlanPage(body, job, keyword) {
+        return planFilter(body.Params, job, keyword) && Number(body.Params?.PageParams?.Page) === 1;
     }
 
-    function submitPlanSearch(input, keyword) {
+    const planSearchWrap = '.aurora-qc-promotion-more-filter-select-input-wrap';
+    const planSearchType = `${planSearchWrap} .aurora-qc-select-content`;
+    const douyinSearchField = `${planSearchWrap} input[placeholder="输入抖音号名称/ID后回车搜索"]`;
+    const selfSelectionChanged = new Error('商品自选状态反复变化，请确认千川页面后重试');
+
+    function productSelfSelectionRadio() {
+        return exact('label', '商品自选')?.querySelector('input[type="radio"]');
+    }
+
+    function verifyProductSelfSelection() {
+        if (!productSelfSelectionRadio()?.checked) throw selfSelectionChanged;
+    }
+
+    async function ensureProductSelfSelection(job) {
+        let after = 0;
+        let nextAttempt = 0;
+        await waitFor(job, () => {
+            const radio = productSelfSelectionRadio();
+            if (!radio) return;
+            if (radio.checked) return find(planSearchType) || find(douyinSearchField);
+            if (!radio.disabled && Date.now() >= nextAttempt) {
+                after = querySequence;
+                nextAttempt = Date.now() + 500;
+                radio.click();
+            }
+        }, '商品自选选中及计划搜索栏');
+        return after;
+    }
+
+    async function submitPlanSearch(job, input, keyword) {
+        verifyProductSelfSelection();
         const valueSetter = Object.getOwnPropertyDescriptor(pageWindow.HTMLInputElement?.prototype || {}, 'value')?.set;
         if (valueSetter) valueSetter.call(input, keyword);
         else input.value = keyword;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new KeyboardEvent('keydown', {
+        input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (readJob()?.id !== job.id) throw new Error('采集已停止');
+        verifyProductSelfSelection();
+        installXhrCapture();
+        const searchIcon = find(`${planSearchWrap} .aurora-qc-promotion-more-filter-search-icon`);
+        if (searchIcon) searchIcon.click();
+        else input.dispatchEvent(new KeyboardEvent('keydown', {
             bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13
         }));
     }
 
     async function searchPlansByDouyin(job, keyword) {
-        const wrap = '.aurora-qc-promotion-more-filter-select-input-wrap';
-        const searchInput = () => find(`${wrap} input[placeholder="输入抖音号名称/ID后回车搜索"]`);
-        const douyinOption = () => exact('.aurora-qc-select-item-option', '抖音号');
+        const searchInput = () => {
+            verifyProductSelfSelection();
+            return find(douyinSearchField);
+        };
+        const douyinOption = () => {
+            verifyProductSelfSelection();
+            return exact('.aurora-qc-select-item-option', '抖音号');
+        };
         let input = searchInput();
         for (let attempt = 0; !input && attempt < 2; attempt++) {
             let option = douyinOption();
             if (!option) {
-                const select = await waitFor(job, () => find(`${wrap} .aurora-qc-select-content`), '计划搜索类型');
+                const select = await waitFor(job, () => {
+                    verifyProductSelfSelection();
+                    return find(planSearchType);
+                }, '计划搜索类型');
                 select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
                 select.click();
                 option = await waitFor(job, douyinOption, '抖音号搜索选项');
             }
             option.click();
             input = await waitFor(job, searchInput, '抖音号搜索框', attempt === 0 ? 1500 : 20000).catch((error) => {
-                if (attempt !== 0 || readJob()?.id !== job.id) throw error;
+                if (attempt !== 0 || error.message !== '等待抖音号搜索框超时') throw error;
                 return null;
             });
         }
         if (input.value === keyword) {
-            const clear = find(`${wrap} button.aurora-qc-input-clear-icon:not(.aurora-qc-input-clear-icon-hidden)`);
+            const clear = find(`${planSearchWrap} button.aurora-qc-input-clear-icon:not(.aurora-qc-input-clear-icon-hidden)`);
             if (clear) clear.click();
-            else submitPlanSearch(input, '');
+            else await submitPlanSearch(job, input, '');
             input = await waitFor(job, () => {
                 const field = searchInput();
                 return field && field.value !== keyword && field;
             }, '重置抖音号搜索框');
         }
-        const sequence = querySequence;
-        submitPlanSearch(input, keyword);
-        return sequence;
+        await submitPlanSearch(job, input, keyword);
     }
 
-    async function prepareProductQuery(job, keyword) {
+    function visiblePlanTotal(keyword, firstPage) {
+        const rows = firstPage.adInfos;
+        if (find(douyinSearchField)?.value !== keyword || !Array.isArray(rows) || !rows.length) return;
+        if (!rows.every((row) => typeof row?.id === 'string' && /^\d+$/.test(row.id)
+            && visible(document.getElementById(`ad-name-${row.id}`)))) return;
+        const label = find('li.aurora-qc-pagination-total-text')?.textContent.trim();
+        const total = label?.match(/^共\s*([\d,]+)\s*条记录$/)?.[1].replaceAll(',', '');
+        if (total && Number(total) >= rows.length) return total;
+    }
+
+    async function prepareProductQuery(job, shop, expectedAccount, keyword) {
         await waitFor(job, () => find('[role=tab][id$="-tab-plan"][aria-selected="true"]'), '计划视图');
-        const after = await ensureProductSelfSelection(job);
-        const observed = await waitFor(job, () => {
-            const target = records.filter((entry) => entry.jobId === job.id && entry.account === account() && entry.sequence > after);
-            return target.some((entry) => entry.path === paths.summary && planFilter(entry.body, job, keyword))
-                && target.some((entry) => entry.path === paths.plans && planFilter(entry.body.Params, job, keyword)
-                    && Number(entry.body.Params?.PageParams?.Page) === 1);
-        }, '商品自选抖音号计划请求', 3000).catch((error) => {
-            if (readJob()?.id !== job.id) throw error;
-            return false;
-        });
-        return observed ? after : searchPlansByDouyin(job, keyword);
+        installXhrCapture();
+        const summaryFilter = (body) => planFilter(body, job, keyword);
+        const pageFilter = (body) => firstPlanPage(body, job, keyword);
+        let after = 0;
+        const started = (path, matches) => {
+            const relevant = (entry) => matchesPlanRequest(entry, job, path, matches, after);
+            return [...pendingPlanRequests].some(relevant) || records.some((entry) => entry.status !== 0 && relevant(entry));
+        };
+        for (let attempt = 0; attempt < 3; attempt++) {
+            showStatus(`${shop} 确认商品自选`);
+            after = Math.max(after, await ensureProductSelfSelection(job));
+            verifyShop(job, shop, expectedAccount);
+            showStatus(`${shop} 按抖音号查询计划`);
+            try {
+                const observed = await waitFor(job, () => {
+                    verifyProductSelfSelection();
+                    return started(paths.summary, summaryFilter) && started(paths.plans, pageFilter);
+                }, '商品自选抖音号计划请求', 3000).catch((error) => {
+                    if (error.message !== '等待商品自选抖音号计划请求超时') throw error;
+                    return false;
+                });
+                if (!observed) await searchPlansByDouyin(job, keyword);
+                const template = await waitForPlanResponse(job, paths.plans,
+                    pageFilter, after, '抖音号计划列表首页响应');
+                const first = planResponseData(template);
+                const summary = await waitForPlanResponse(job, paths.summary, summaryFilter, after, '抖音号计划汇总响应')
+                    .then(planResponseData).catch((error) => {
+                        if (error.message !== '等待抖音号计划汇总响应超时') throw error;
+                        verifyProductSelfSelection();
+                        verifyShop(job, shop, expectedAccount);
+                        const totalNum = visiblePlanTotal(keyword, first);
+                        if (totalNum === undefined) throw error;
+                        return { totalNum };
+                    });
+                return { after, summary, template, first };
+            } catch (error) {
+                if (error !== selfSelectionChanged || attempt === 2) throw error;
+            }
+        }
     }
 
     function buildPage(job, expectedAccount, keyword) {
@@ -2816,14 +2983,9 @@
     }
 
     async function collectProducts(job, shop, expectedAccount, keyword) {
-        showStatus(`${shop} 按抖音号查询计划`);
-        const after = await prepareProductQuery(job, keyword);
+        const { after, summary, template, first } = await prepareProductQuery(job, shop, expectedAccount, keyword);
         verifyShop(job, shop, expectedAccount);
-        const summary = planResponseData(await waitForPlanResponse(job, paths.summary, (body) => planFilter(body, job, keyword), after));
         const total = parseCount(summary.totalNum, '计划总数');
-        const template = await waitForPlanResponse(job, paths.plans, (body) => planFilter(body.Params, job, keyword)
-            && Number(body.Params?.PageParams?.Page) === 1, after);
-        const first = planResponseData(template);
         const pageSize = parseCount(template.body.Params.PageParams.PageSize, '计划每页条数');
         if (!pageSize) throw new Error('千川未返回有效的计划每页条数');
         const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -2831,8 +2993,8 @@
         let optionalTemplate;
         if (total && first.sessionId) {
             optionalTemplate = await waitForPlanResponse(job, paths.planOptional, (body) =>
-                (body.SessionId ?? body.SessionID) === first.sessionId, after, 2500).catch((error) => {
-                if (error.message !== '等待千川返回数据超时') throw error;
+                (body.SessionId ?? body.SessionID) === first.sessionId, after, '计划列表补充响应', 2500).catch((error) => {
+                if (error.message !== '等待计划列表补充响应超时') throw error;
             });
         }
 
@@ -2840,6 +3002,14 @@
         const planRows = [];
         const products = new Map();
         const listPages = [];
+
+        function rememberPlanId(plan, ids) {
+            if (typeof plan?.id !== 'string' || !/^\d+$/.test(plan.id)
+                || ids.has(plan.id) || String(plan.advId) !== expectedAccount) {
+                throw new Error('计划分页重复或所属账户发生变化');
+            }
+            ids.add(plan.id);
+        }
 
         function storePage(page, required, optional) {
             verifyShop(job, shop, expectedAccount);
@@ -2850,11 +3020,7 @@
                 throw new Error(`计划列表第 ${page} 页数据不完整`);
             }
             for (const plan of rows) {
-                if (typeof plan?.id !== 'string' || !/^\d+$/.test(plan.id)
-                    || planIds.has(plan.id) || String(plan.advId) !== expectedAccount) {
-                    throw new Error('计划分页重复或所属账户发生变化');
-                }
-                planIds.add(plan.id);
+                rememberPlanId(plan, planIds);
                 const row = planSnapshot(plan, required, optional);
                 planRows.push(row);
                 for (const item of row.goods) {
@@ -2877,17 +3043,60 @@
             return planResponseData(response);
         }
 
-        async function fetchPage(page) {
+        function fetchRequiredPage(page, adFilter) {
             const { Params } = template.body;
-            const required = await replay(template, {
-                ...template.body, Params: { ...Params, PageParams: { ...Params.PageParams, Page: page } }
+            return replay(template, {
+                ...template.body, Params: {
+                    ...Params, ...(adFilter ? { AdFilter: adFilter } : {}),
+                    PageParams: { ...Params.PageParams, Page: page }
+                }
             });
+        }
+
+        async function fetchPage(page) {
+            const required = await fetchRequiredPage(page);
             const optional = optionalTemplate && required.sessionId
                 ? await replay(optionalTemplate, {
                     ...optionalTemplate.body, SessionId: required.sessionId, SessionID: required.sessionId
                 })
                 : undefined;
             return { page, required, optional };
+        }
+
+        async function collectPlanDay(date) {
+            const { AdFilter } = template.body.Params;
+            const timeRange = { StartTime: dateStart(date), EndTime: dateEnd(date) };
+            const adFilter = AdFilter.DataTimeRange
+                ? { ...AdFilter, DataTimeRange: { ...AdFilter.DataTimeRange, ...timeRange } }
+                : { ...AdFilter, ...timeRange };
+            const items = [];
+            const seen = new Set();
+            const pageLimit = pageCount + 1;
+            showStatus(`${shop} 采集 ${date} 乘方单日指标`);
+            for (let start = 1; start <= pageLimit; start += concurrency) {
+                const pages = Array.from({ length: Math.min(concurrency, pageLimit - start + 1) }, (_, index) => start + index);
+                const batch = await Promise.allSettled(pages.map((page) => fetchRequiredPage(page, adFilter)));
+                for (const [index, result] of batch.entries()) {
+                    if (result.status === 'rejected') throw result.reason;
+                    const data = result.value;
+                    const rows = data.adInfos;
+                    const page = pages[index];
+                    if (!Array.isArray(rows) || rows.length > pageSize
+                        || (data.pagination?.page != null && Number(data.pagination.page) !== page)
+                        || (data.pagination?.pageSize != null && Number(data.pagination.pageSize) !== pageSize)) {
+                        throw new Error(`单日计划列表第 ${page} 页数据不完整`);
+                    }
+                    for (const plan of rows) {
+                        rememberPlanId(plan, seen);
+                        if (planIds.has(plan.id)) {
+                            items.push({ id: plan.id, metrics: trendMetrics(data.adStatsMap?.[plan.id]?.metrics) });
+                        }
+                    }
+                    if (items.length === planIds.size || rows.length < pageSize) return items;
+                }
+                if (start + concurrency <= pageLimit) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
+            }
+            throw new Error('单日计划列表分页未完成');
         }
 
         storePage(1, first, optionalTemplate && planResponseData(optionalTemplate));
@@ -2899,10 +3108,12 @@
             showStatus(`${shop} 采集计划 ${planIds.size}/${total}`);
             if (start + concurrency <= pageCount) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
         }
+        const dailyMetrics = planIds.size ? await collectDailyMetrics(job, shop, expectedAccount, collectPlanDay) : [];
         return {
             plansChecked: planIds.size, planRows, productCount: products.size,
             products: [], allProducts: [...products.values()],
-            summary: businessData(summary.totalMetrics?.metrics ?? {}), listPages
+            summary: businessData(summary.totalMetrics?.metrics ?? {}), listPages,
+            ...(dailyMetrics.length ? { dailyMetrics } : {})
         };
     }
 
@@ -3225,8 +3436,7 @@
                                 <label class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="5" required></label>
                             </div>
                             <div class="shortcut-bar" role="group" aria-label="快捷时间范围">
-                                <button type="button" class="shortcut-btn" data-range="today" aria-pressed="true">当天</button>
-                                <button type="button" class="shortcut-btn" data-range="3d" aria-pressed="false">近3天</button>
+                                <button type="button" class="shortcut-btn" aria-pressed="true">近3天</button>
                             </div>
                         </div>
                         <div class="actions">
@@ -3278,30 +3488,37 @@
         const startDate = get('startDate');
         const endDate = get('endDate');
         const concurrency = get('concurrency');
-        const shortcutBtns = [...root.querySelectorAll('.shortcut-btn')];
+        const shortcut = root.querySelector('.shortcut-btn');
         let syncing = false;
         let lastJobSnapshot = null;
         let lastProgressDetail = '';
         const stored = GM_getValue(settingsKey, {});
         const resumed = readJob();
 
-        function presetRange(key, anchor = archiveDate.value || today()) {
-            return [key === '3d' ? offsetDay(anchor, -2) : anchor, anchor];
+        function presetRange() {
+            const anchor = archiveDate.value || today();
+            return [offsetDay(anchor, -2), anchor];
         }
 
         function syncShortcutHighlight() {
-            for (const btn of shortcutBtns) {
-                const [s, e] = presetRange(btn.dataset.range);
-                btn.setAttribute('aria-pressed', String(startDate.value === s && endDate.value === e));
-            }
+            const [from, to] = presetRange();
+            shortcut.setAttribute('aria-pressed', String(startDate.value === from && endDate.value === to));
+        }
+
+        function applyPresetRange() {
+            const [from, to] = presetRange();
+            startDate.value = from;
+            endDate.value = to;
+            syncShortcutHighlight();
         }
 
         const todayStr = today();
         archiveDate.max = todayStr;
         archiveDate.value = resumed?.date || todayStr;
         startDate.max = endDate.max = archiveDate.value;
-        startDate.value = resumed?.startDate || archiveDate.value;
-        endDate.value = resumed?.endDate || archiveDate.value;
+        const [defaultStart, defaultEnd] = presetRange();
+        startDate.value = resumed ? (resumed.startDate || archiveDate.value) : defaultStart;
+        endDate.value = resumed?.endDate || defaultEnd;
         concurrency.value = resumed?.concurrency || stored.concurrency || 5;
         syncShortcutHighlight();
 
@@ -3557,19 +3774,10 @@
             void resume(job);
         }
 
-        for (const btn of shortcutBtns) {
-            btn.onclick = () => {
-                const [s, e] = presetRange(btn.dataset.range);
-                startDate.value = s;
-                endDate.value = e;
-                syncShortcutHighlight();
-            };
-        }
+        shortcut.onclick = applyPresetRange;
         archiveDate.onchange = () => {
-            const day = archiveDate.value || today();
-            startDate.max = endDate.max = day;
-            startDate.value = endDate.value = day;
-            syncShortcutHighlight();
+            startDate.max = endDate.max = archiveDate.value || today();
+            applyPresetRange();
             renderArchive();
         };
         for (const input of [startDate, endDate, concurrency]) {
@@ -3687,7 +3895,9 @@
             if (!handle || !targetEl) return;
             let startX = 0, startY = 0, origLeft = 0, origTop = 0, moved = false, dragging = false;
             handle.addEventListener('pointerdown', (e) => {
-                if (e.button !== 0 || (handle !== targetEl && e.target.closest('button,input,a'))) return;
+                if (e.button !== 0) return;
+                const control = e.target.closest('button,input,a');
+                if (control && control !== handle) return;
                 dragging = true;
                 moved = false;
                 const rect = targetEl.getBoundingClientRect();

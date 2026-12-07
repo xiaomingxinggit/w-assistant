@@ -956,6 +956,47 @@
         .qc-modal-kpi-val { font-size: 15px; font-weight: 700; color: var(--text-main); font-variant-numeric: tabular-nums; }
         .qc-modal-kpi-val.accent { color: var(--gpm-color); }
         .qc-modal-kpi-val.blue { color: var(--accent-blue); }
+        .qc-modal-kpi-val.ids { white-space: pre-line; overflow-wrap: anywhere; }
+        .qc-trend {
+            --trend-spend: #c65d1a;
+            --trend-amount: #1765c7;
+            --trend-ctr: #7847c5;
+            background: var(--glass-card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 14px;
+            min-width: 0;
+            padding: 14px 14px 6px;
+        }
+        [data-theme="dark"] .qc-trend {
+            --trend-spend: #f6a25b;
+            --trend-amount: #68aaff;
+            --trend-ctr: #bd9afd;
+        }
+        .qc-trend-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; }
+        .qc-trend-heading h4 { font-size: 15px; font-weight: 700; }
+        .qc-trend-status { color: var(--text-muted); font-size: 12px; }
+        .qc-trend-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; margin: 6px 0 3px; }
+        .qc-trend-legend button {
+            display: inline-flex; align-items: center; gap: 6px;
+            padding: 4px 6px; border: 0; border-radius: 7px; background: transparent;
+            color: var(--text-main); font: inherit; font-size: 12px; cursor: pointer;
+        }
+        .qc-trend-legend button:hover { background: var(--row-hover); }
+        .qc-trend-legend button[aria-pressed="false"] { opacity: .55; }
+        .qc-trend-legend button:focus-visible, .qc-trend-canvas:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+        .qc-trend-swatch { width: 22px; border-top: 2px solid var(--trend-color); }
+        .qc-trend-swatch.dashed { border-top-style: dashed; }
+        .qc-trend-plot { position: relative; height: clamp(200px, 28vh, 270px); }
+        .qc-trend-canvas { display: block; width: 100%; height: 100%; }
+        .qc-trend-tooltip {
+            position: absolute; top: 40%; z-index: 1; pointer-events: none;
+            min-width: 151px; max-width: 100%; padding: 8px 10px; border: 1px solid var(--border-color);
+            border-radius: 11px; background: var(--bg-base); box-shadow: var(--subtable-shadow); font-size: 12px;
+        }
+        .qc-trend-tooltip dl { display: grid; grid-template-columns: max-content auto; gap: 4px 9px; margin: 6px 0 0; }
+        .qc-trend-tooltip dt::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 100%; background: var(--trend-color); }
+        .qc-trend-tooltip dd { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
+        .qc-trend-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
         .qc-modal-section {
             background: var(--glass-card-bg);
             border: 1px solid var(--border-color);
@@ -979,6 +1020,8 @@
         .qc-modal-kv span:last-child { color: var(--text-main); font-weight: 500; text-align: right; flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
         @media (max-width: 640px) {
             .qc-modal-kv-list, .qc-modal-kpi-grid { grid-template-columns: 1fr; }
+            .qc-trend { padding-right: 6px; padding-left: 6px; }
+            .qc-trend-heading { padding: 0 6px; }
         }
         .qianchuan-pages { padding: 12px 18px; color: var(--text-muted); font-size: 13px; justify-content: space-between; flex-wrap: wrap; }
         .qianchuan-pages button:disabled { opacity: .45; cursor: default; }
@@ -1055,7 +1098,7 @@
     <main class="container">
         <div class="dashboard-tabs" role="tablist" aria-label="总控页面">
             <button type="button" id="liveTab" role="tab" aria-selected="true" aria-controls="livePanel">直播监控</button>
-            <button type="button" id="qianchuanTab" role="tab" aria-selected="false" aria-controls="qianchuanPanel" tabindex="-1">千川</button>
+            <button type="button" id="qianchuanTab" role="tab" aria-selected="false" aria-controls="qianchuanPanel" tabindex="-1">乘方商品</button>
         </div>
         <section id="livePanel" role="tabpanel" aria-labelledby="liveTab">
         <div class="table-card" id="tableCard">
@@ -1090,7 +1133,7 @@
         <section id="qianchuanPanel" class="qianchuan-shell" role="tabpanel" aria-labelledby="qianchuanTab" hidden>
             <div class="qianchuan-header">
                 <div class="qc-title-group">
-                    <h2>千川推商品数据</h2>
+                    <h2>乘方商品卡数据</h2>
                     <div class="qc-compare-bar" id="qianchuanCompareBar" role="group" aria-label="较昨日素材增减对比" hidden></div>
                 </div>
                 <div class="qianchuan-filters">
@@ -1344,8 +1387,19 @@
         function qianchuanSpendNum(metrics) {
             const raw = metrics?.stat_cost_for_roi2 ?? metrics?.statCostForRoi2;
             const num = raw && typeof raw === 'object' ? (raw.Value ?? raw.value ?? raw.ValueStr ?? raw.valueStr) : raw;
-            const parsed = Number(String(num ?? '').replace(/,/g, ''));
-            return Number.isFinite(parsed) ? parsed : -1;
+            const text = String(num ?? '').trim().replace(/,/g, '');
+            const parsed = text ? Number(text) : -1;
+            return Number.isFinite(parsed) && parsed >= 0 ? parsed : -1;
+        }
+
+        function sortQianchuanRowsBySpend(rows, direction = 'desc') {
+            return rows.slice().sort((a, b) => {
+                const av = qianchuanSpendNum(a.item.metrics);
+                const bv = qianchuanSpendNum(b.item.metrics);
+                if (av < 0) return bv < 0 ? 0 : 1;
+                if (bv < 0) return -1;
+                return direction === 'desc' ? bv - av : av - bv;
+            });
         }
 
         function qianchuanKind(view) {
@@ -1354,9 +1408,7 @@
 
         function qianchuanRows(view, records) {
             if (view === 'overview') {
-                return qianchuanRows('materials', records)
-                    .slice()
-                    .sort((a, b) => qianchuanSpendNum(b.item.metrics) - qianchuanSpendNum(a.item.metrics))
+                return sortQianchuanRowsBySpend(qianchuanRows('materials', records))
                     .slice(0, 5)
                     .map((row, index) => ({ ...row, rank: index + 1 }));
             }
@@ -1383,6 +1435,231 @@
                 const items = view === 'plans' ? data.planRows : view === 'auxiliary' ? data.auxiliary?.items : data.items;
                 return (items || []).map((item) => ({ shop, item }));
             });
+        }
+
+        function qianchuanTrendDates(endDate) {
+            if (typeof endDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) return [];
+            const end = new Date(endDate + 'T00:00:00Z');
+            if (!Number.isFinite(end.getTime()) || end.toISOString().slice(0, 10) !== endDate) return [];
+            return [2, 1, 0].map((offset) => new Date(end.getTime() - offset * 86400000).toISOString().slice(0, 10));
+        }
+
+        function qianchuanTrendNumber(raw) {
+            const value = raw && typeof raw === 'object' ? raw.Value ?? raw.value ?? raw.ValueStr ?? raw.valueStr : raw;
+            const text = String(value ?? '').trim().replace(/,/g, '');
+            if (!text) return null;
+            const number = Number(text);
+            return Number.isFinite(number) && number >= 0 ? number : null;
+        }
+
+        function qianchuanTrendCtr(metrics) {
+            const field = metrics?.product_click_rate_for_roi2 ?? metrics?.productClickRateForRoi2
+                ?? metrics?.product_ctr_for_roi2 ?? metrics?.productCtrForRoi2;
+            const display = field && typeof field === 'object' ? field.ValueStr ?? field.valueStr : field;
+            if (typeof display === 'string' && display.trim().endsWith('%')) {
+                return qianchuanTrendNumber(display.trim().slice(0, -1));
+            }
+            const ratio = qianchuanTrendNumber(field);
+            return ratio !== null && ratio <= 1 ? ratio * 100 : null;
+        }
+
+        function qianchuanTrendData(records, { date, shop, kind, ids = [] }) {
+            const dates = qianchuanTrendDates(date);
+            const idsToMatch = new Set(ids.filter((id) => id != null && String(id) !== '').map(String));
+            const byDate = new Map(dates.map((day) => [day, new Map()]));
+            for (const record of records) {
+                if (record.shop !== shop || record.kind !== kind || !record.data) continue;
+                const { data } = record;
+                const collectedAt = Date.parse(record.collectedAt) || 0;
+                const daily = Array.isArray(data.dailyMetrics) ? data.dailyMetrics.slice() : [];
+                if (data.startDate === data.endDate && byDate.has(data.startDate)) {
+                    daily.unshift({
+                        date: data.startDate,
+                        items: qianchuanRows(kind === 'products' ? 'plans' : 'materials', [record]).map(({ item }) => item)
+                    });
+                }
+                for (const entry of daily) {
+                    const found = byDate.get(entry?.date);
+                    if (!found || !Array.isArray(entry.items)) continue;
+                    for (const item of entry.items) {
+                        const id = String(item?.id ?? '');
+                        if (!idsToMatch.has(id) || !item.metrics || (found.get(id)?.collectedAt ?? -Infinity) > collectedAt) continue;
+                        found.set(id, { collectedAt, metrics: item.metrics });
+                    }
+                }
+            }
+
+            function completeSum(values) {
+                return values.length && values.every((value) => value !== null) ? values.reduce((sum, value) => sum + value, 0) : null;
+            }
+
+            return dates.map((day) => {
+                const rows = byDate.get(day);
+                const metrics = [...idsToMatch].map((id) => rows.get(id)?.metrics);
+                const spend = completeSum(metrics.map((item) => qianchuanTrendNumber(item?.stat_cost_for_roi2 ?? item?.statCostForRoi2)));
+                const amount = completeSum(metrics.map((item) => qianchuanTrendNumber(item?.total_pay_order_gmv_for_roi2 ?? item?.totalPayOrderGmvForRoi2)));
+                const shows = completeSum(metrics.map((item) => qianchuanTrendNumber(item?.product_show_count_for_roi2 ?? item?.productShowCountForRoi2)));
+                const clicks = completeSum(metrics.map((item) => qianchuanTrendNumber(item?.product_click_count_for_roi2 ?? item?.productClickCountForRoi2)));
+                let ctr = null;
+                if (shows > 0 && clicks !== null) ctr = clicks / shows * 100;
+                else if (metrics.length === 1 && shows !== 0) ctr = qianchuanTrendCtr(metrics[0]);
+                return { date: day, spend, amount, ctr };
+            });
+        }
+
+        function drawQianchuanTrend(canvas, days, series, activeIndex) {
+            const { width, height } = canvas.getBoundingClientRect();
+            const ctx = canvas.getContext('2d');
+            if (!ctx || width < 100 || height < 90 || !days.length) return [];
+
+            const ratio = window.devicePixelRatio || 1;
+            const pixelWidth = Math.round(width * ratio);
+            const pixelHeight = Math.round(height * ratio);
+            if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+            if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+            ctx.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+            ctx.clearRect(0, 0, width, height);
+
+            const style = getComputedStyle(canvas);
+            const visible = series.filter((item) => item.enabled).map((item) => ({
+                ...item, color: style.getPropertyValue(item.color).trim()
+            }));
+            const hasValue = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+            const divisions = 4;
+            function axisStep(rate) {
+                let max = 0;
+                for (const { key } of series) {
+                    if ((key === 'ctr') !== rate) continue;
+                    for (const day of days) {
+                        if (hasValue(day[key])) max = Math.max(max, day[key]);
+                    }
+                }
+                if (!max) return rate ? 1 : 10000;
+                const raw = max / divisions;
+                const unit = 10 ** Math.floor(Math.log10(raw));
+                const step = [1, 1.5, 2, 2.5, 5, 10].find((multiple) => multiple * unit >= raw) * unit;
+                return rate ? step : Math.max(1, step);
+            }
+
+            const moneyStep = axisStep(false);
+            const rateStep = axisStep(true);
+            const moneyText = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+            const rateText = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+            const moneyAxisLabel = (value) => value >= 10000 ? moneyText.format(value / 10000) + '万' : moneyText.format(value);
+            const labelColor = style.getPropertyValue('--text-muted').trim();
+            const axisColor = style.getPropertyValue('--border-color').trim();
+            const gridColor = style.getPropertyValue('--border-subtle').trim();
+            ctx.font = '11px "PingFang SC", "Microsoft YaHei", sans-serif';
+
+            const left = Math.max(45, Math.ceil(ctx.measureText(moneyAxisLabel(moneyStep * divisions)).width) + 18);
+            const right = width - Math.max(40, Math.ceil(ctx.measureText((rateText.format(rateStep * divisions) + "%")).width) + 18);
+            const top = 12;
+            const bottom = height - 26;
+            if (right <= left) return [];
+            const chartHeight = bottom - top;
+            const inset = Math.min(16, (right - left) / 10);
+            const xs = days.map((_, index) => days.length === 1 ? (left + right) / 2
+                : left + inset + index * (right - left - 2 * inset) / (days.length - 1));
+            const getY = (value, key) => bottom - value * chartHeight / ((key === 'ctr' ? rateStep : moneyStep) * divisions);
+
+            ctx.fillStyle = labelColor;
+            ctx.textBaseline = 'middle';
+
+            ctx.lineWidth = 1;
+            for (let index = 0; index <= divisions; index++) {
+                const y = bottom - index * chartHeight / divisions;
+                ctx.strokeStyle = index === 0 ? axisColor : gridColor;
+                ctx.beginPath();
+                ctx.moveTo(left, y);
+                ctx.lineTo(right, y);
+                ctx.stroke();
+                ctx.textAlign = 'right';
+                ctx.fillText(moneyAxisLabel(index * moneyStep), left - 9, y);
+                ctx.textAlign = 'left';
+                ctx.fillText(rateText.format(index * rateStep) + "%", right + 9, y);
+            }
+            ctx.strokeStyle = axisColor;
+            ctx.beginPath();
+            ctx.moveTo(left, top);
+            ctx.lineTo(left, bottom);
+            ctx.moveTo(right, top);
+            ctx.lineTo(right, bottom);
+            ctx.stroke();
+
+            if (xs[activeIndex] !== undefined) {
+                ctx.strokeStyle = labelColor;
+                ctx.setLineDash([3, 4]);
+                ctx.beginPath();
+                ctx.moveTo(xs[activeIndex], top);
+                ctx.lineTo(xs[activeIndex], bottom);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
+            for (const { key, color } of visible) {
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 2.15;
+                ctx.lineJoin = 'round';
+                ctx.lineCap = 'round';
+                ctx.setLineDash(key === 'ctr' ? [5, 4] : []);
+                ctx.beginPath();
+                let connected = false;
+                days.forEach((day, index) => {
+                    const value = day[key];
+                    if (!hasValue(value)) {
+                        connected = false;
+                        return;
+                    }
+                    const y = getY(value, key);
+                    if (connected) ctx.lineTo(xs[index], y);
+                    else ctx.moveTo(xs[index], y);
+                    connected = true;
+                });
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
+            for (const { key, color } of visible) {
+                days.forEach((day, index) => {
+                    if (!hasValue(day[key])) return;
+                    const x = xs[index];
+                    const y = getY(day[key], key);
+                    const selected = index === activeIndex;
+                    const radius = selected ? 4.7 : 3.5;
+                    if (selected) {
+                        ctx.fillStyle = color;
+                        ctx.globalAlpha = 0.16;
+                        ctx.beginPath();
+                        ctx.arc(x, y, 8, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.globalAlpha = 1;
+                    }
+                    ctx.fillStyle = style.getPropertyValue('--bg-base').trim();
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = selected ? 2.3 : 1.8;
+                    ctx.beginPath();
+                    if (key === 'ctr') {
+                        ctx.moveTo(x, y - radius);
+                        ctx.lineTo(x + radius, y);
+                        ctx.lineTo(x, y + radius);
+                        ctx.lineTo(x - radius, y);
+                        ctx.closePath();
+                    } else if (key === 'amount') {
+                        ctx.rect(x - radius, y - radius, radius * 2, radius * 2);
+                    } else {
+                        ctx.arc(x, y, radius, 0, Math.PI * 2);
+                    }
+                    ctx.fill();
+                    ctx.stroke();
+                });
+            }
+
+            ctx.textAlign = 'center';
+            days.forEach((day, index) => {
+                ctx.fillStyle = index === activeIndex ? style.getPropertyValue('--text-main').trim() : labelColor;
+                ctx.fillText(day.date.slice(5).replace('-', '/'), xs[index], bottom + 15);
+            });
+            return xs;
         }
 
         function setupQianchuan() {
@@ -1419,22 +1696,148 @@
             let fallbackAssociations = [];
             let view = 'overview';
             let page = 1;
-            let spendSort = 'none';
+            let spendSort = 'desc';
             let change = null;
             const compareCache = new Map();
+            const trendArchives = new Map();
             let requestId = 0;
             let loading = false;
             let error = '';
+            let disposeTrend = () => {};
 
-            modalClose.addEventListener('click', () => { modal.hidden = true; });
-            modal.addEventListener('click', (event) => { if (event.target === modal) modal.hidden = true; });
-            document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !modal.hidden) modal.hidden = true; });
+            function closeDetailModal() {
+                modal.hidden = true;
+                disposeTrend();
+            }
+
+            modalClose.addEventListener('click', closeDetailModal);
+            modal.addEventListener('click', (event) => { if (event.target === modal) closeDetailModal(); });
+            document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !modal.hidden) closeDetailModal(); });
 
             function make(tag, text, className) {
                 const node = document.createElement(tag);
                 if (text != null) node.textContent = String(text);
                 if (className) node.className = className;
                 return node;
+            }
+
+            function appendDetailTrend(storeName, kind, ids) {
+                const selection = { date: date.value, shop: storeName, kind, ids: ids.filter(Boolean) };
+                const known = [...records, ...previous];
+                let days = qianchuanTrendData(known, selection);
+                let activeDay = 1;
+                let points = [];
+                let disposed = false;
+                const series = [
+                    { key: 'spend', label: '消耗', color: '--trend-spend', enabled: true },
+                    { key: 'amount', label: '成交金额', color: '--trend-amount', enabled: true },
+                    { key: 'ctr', label: '点击率', color: '--trend-ctr', enabled: true }
+                ];
+                const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', minimumFractionDigits: 2 });
+                const percentage = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+                const section = make('section', null, 'qc-trend');
+                section.setAttribute('aria-label', '近3天走势');
+                const heading = make('div', null, 'qc-trend-heading');
+                const message = make('span', null, 'qc-trend-status');
+                heading.append(make('h4', '近3天走势'), message);
+                const legend = make('div', null, 'qc-trend-legend');
+                legend.setAttribute('role', 'group');
+                legend.setAttribute('aria-label', '显示指标');
+                const plot = make('div', null, 'qc-trend-plot');
+                const canvas = make('canvas', null, 'qc-trend-canvas');
+                canvas.tabIndex = 0;
+                canvas.setAttribute('aria-label', '三天走势图，按左右方向键选择日期');
+                const tooltip = make('div', null, 'qc-trend-tooltip');
+                tooltip.hidden = true;
+                tooltip.setAttribute('aria-hidden', 'true');
+                const announcement = make('p', null, 'qc-trend-announcement');
+                announcement.setAttribute('role', 'status');
+                plot.append(canvas, tooltip);
+                section.append(heading, legend, plot, announcement);
+                modalBody.append(section);
+
+                function paint() {
+                    points = drawQianchuanTrend(canvas, days, series, activeDay);
+                    const hasData = days.some((day) => series.some(({ key }) => day[key] != null));
+                    message.textContent = hasData ? '' : '暂无单日数据';
+                    const day = days[activeDay];
+                    const enabled = series.filter((metric) => metric.enabled);
+                    tooltip.hidden = !hasData || !day || !points.length || !enabled.length;
+                    if (tooltip.hidden) {
+                        announcement.textContent = '';
+                        return;
+                    }
+                    const list = make('dl');
+                    const spoken = [day.date];
+                    for (const metric of enabled) {
+                        const value = day[metric.key];
+                        const display = value == null ? '—' : (metric.key === 'ctr' ? `${percentage.format(value)}%` : currency.format(value));
+                        const label = make('dt', metric.label);
+                        label.style.setProperty('--trend-color', `var(${metric.color})`);
+                        list.append(label, make('dd', display));
+                        spoken.push(`${metric.label} ${display}`);
+                    }
+                    const shortDate = day.date.slice(5).replace('-', '月') + '日';
+                    tooltip.replaceChildren(make('strong', shortDate), list);
+                    const x = points[activeDay];
+                    const width = tooltip.offsetWidth;
+                    const preferredLeft = x + 14 + width <= plot.clientWidth ? x + 14 : x - width - 14;
+                    tooltip.style.left = `${Math.max(2, Math.min(preferredLeft, plot.clientWidth - width - 2))}px`;
+                    const text = spoken.join('，');
+                    if (announcement.textContent !== text) announcement.textContent = text;
+                }
+
+                function selectDay(index) {
+                    if (index === activeDay) return;
+                    activeDay = index;
+                    paint();
+                }
+
+                for (const metric of series) {
+                    const button = make('button');
+                    button.type = 'button';
+                    button.setAttribute('aria-pressed', 'true');
+                    const swatch = make('span', null, metric.key === 'ctr' ? 'qc-trend-swatch dashed' : 'qc-trend-swatch');
+                    swatch.style.setProperty('--trend-color', `var(${metric.color})`);
+                    swatch.setAttribute('aria-hidden', 'true');
+                    button.append(swatch, make('span', metric.label));
+                    button.addEventListener('click', () => {
+                        metric.enabled = !metric.enabled;
+                        button.setAttribute('aria-pressed', String(metric.enabled));
+                        paint();
+                    });
+                    legend.append(button);
+                }
+
+                const selectPointer = (event) => {
+                    if (!points.length) return;
+                    const x = event.clientX - canvas.getBoundingClientRect().left;
+                    const nearest = points.reduce((best, position, index) =>
+                        Math.abs(position - x) < Math.abs(points[best] - x) ? index : best, 0);
+                    selectDay(nearest);
+                };
+                canvas.addEventListener('pointermove', selectPointer);
+                canvas.addEventListener('pointerdown', selectPointer);
+                canvas.addEventListener('pointerleave', () => selectDay(-1));
+                canvas.addEventListener('keydown', (event) => {
+                    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || !days.length) return;
+                    event.preventDefault();
+                    if (event.key === 'Home') selectDay(0);
+                    else if (event.key === 'End') selectDay(days.length - 1);
+                    else selectDay(Math.max(0, Math.min(days.length - 1, activeDay + (event.key === 'ArrowLeft' ? -1 : 1))));
+                });
+
+                const resize = new ResizeObserver(paint);
+                resize.observe(plot);
+                disposeTrend = () => { disposed = true; resize.disconnect(); };
+                if (selection.ids.length) {
+                    void readTrendArchives(selection, known).then((history) => {
+                        if (disposed || !history.length) return;
+                        days = qianchuanTrendData([...known, ...history], selection);
+                        paint();
+                    });
+                }
+                paint();
             }
 
             function fields(parent, title, record) {
@@ -1715,14 +2118,17 @@
             function groupedMetricSections(metrics) {
                 const entries = Object.entries(metrics || {}).filter(([k]) => !k.endsWith('Primary'));
                 if (!entries.length) return [];
+                const includeTrafficAndOther = view !== 'materials' && view !== 'plans';
                 const cost = [], settle = [], traffic = [], assist = [], other = [];
                 for (const [k, v] of entries) {
                     const pair = [formatFieldLabel(k), formatFieldValue(v, k)];
                     if (k.startsWith('additional_delivery_')) assist.push(pair);
                     else if (k.includes('stat_cost') || k.includes('StatCost') || k.includes('cost_per') || k.includes('CostPer') || k.includes('subsidy') || k.includes('coupon') || k.includes('comission') || k.includes('Comission')) cost.push(pair);
                     else if (k.includes('order') || k.includes('Order') || k.includes('settle') || k.includes('Settle') || k.includes('roi') || k.includes('Roi') || k.includes('refund') || k.includes('Refund')) settle.push(pair);
-                    else if (k.includes('product_') || k.includes('video_')) traffic.push(pair);
-                    else other.push(pair);
+                    else if (includeTrafficAndOther) {
+                        if (k.includes('product_') || k.includes('video_')) traffic.push(pair);
+                        else other.push(pair);
+                    }
                 }
                 return [
                     ['成交、ROI 与退款', settle],
@@ -1793,6 +2199,7 @@
 
             function openDetailModal(mode, row, visibleRecords) {
                 const { shop: shopName, item, material } = row;
+                disposeTrend();
                 modalBody.replaceChildren();
                 const nameBlock = make('div', null, 'qc-modal-title-block');
                 nameBlock.append(make('div', item.name || item.id || '—', 'qc-modal-name'));
@@ -1801,19 +2208,22 @@
 
                 if (mode === 'chengfang') {
                     modalTitle.textContent = '关联商品与乘方计划数据';
-                    const { assocList, matchedPlans, linkedProducts } = matchedChengfangForMaterial(shopName, item, visibleRecords);
+                    const { matchedPlans, linkedProducts } = matchedChengfangForMaterial(shopName, item, visibleRecords);
+                    const productIds = linkedProducts.map((product) => String(product.id));
+                    const planIds = [...new Set(matchedPlans.map(({ item: plan }) => String(plan.id ?? '')).filter(Boolean))];
                     const totalSpend = matchedPlans.reduce((acc, r) => acc + Math.max(0, qianchuanSpendNum(r.item.metrics)), 0);
                     const kpis = make('div', null, 'qc-modal-kpi-grid');
                     for (const [lbl, val, cls] of [
-                        ['关联商品', `${linkedProducts.length} 件`, 'accent'],
-                        ['关联乘方计划', `${matchedPlans.length} 个`, 'blue'],
-                        ['关联计划消耗合计', matchedPlans.length ? `¥${totalSpend.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—', '']
+                        ['关联商品 ID', productIds.join('\n') || '—', 'accent ids'],
+                        ['关联计划 ID', planIds.join('\n') || '—', 'blue ids'],
+                        ['整体消耗', matchedPlans.length ? `¥${totalSpend.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—', '']
                     ]) {
                         const kpi = make('div', null, 'qc-modal-kpi');
                         kpi.append(make('span', lbl, 'qc-modal-kpi-label'), make('span', val, `qc-modal-kpi-val ${cls}`));
                         kpis.append(kpi);
                     }
                     modalBody.append(kpis);
+                    appendDetailTrend(shopName, 'products', planIds);
                     if (matchedPlans.length) {
                         matchedPlans.forEach(({ item: plan }) => {
                             modalBody.append(...groupedMetricSections(plan.metrics));
@@ -1843,6 +2253,7 @@
                         kpis.append(kpi);
                     }
                     modalBody.append(kpis);
+                    appendDetailTrend(shopName, 'materials', [item.id]);
                     modalBody.append(...groupedMetricSections(item.metrics));
                     const dimPairs = [
                         ['所属店铺', shopName],
@@ -1874,6 +2285,7 @@
                         kpis.append(kpi);
                     }
                     modalBody.append(kpis);
+                    appendDetailTrend(shopName, 'products', [item.id]);
                     modalBody.append(...groupedMetricSections(item.metrics));
                     const dimPairs = pickDimensionPairs(
                         { ...item.details, ...item.dimensions },
@@ -2039,18 +2451,11 @@
                     [item.name, item.id, material?.name, material?.id].some((value) => String(value ?? '').toLowerCase().includes(query)));
                 const top5RankMap = new Map();
                 if (view === 'materials' && !change) {
-                    rows.slice().sort((a, b) => qianchuanSpendNum(b.item.metrics) - qianchuanSpendNum(a.item.metrics))
+                    sortQianchuanRowsBySpend(rows)
                         .slice(0, 5)
                         .forEach((r, idx) => top5RankMap.set(r, idx + 1));
                 }
-                const displayRows = spendSort === 'none' ? rows : rows.slice().sort((a, b) => {
-                    const av = qianchuanSpendNum(a.item.metrics);
-                    const bv = qianchuanSpendNum(b.item.metrics);
-                    if (av < 0 && bv < 0) return 0;
-                    if (av < 0) return 1;
-                    if (bv < 0) return -1;
-                    return spendSort === 'desc' ? bv - av : av - bv;
-                });
+                const displayRows = sortQianchuanRowsBySpend(rows, spendSort);
                 if (!displayRows.length) {
                     status.textContent = query ? '没有匹配的记录。' : change ? '所选素材增减名单为空。' : qianchuanViews[view].empty;
                     return;
@@ -2066,17 +2471,17 @@
                     cell.scope = 'col';
                     if (heading === '整体消耗（元）' || heading === '详情' || heading === '乘方数据') cell.className = 'qianchuan-number';
                     if (heading === '整体消耗（元）') {
-                        cell.setAttribute('aria-sort', spendSort === 'desc' ? 'descending' : spendSort === 'asc' ? 'ascending' : 'none');
+                        cell.setAttribute('aria-sort', spendSort === 'desc' ? 'descending' : 'ascending');
                         const sortBtn = make('button', null, 'qc-sort-btn');
                         sortBtn.type = 'button';
-                        sortBtn.dataset.active = String(spendSort !== 'none');
-                        sortBtn.title = spendSort === 'desc' ? '当前降序，点击切换升序' : spendSort === 'asc' ? '当前升序，点击恢复默认' : '点击按消耗排序';
+                        sortBtn.dataset.active = 'true';
+                        sortBtn.title = spendSort === 'desc' ? '当前降序，点击切换升序' : '当前升序，点击切换降序';
                         sortBtn.append(
                             make('span', heading),
-                            make('span', spendSort === 'desc' ? '↓' : spendSort === 'asc' ? '↑' : '⇅', 'qc-sort-ind')
+                            make('span', spendSort === 'desc' ? '↓' : '↑', 'qc-sort-ind')
                         );
                         sortBtn.addEventListener('click', () => {
-                            spendSort = spendSort === 'none' ? 'desc' : spendSort === 'desc' ? 'asc' : 'none';
+                            spendSort = spendSort === 'desc' ? 'asc' : 'desc';
                             page = 1;
                             render();
                         });
@@ -2144,6 +2549,22 @@
                 return (await response.json()).snapshots;
             }
 
+            async function readTrendArchives({ date: end, shop: name, kind }, known) {
+                const matches = (record) => record.shop === name && record.kind === kind;
+                const loaded = new Set(known.filter(matches).map((record) => record.date));
+                const archived = new Set(archiveIndex.filter(matches).map((record) => record.date));
+                const missing = qianchuanTrendDates(end).filter((day) => archived.has(day) && !loaded.has(day));
+                const history = await Promise.all(missing.map((day) => {
+                    const key = JSON.stringify([name, day]);
+                    if (!trendArchives.has(key)) {
+                        const params = new URLSearchParams({ date: day, shop: name });
+                        trendArchives.set(key, readArchives(params).catch(() => []));
+                    }
+                    return trendArchives.get(key);
+                }));
+                return history.flat();
+            }
+
             async function load(reloadIndex = false) {
                 const id = ++requestId;
                 page = 1;
@@ -2154,6 +2575,7 @@
                 records = [];
                 previous = [];
                 fallbackAssociations = [];
+                trendArchives.clear();
                 render();
                 try {
                     if (reloadIndex) {
@@ -2228,6 +2650,7 @@
                 });
             }
             for (const button of viewButtons) button.addEventListener('click', () => {
+                if (view !== button.dataset.qianchuanView) spendSort = 'desc';
                 view = button.dataset.qianchuanView;
                 change = null;
                 page = 1;

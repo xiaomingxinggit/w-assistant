@@ -180,12 +180,43 @@ function element(textContent = '', properties = {}) {
     return { textContent, getClientRects: () => [1], ...properties };
 }
 
-function mountQianchuanDates() {
+function mountQianchuanPanel(positions = new Map()) {
     const nodes = new Map();
+    const timers = [];
+    function pointerTarget() {
+        const listeners = new Map();
+        const captured = new Set();
+        return {
+            addEventListener: (type, listener) => listeners.set(type, listener),
+            setPointerCapture: (id) => captured.add(id),
+            releasePointerCapture: (id) => captured.delete(id),
+            hasPointerCapture: (id) => captured.has(id),
+            dispatchPointer(type, event) {
+                listeners.get(type)({ pointerId: 1, isPrimary: true, button: 0, preventDefault() {}, ...event });
+            }
+        };
+    }
+    function positioned(left, top, width, height) {
+        return {
+            style: {},
+            getBoundingClientRect() {
+                return { left: parseFloat(this.style.left) || left, top: parseFloat(this.style.top) || top, width, height };
+            }
+        };
+    }
+    const panel = { ...positioned(760, 20, 420, 400), hidden: true };
+    const toggle = { ...pointerTarget(), setAttribute() {}, focus() {}, closest: () => toggle };
+    const header = pointerTarget();
+    const shortcut = {
+        attributes: new Map(),
+        setAttribute(name, value) { this.attributes.set(name, value); }
+    };
     const selectors = {
-        '.wrap': { hidden: true },
-        '.toggle': { addEventListener() {}, setAttribute() {} },
-        '.results': { append() {}, replaceChildren() {} }
+        '.wrap': panel,
+        '.toggle': toggle,
+        '.results': { append() {}, replaceChildren() {} },
+        '.shortcut-btn': shortcut,
+        header
     };
     const root = {
         querySelector: (selector) => selectors[selector] ?? null,
@@ -195,7 +226,7 @@ function mountQianchuanDates() {
             return nodes.get(id);
         }
     };
-    const host = { style: {}, attachShadow: () => root };
+    const host = { ...positioned(1060, 68, 120, 38), attachShadow: () => root };
     setup({
         readyState: 'complete',
         body: { append() {} },
@@ -204,25 +235,77 @@ function mountQianchuanDates() {
         Date: class extends Date {
             constructor(...args) { super(...(args.length ? args : ['2026-12-04T16:30:00Z'])); }
         },
-        window: { addEventListener() {} },
-        setTimeout() {}
+        window: { innerWidth: 1200, innerHeight: 900, addEventListener() {} },
+        GM_getValue: (key, fallback) => positions.get(key) ?? fallback,
+        GM_setValue: (key, value) => positions.set(key, plain(value)),
+        setTimeout(callback, delay) {
+            if (delay === 0) timers.push(callback);
+        }
     }, null);
-    return nodes;
+    return { nodes, host, panel, toggle, header, positions, timers, shortcut, markup: root.innerHTML };
 }
 
-test('defaults both collection dates to today and follows the day selected for archiving', () => {
-    const nodes = mountQianchuanDates();
+test('defaults to the three days ending on the archive date and can restore that range', () => {
+    const { nodes, shortcut, markup } = mountQianchuanPanel();
     const archiveDate = nodes.get('archiveDate');
     const startDate = nodes.get('startDate');
     const endDate = nodes.get('endDate');
+    assert.match(markup, />\s*近3天\s*<\/button>/);
+    assert.doesNotMatch(markup, />\s*当天\s*<\/button>/);
     assert.equal(archiveDate.value, date);
-    assert.equal(startDate.value, date);
+    assert.equal(startDate.value, '2026-12-03');
     assert.equal(endDate.value, date);
+    assert.equal(shortcut.attributes.get('aria-pressed'), 'true');
 
-    archiveDate.value = '2026-11-29';
+    archiveDate.value = '2026-12-01';
     archiveDate.onchange();
-    assert.equal(startDate.value, archiveDate.value);
+    assert.equal(startDate.value, '2026-11-29');
     assert.equal(endDate.value, archiveDate.value);
+    assert.equal(endDate.max, archiveDate.value);
+
+    nodes.get('concurrency').validity = { valid: true };
+    startDate.value = '2026-11-30';
+    startDate.onchange();
+    assert.equal(shortcut.attributes.get('aria-pressed'), 'false');
+    shortcut.onclick();
+    assert.equal(startDate.value, '2026-11-29');
+    assert.equal(endDate.value, archiveDate.value);
+    assert.equal(shortcut.attributes.get('aria-pressed'), 'true');
+});
+
+test('drags and restores the floating button and panel while preserving the close action', () => {
+    const { nodes, host, panel, toggle, header, positions, timers } = mountQianchuanPanel();
+    const close = nodes.get('close');
+    close.closest = () => close;
+    const drag = (handle, target, x, y) => {
+        handle.dispatchPointer('pointerdown', { target, clientX: x, clientY: y });
+        handle.dispatchPointer('pointermove', { target, clientX: x - 65, clientY: y + 80 });
+        handle.dispatchPointer('pointerup', { target, clientX: x - 65, clientY: y + 80 });
+    };
+
+    drag(toggle, toggle, 1110, 76);
+    assert.equal(host.style.left, '995px');
+    assert.deepEqual(positions.get('qianchuanPanelPos:toggle'), { left: 995, top: 148 });
+    toggle.onclick({ detail: 1 });
+    assert.equal(panel.hidden, true);
+    for (const callback of timers) callback();
+    toggle.onclick({ detail: 1 });
+    assert.equal(panel.hidden, false);
+
+    drag(header, close, 1165, 36);
+    assert.equal(panel.style.left, undefined);
+    close.onclick();
+    assert.equal(panel.hidden, true);
+
+    toggle.onclick({ detail: 1 });
+    drag(header, { closest: () => null }, 830, 36);
+    assert.equal(panel.style.left, '695px');
+    assert.deepEqual(positions.get('qianchuanPanelPos:panel'), { left: 695, top: 100 });
+
+    const remounted = mountQianchuanPanel(positions);
+    remounted.toggle.onclick({ detail: 1 });
+    assert.equal(remounted.host.style.left, '995px');
+    assert.equal(remounted.panel.style.left, '695px');
 });
 
 function respond(qc, route, body, data) {
@@ -236,7 +319,9 @@ function materialResponse(rows, totals, offset, limit) {
     } } };
 }
 
-function materialHarness(rows, { failedOffset, xhr, archiveDay = date, startDate = date, endDate = date } = {}) {
+function materialHarness(rows, {
+    failedOffset, xhr, archiveDay = date, startDate = date, endDate = date, metrics, rowsByDay = {}, failedDay
+} = {}) {
     const calls = [];
     const totals = { stat_cost_for_roi2: { Value: 36.3, ValueStr: '36.30', Unit: '元' }, Unknown: null };
     const selects = {
@@ -252,8 +337,13 @@ function materialHarness(rows, { failedOffset, xhr, archiveDay = date, startDate
                 const body = await request.json();
                 calls.push({ receiver: this, request, body });
                 const { Offset: offset, Limit: limit } = body.PageParams;
-                if (limit === 100 && offset === failedOffset) return new Response(null, { status: 503 });
-                return Response.json(materialResponse(rows, totals, offset, limit));
+                const day = body.StartTime.slice(0, 10);
+                const isSingleDay = day === body.EndTime.slice(0, 10);
+                if (limit === 100 && (offset === failedOffset || (isSingleDay && day === failedDay))) {
+                    return new Response(null, { status: 503 });
+                }
+                const data = isSingleDay ? rowsByDay[day] ?? rows : rows;
+                return Response.json(materialResponse(data, totals, offset, limit));
             }
         }
     });
@@ -269,7 +359,8 @@ function materialHarness(rows, { failedOffset, xhr, archiveDay = date, startDate
         ] },
         PageParams: { Offset: 0, Limit: 10, ExtraPageParam: true },
         OrderBy: [{ Field: 'product_show_count_for_roi2', Type: 2 }],
-        Fields: ['material_id', 'stat_cost_for_roi2']
+        Fields: ['material_id', 'stat_cost_for_roi2'],
+        ...(metrics ? { Metrics: metrics } : {})
     };
     const endpoint = `${origin}${qc.paths.material}`;
     const capture = (body = template, urlAccount = account) => qc.page.fetch(new Request(`${endpoint}?aavid=${urlAccount}`, {
@@ -315,6 +406,7 @@ test('replays all material pages for the selected day and preserves raw row orde
     }
     assert.equal(materials.startDate, date);
     assert.equal(materials.endDate, date);
+    assert.equal(materials.dailyMetrics, undefined);
     assert.equal(materials.total, '205');
     assert.deepEqual(plain(materials.totals), totals);
     assert.equal(materials.rows.length, rows.length);
@@ -336,6 +428,31 @@ test('replays the selected historical material range and accepts an empty result
     assert.equal(materials.rows.length, 0);
     assert.equal(calls[1].body.StartTime, startDate + ' 00:00:00');
     assert.equal(calls[1].body.EndTime, endDate + ' 23:59:59');
+});
+
+test('archives exact daily material trend metrics within the selected range and skips a failed day', async () => {
+    const dailyFields = [
+        'stat_cost_for_roi2', 'total_pay_order_gmv_for_roi2', 'product_click_count_for_roi2', 'product_show_count_for_roi2'
+    ];
+    const id = '7700000000000000001';
+    const row = (cost) => ({
+        Dimensions: { material_id: { Value: id } },
+        Metrics: { stat_cost_for_roi2: { Value: cost }, video_like_count_for_roi2: { Value: 7 } }
+    });
+    const { calls, capture, collect } = materialHarness([row(90)], {
+        startDate: '2026-12-01', endDate: '2026-12-04', metrics: [...dailyFields, 'video_like_count_for_roi2'],
+        rowsByDay: { '2026-12-04': [row(12)] }, failedDay: '2026-12-03'
+    });
+    await capture();
+    const result = plain(await collect());
+    assert.equal(result.rows[0].Metrics.stat_cost_for_roi2.Value, 90);
+    assert.deepEqual(result.dailyMetrics, [{
+        date: '2026-12-04', items: [{ id, metrics: { stat_cost_for_roi2: { Value: 12 } } }]
+    }]);
+    assert.deepEqual(calls.slice(2).map(({ body }) => [body.StartTime, body.EndTime, body.Metrics]), [
+        ['2026-12-03 00:00:00', '2026-12-03 23:59:59', dailyFields],
+        ['2026-12-04 00:00:00', '2026-12-04 23:59:59', dailyFields]
+    ]);
 });
 
 test('stops a material capture when a replay page fails', async () => {
@@ -438,62 +555,100 @@ test('syncs observed native association pages with an explicit date range and no
     assert.doesNotMatch(JSON.stringify(posted), /do-not-keep|example\.com/);
 });
 
-async function capturePlanSearch({ startManaged = false, resetSearch = false, empty = false, failedPage } = {}) {
-    const from = date + ' 00:00:00';
+async function capturePlanSearch({
+    startManaged = false, resetSearch = false, empty = false, failedPage,
+    delayedResponses = {}, stalledResponse, firstPageOnSearch = false,
+    modeReset = false, modeBlocked = false, visibleTotal, visibleRows = [], sdkCapture, trend = false, failedTrendDay
+} = {}) {
+    const startDate = trend ? '2026-12-01' : date;
+    const planJob = { ...job, startDate, endDate: date };
+    const trendDates = ['2026-12-03', '2026-12-04', '2026-12-05'];
+    const from = startDate + ' 00:00:00';
     const to = date + ' 23:59:59';
     const total = empty ? '0' : '2';
     const product = { id: '3840801307485143351', name: '共用商品' };
     const headers = [['Content-Type', 'application/json'], ['X-Template-Test', 'preserve']];
     const requests = [];
-    const selfSelected = { checked: !startManaged };
     let selectionClicks = 0;
     let searchOptionsOpen = false;
-    let searchByDouyin = false;
+    let searchByDouyin = !resetSearch;
     let searchOptionClicks = 0;
+    let magnifierClicks = 0;
     const submittedKeywords = [];
+    const submitSearch = () => {
+        submittedKeywords.push(nativeSearch.value);
+        if (firstPageOnSearch) sendFirstPage();
+        else initialPlans();
+    };
     const nativeSearch = element('', {
-        value: '',
+        value: resetSearch || firstPageOnSearch ? '' : keyword,
         dispatchEvent(event) {
             if (event.type !== 'keydown') return;
             assert.equal(event.key, 'Enter');
-            submittedKeywords.push(this.value);
-            initialPlans();
+            assert.equal(sdkCapture, undefined, 'Use the native magnifier when present');
+            submitSearch();
         }
     });
-    const selfSelection = element('商品自选', {
-        querySelector: (selector) => selector === 'input[type="radio"]' ? selfSelected : null,
+    const magnifier = element('', { click() { magnifierClicks++; submitSearch(); } });
+    const clearSearch = element('', { click() { nativeSearch.value = ''; } });
+    const selfSelected = {
+        checked: !startManaged,
         click() {
             selectionClicks++;
+            if (modeBlocked) return;
             if (resetSearch) {
                 selfSelected.checked = true;
                 return;
             }
-            setTimeout(() => {
+            const select = () => {
                 selfSelected.checked = true;
                 initialPlans();
-            }, 5);
+            };
+            if (useTestClock) schedule(5, select);
+            else setTimeout(select, 5);
         }
+    };
+    const selfSelection = element('商品自选', {
+        querySelector: (selector) => selector === 'input[type="radio"]' ? selfSelected : null,
+        click: () => selfSelected.click()
     });
     let time = 0;
+    const scheduledEvents = [];
+    function schedule(delay, finish) {
+        scheduledEvents.push({ at: time + delay, finish });
+        scheduledEvents.sort((a, b) => a.at - b.at);
+    }
     class NativeEvent {
         constructor(type, options) {
             Object.assign(this, options, { type });
         }
     }
-    const nativeSearchEnvironment = resetSearch ? {
+    const useTestClock = resetSearch || Object.keys(delayedResponses).length || stalledResponse || modeReset || modeBlocked || sdkCapture || trend;
+    const nativeSearchEnvironment = useTestClock ? {
         Date: class extends Date { static now() { return time; } },
         setTimeout(callback, delay) {
-            time += delay;
-            queueMicrotask(callback);
+            if (callback.name === 'mountPanel') return;
+            queueMicrotask(() => {
+                time += delay;
+                while (scheduledEvents[0]?.at <= time) scheduledEvents.shift().finish();
+                callback();
+            });
         },
         Event: NativeEvent, MouseEvent: NativeEvent, KeyboardEvent: NativeEvent
     } : {};
+    const dateFilter = { StartTime: from, EndTime: to };
     const filter = {
         SearchFilter: { Type: 4, Keyword: keyword },
-        AdFilter: { MarGoal: 1, UniPromShopFilter: { UniPromShopView: 1 }, StartTime: from, EndTime: to }
+        AdFilter: { MarGoal: 1, UniPromShopFilter: { UniPromShopView: 1 }, ...(trend ? { DataTimeRange: dateFilter } : dateFilter) }
     };
-    const requiredBody = (page) => ({
-        Params: { ...filter, PageParams: { Page: page, PageSize: 1 }, NeedRequestOptional: true },
+    const requiredBody = (page, trendDay) => ({
+        Params: {
+            ...filter,
+            AdFilter: trendDay ? {
+                ...filter.AdFilter, DataTimeRange: { StartTime: trendDay + ' 00:00:00', EndTime: trendDay + ' 23:59:59' }
+            } : filter.AdFilter,
+            PageParams: { Page: page, PageSize: 1 }, NeedRequestOptional: true
+        },
         UseNewChain: true
     });
     const sessionId = (page) => `private-session-${page}`;
@@ -512,49 +667,79 @@ async function capturePlanSearch({ startManaged = false, resetSearch = false, em
         send(raw) {
             const body = JSON.parse(raw);
             const url = new URL(this.opened.url);
-            const optional = url.pathname === qc.paths.planOptional;
-            assert.equal(url.pathname, optional ? qc.paths.planOptional : qc.paths.plans);
+            const route = {
+                [qc.paths.summary]: 'summary', [qc.paths.plans]: 'required', [qc.paths.planOptional]: 'optional'
+            }[url.pathname];
+            assert.ok(route, `unexpected list endpoint ${url.pathname}`);
+            const optional = route === 'optional';
+            const summary = route === 'summary';
             assert.equal(url.searchParams.get('aavid'), account);
             assert.equal(this.opened.method, 'POST');
             assert.equal(this.opened.async, true);
             assert.equal(this.withCredentials, true);
             assert.deepEqual(this.headers, headers);
-            const page = optional ? Number(body.SessionId.split('-').at(-1)) : body.Params.PageParams.Page;
-            assert.deepEqual(body, optional ? optionalBody(page) : requiredBody(page));
+            const page = summary ? 1 : optional ? Number(body.SessionId.split('-').at(-1)) : body.Params.PageParams.Page;
+            const requestStart = body.Params?.AdFilter?.DataTimeRange?.StartTime;
+            const trendDay = trend && route === 'required' && requestStart !== from ? requestStart.slice(0, 10) : undefined;
+            if (trendDay) assert.ok(trendDates.includes(trendDay));
+            assert.deepEqual(body, summary ? filter : optional ? optionalBody(page) : requiredBody(page, trendDay));
             assert.ok(page === 1 || !empty && page === 2, `unexpected list page ${page}`);
-            requests.push([optional ? 'optional' : 'required', page]);
+            requests.push(trendDay ? ['daily', page, trendDay] : [route, page]);
+            if (page === 1 && stalledResponse === route) return;
             const id = String(page);
             const pagination = { page, pageSize: 1 };
-            const data = optional ? {
+            const pageMetrics = trendDay ? {
+                statCostForRoi2: { value: 10 + page }, totalPayOrderGmvForRoi2: { value: 20 + page },
+                ignoredMetric: { value: 40 }
+            } : { statCostForRoi2: { value: page, valueStr: `${page}.00` } };
+            const data = summary ? {
+                totalNum: modeReset && !selectionClicks ? '1' : total,
+                totalMetrics: { metrics: { statCostForRoi2: { value: empty ? 0 : 3 } } }
+            } : optional ? {
                 adGoodsMap: { [id]: [{ ...product, sellNum: page }] },
                 adId2PairsMap: { [id]: { [product.id]: ['test-uid'] } },
                 supplementalField: `补充列表返回字段 ${page}`,
                 pagination
             } : {
                 adInfos: empty ? [] : [{ id, advId: account, name: `计划 ${page}` }],
-                adStatsMap: empty ? {} : { [id]: { metrics: { statCostForRoi2: { value: page, valueStr: `${page}.00` } } } },
+                adStatsMap: empty ? {} : { [id]: { metrics: pageMetrics } },
                 adGoodsMap: empty ? {} : { [id]: [product] },
                 listOnlyField: { page, value: `列表返回字段 ${page}` },
                 sessionId: empty ? '' : sessionId(page),
                 pagination
             };
-            this.status = !optional && page === failedPage ? 503 : 200;
-            this.responseText = JSON.stringify({ status_code: 0, data });
-            this.dispatchEvent(new Event('loadend'));
+            const finish = () => {
+                const failed = route === 'required' && (page === failedPage || (trendDay && trendDay === failedTrendDay));
+                this.status = failed ? 503 : 200;
+                this.responseText = JSON.stringify({ status_code: 0, data });
+                this.dispatchEvent(new Event('loadend'));
+            };
+            const delay = page === 1 && delayedResponses[route];
+            if (delay) schedule(delay, finish);
+            else finish();
         }
     }
+    const nativeXhrMethods = ['open', 'send', 'setRequestHeader'].map((name) => [name, MockXhr.prototype[name]]);
     const qc = setup({
         getElementById(id) {
+            if (/^ad-name-\d+$/.test(id)) {
+                return visibleRows.includes(id.slice('ad-name-'.length)) ? element('计划') : null;
+            }
             assert.fail(`The top-level capture must not inspect individual plans: ${id}`);
         },
         querySelectorAll(selector) {
             assert.doesNotMatch(selector, /\[role=["']?dialog|adinfo-block|下一页|next/);
             if (selector === 'label') return [selfSelection];
-            if (selector.includes('输入抖音号名称/ID后回车搜索')) return searchByDouyin ? [nativeSearch] : [];
-            if (selector.endsWith('.aurora-qc-select-content') && resetSearch) {
+            if (selector.includes('输入抖音号名称/ID后回车搜索')) return selfSelected.checked && searchByDouyin ? [nativeSearch] : [];
+            if (selector.includes('button.aurora-qc-input-clear-icon')) return selfSelected.checked ? [clearSearch] : [];
+            if (selector.endsWith(' .aurora-qc-promotion-more-filter-search-icon')) return sdkCapture ? [magnifier] : [];
+            if (selector === 'li.aurora-qc-pagination-total-text') {
+                return visibleTotal === undefined ? [] : [element(`共 ${visibleTotal} 条记录`)];
+            }
+            if (selector.endsWith('.aurora-qc-select-content') && selfSelected.checked) {
                 return [element('', { dispatchEvent() {}, click() { searchOptionsOpen = true; } })];
             }
-            if (selector === '.aurora-qc-select-item-option' && searchOptionsOpen) {
+            if (selector === '.aurora-qc-select-item-option' && selfSelected.checked && searchOptionsOpen) {
                 return [element('抖音号', { click() { searchByDouyin = ++searchOptionClicks === 2; } })];
             }
             if (selector.includes('.shop-name')) return [element(shop)];
@@ -567,7 +752,13 @@ async function capturePlanSearch({ startManaged = false, resetSearch = false, em
             XMLHttpRequest: MockXhr,
             fetch(url) { assert.fail(`The top-level capture must reuse the page's XHR requests: ${url}`); }
         }
-    });
+    }, planJob);
+    if (sdkCapture) {
+        for (const [name, original] of nativeXhrMethods) {
+            const delegate = sdkCapture === 'replace' ? original : MockXhr.prototype[name];
+            MockXhr.prototype[name] = function (...args) { return delegate.apply(this, args); };
+        }
+    }
     function sendNativeList(route, body) {
         const request = new qc.page.XMLHttpRequest();
         request.open('POST', `${origin}${qc.paths[route]}?aavid=${account}`, true);
@@ -577,9 +768,10 @@ async function capturePlanSearch({ startManaged = false, resetSearch = false, em
     }
     function initialPlans() {
         assert.equal(selfSelected.checked, true);
-        respond(qc, 'summary', filter, {
-            totalNum: total, totalMetrics: { metrics: { statCostForRoi2: { value: empty ? 0 : 3 } } }
-        });
+        sendNativeList('summary', filter);
+        if (!firstPageOnSearch) sendFirstPage();
+    }
+    function sendFirstPage() {
         sendNativeList('plans', requiredBody(1));
         if (!empty) sendNativeList('planOptional', optionalBody(1));
     }
@@ -588,14 +780,29 @@ async function capturePlanSearch({ startManaged = false, resetSearch = false, em
         respond(qc, 'plans', { Params: { ...filter, PageParams: { Page: 1 } } }, { adInfos: [] });
     } else {
         initialPlans();
+        if (modeReset) schedule(150, () => { selfSelected.checked = false; });
     }
-    const result = await qc.collectProducts(job, shop, account, keyword);
-    assert.equal(selectionClicks, startManaged ? 1 : 0);
+    if (modeBlocked) {
+        await assert.rejects(qc.collectProducts(planJob, shop, account, keyword), /商品自选/);
+        assert.ok(selectionClicks > 0);
+        assert.equal(searchOptionClicks, 0);
+        assert.deepEqual(submittedKeywords, []);
+        assert.deepEqual(requests, []);
+        return;
+    }
+    const result = await qc.collectProducts(planJob, shop, account, keyword);
+    assert.equal(selectionClicks, startManaged || modeReset ? 1 : 0);
     assert.equal(searchOptionClicks, resetSearch ? 2 : 0);
-    assert.deepEqual(submittedKeywords, resetSearch ? [keyword] : []);
-    assert.deepEqual(requests, empty ? [['required', 1]] : [
-        ['required', 1], ['optional', 1], ['required', 2], ['optional', 2]
+    assert.equal(magnifierClicks, sdkCapture ? 1 : 0);
+    assert.deepEqual(submittedKeywords, resetSearch || firstPageOnSearch || sdkCapture ? [keyword] : []);
+    assert.deepEqual(requests, empty ? [['summary', 1], ['required', 1]] : [
+        ...(modeReset || sdkCapture === 'replace' ? [['summary', 1], ['required', 1], ['optional', 1]] : []),
+        ['summary', 1], ['required', 1], ['optional', 1], ['required', 2], ['optional', 2],
+        ...(trend ? trendDates.flatMap((day) => [
+            ['daily', 1, day], ...(day === failedTrendDay ? [] : [['daily', 2, day]])
+        ]) : [])
     ]);
+    if (sdkCapture) assert.equal(qc.records.filter(({ path }) => path === qc.paths.plans).length, 1);
     return plain(result);
 }
 
@@ -626,6 +833,56 @@ test('stops a Douyin plan capture when a replay page fails', async () => {
     await assert.rejects(capturePlanSearch({ failedPage: 2 }), /503/);
 });
 
+test('collects plan trend days without changing the main list or replaying optional plan details', async () => {
+    const result = await capturePlanSearch({ trend: true, failedTrendDay: '2026-12-04' });
+    assert.equal(result.plansChecked, 2);
+    assert.equal(result.planRows[0].metrics.statCostForRoi2.value, 1);
+    assert.deepEqual(result.dailyMetrics, ['2026-12-03', '2026-12-05'].map((day) => ({
+        date: day, items: [1, 2].map((page) => ({
+            id: String(page), metrics: { statCostForRoi2: { value: 10 + page }, totalPayOrderGmvForRoi2: { value: 20 + page } }
+        }))
+    })));
+});
+
+test('waits for a slow initial Douyin summary and first page without resubmitting the search', async () => {
+    const result = await capturePlanSearch({ delayedResponses: { summary: 5000, required: 6500 } });
+    assert.equal(result.plansChecked, 2);
+    assert.equal(result.summary.statCostForRoi2.value, 3);
+});
+
+test('keeps a matching summary that returns after resubmitting a search for a missing first page', async () => {
+    const result = await capturePlanSearch({ firstPageOnSearch: true, delayedResponses: { summary: 5000 } });
+    assert.equal(result.plansChecked, 2);
+    assert.equal(result.summary.statCostForRoi2.value, 3);
+});
+
+test('distinguishes a stalled Douyin summary from a stalled first page', async () => {
+    await assert.rejects(capturePlanSearch({ stalledResponse: 'summary' }), /等待抖音号计划汇总响应超时/);
+    await assert.rejects(capturePlanSearch({ stalledResponse: 'required' }), /等待抖音号计划列表首页响应超时/);
+});
+
+test('accepts the visible plan total when a summary is unavailable and the first plan is visible', async () => {
+    const result = await capturePlanSearch({ stalledResponse: 'summary', visibleTotal: 2, visibleRows: ['1'] });
+    assert.equal(result.plansChecked, 2);
+    assert.deepEqual(result.planRows.map(({ id }) => id), ['1', '2']);
+    assert.deepEqual(result.summary, {});
+});
+
+test('rejects a visible total from a stale plan table when a summary is unavailable', async () => {
+    await assert.rejects(capturePlanSearch({ stalledResponse: 'summary', visibleTotal: 2, visibleRows: ['99'] }),
+        /等待抖音号计划汇总响应超时/);
+});
+
+test('recaptures the native Douyin search if the page SDK overwrites the installed XHR hooks', async () => {
+    const result = await capturePlanSearch({ sdkCapture: 'replace' });
+    assert.equal(result.plansChecked, 2);
+});
+
+test('does not duplicate capture when the page SDK wraps the installed XHR hooks', async () => {
+    const result = await capturePlanSearch({ firstPageOnSearch: true, sdkCapture: 'wrap' });
+    assert.equal(result.plansChecked, 2);
+});
+
 test('switches from full-store management and reads the refreshed self-selected plan responses', async () => {
     const result = await capturePlanSearch({ startManaged: true });
     assert.equal(result.plansChecked, 2);
@@ -637,6 +894,16 @@ test('reapplies the Douyin search when switching to self-selection resets the se
     const result = await capturePlanSearch({ startManaged: true, resetSearch: true });
     assert.equal(result.plansChecked, 2);
     assert.deepEqual(result.planRows.map(({ id }) => id), ['1', '2']);
+});
+
+test('reselects self-selected products after a mode reset and ignores the previous plan summary', async () => {
+    const result = await capturePlanSearch({ modeReset: true, delayedResponses: { summary: 500, required: 600 } });
+    assert.equal(result.plansChecked, 2);
+    assert.deepEqual(result.planRows.map(({ id }) => id), ['1', '2']);
+});
+
+test('does not submit a Douyin search when self-selected products never become active', async () => {
+    await capturePlanSearch({ startManaged: true, modeBlocked: true });
 });
 
 const queueShops = [

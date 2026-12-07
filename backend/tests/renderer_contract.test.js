@@ -188,3 +188,72 @@ test('Qianchuan renders raw material rows in archive order with duplicate and mi
         ['001', '第一条', 7], [undefined, '缺少 ID', 5], ['001', '重复 ID', 3]
     ]);
 });
+
+test('Qianchuan keeps daily trends separate from overlapping archives and matches the current shop and record', () => {
+    const runtime = loadQianchuanRuntime();
+    const day = '2026-01-01';
+    const shop = '测试店';
+    const id = '7707204313541558315';
+    const olderShop = { shop: '其他店', kind: 'materials', collectedAt: '2026-01-01T21:00:00Z', data: {
+        dailyMetrics: [{ date: day, items: [{ id, metrics: { stat_cost_for_roi2: 999 } }] }]
+    } };
+    const aggregate = { shop, kind: 'materials', date: day, collectedAt: '2026-01-01T12:00:00Z', data: {
+        startDate: '2025-12-30', endDate: day,
+        rows: [{ Dimensions: { material_id: { Value: id } }, Metrics: { stat_cost_for_roi2: { Value: 250 } } }],
+        dailyMetrics: [{ date: '2025-12-31', items: [{ id, metrics: {
+            stat_cost_for_roi2: { ValueStr: '1,025.20' }, total_pay_order_gmv_for_roi2: { Value: 3500 },
+            total_pay_order_gmv_include_coupon_for_roi2: { Value: 4800 },
+            product_click_count_for_roi2: { Value: 0 }, product_show_count_for_roi2: { Value: 200 }
+        } }] }]
+    } };
+    const exact = { shop, kind: 'materials', date: '2025-12-31', collectedAt: '2025-12-31T23:30:00Z', data: {
+        startDate: '2025-12-31', endDate: '2025-12-31',
+        rows: [{ Dimensions: { material_id: { Value: id } }, Metrics: { stat_cost_for_roi2: { Value: 1000 } } }]
+    } };
+    const result = runtime.qianchuanTrendData([olderShop, aggregate, exact], { date: day, shop, kind: 'materials', ids: [id] });
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), [
+        { date: '2025-12-30', spend: null, amount: null, ctr: null },
+        { date: '2025-12-31', spend: 1025.2, amount: 3500, ctr: 0 },
+        { date: day, spend: null, amount: null, ctr: null }
+    ]);
+});
+
+test('Qianchuan daily linked-plan trends weight click rates by impressions and keep incomplete totals empty', () => {
+    const runtime = loadQianchuanRuntime();
+    const date = '2026-12-07';
+    const previous = '2026-12-06';
+    const shop = '测试店';
+    const data = { dailyMetrics: [
+        { date: previous, items: [
+            { id: '1', metrics: { statCostForRoi2: 500, totalPayOrderGmvForRoi2: 1200, productClickRateForRoi2: { valueStr: '3.25%' } } },
+            { id: '2', metrics: { statCostForRoi2: 500, productClickRateForRoi2: { valueStr: '5.10%' } } }
+        ] },
+        { date, items: [
+            { id: '1', metrics: { statCostForRoi2: { value: 0 }, totalPayOrderGmvForRoi2: { value: 2500 }, productClickCountForRoi2: 5, productShowCountForRoi2: 100 } },
+            { id: '2', metrics: { statCostForRoi2: { value: 700 }, totalPayOrderGmvForRoi2: { value: 1700 }, productClickCountForRoi2: 25, productShowCountForRoi2: 900 } }
+        ] }
+    ] };
+    const records = [{ shop, kind: 'products', date, data, collectedAt: '2026-12-07T12:00:00Z' }];
+    const trend = (ids) => JSON.parse(JSON.stringify(runtime.qianchuanTrendData(records, { date, shop, kind: 'products', ids })));
+    assert.deepEqual(trend(['1', '2', '2']).slice(1), [
+        { date: previous, spend: 1000, amount: null, ctr: null },
+        { date, spend: 700, amount: 4200, ctr: 3 }
+    ]);
+    assert.deepEqual(trend(['1'])[1], { date: previous, spend: 500, amount: 1200, ctr: 3.25 });
+    assert.deepEqual(trend(['1', 'missing'])[2], { date, spend: null, amount: null, ctr: null });
+});
+
+test('Qianchuan orders spend descending by default and keeps zero and missing values distinct', () => {
+    const runtime = loadQianchuanRuntime();
+    const row = (id, metrics) => ({ item: { id, metrics } });
+    const rows = [
+        row('missing', {}), row('low', { statCostForRoi2: 12 }),
+        row('zero', { stat_cost_for_roi2: { ValueStr: '0.00' } }),
+        row('high', { statCostForRoi2: { valueStr: '1,200.00' } }),
+        row('tie', { statCostForRoi2: { value: 1200 } }), row('blank', { statCostForRoi2: { valueStr: '' } })
+    ];
+    const ids = (data) => Array.from(data, ({ item }) => item.id);
+    assert.deepEqual(ids(runtime.sortQianchuanRowsBySpend(rows)), ['high', 'tie', 'low', 'zero', 'missing', 'blank']);
+    assert.deepEqual(ids(runtime.sortQianchuanRowsBySpend(rows, 'asc')), ['zero', 'low', 'high', 'tie', 'missing', 'blank']);
+    assert.deepEqual(ids(rows), ['missing', 'low', 'zero', 'high', 'tie', 'blank']);
+});
