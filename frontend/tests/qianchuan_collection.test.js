@@ -13,7 +13,7 @@ const instrumented = source.replace(entry, `
         showStatus = queueStubs.showStatus;
     }
     globalThis.qianchuan = {
-        archiveKey, buildPage, planFilter, previousDay,
+        archiveKey, buildPage, planFilter,
         paths, collectMaterials, collectProducts, archiveAssociation,
         query, record, records, readJob, writeJob, run, clearQianchuanCache, page: window
     };
@@ -52,8 +52,7 @@ const plain = (data) => JSON.parse(JSON.stringify(data));
 
 test('keeps archive keys distinct by reporting date and Douyin query', () => {
     const qc = setup();
-    assert.equal(qc.previousDay('2027-01-01'), '2026-12-31');
-    assert.notEqual(qc.archiveKey('materials', shop, date), qc.archiveKey('materials', shop, qc.previousDay(date)));
+    assert.notEqual(qc.archiveKey('materials', shop, date), qc.archiveKey('materials', shop, '2026-12-04'));
     assert.notEqual(qc.archiveKey('products', shop, date, keyword), qc.archiveKey('products', shop, date, '另一抖音号'));
 });
 
@@ -181,6 +180,51 @@ function element(textContent = '', properties = {}) {
     return { textContent, getClientRects: () => [1], ...properties };
 }
 
+function mountQianchuanDates() {
+    const nodes = new Map();
+    const selectors = {
+        '.wrap': { hidden: true },
+        '.toggle': { addEventListener() {}, setAttribute() {} },
+        '.results': { append() {}, replaceChildren() {} }
+    };
+    const root = {
+        querySelector: (selector) => selectors[selector] ?? null,
+        querySelectorAll: () => [],
+        getElementById(id) {
+            if (!nodes.has(id)) nodes.set(id, {});
+            return nodes.get(id);
+        }
+    };
+    const host = { style: {}, attachShadow: () => root };
+    setup({
+        readyState: 'complete',
+        body: { append() {} },
+        createElement: (tag) => tag === 'div' && !host.id ? host : { append() {} }
+    }, {
+        Date: class extends Date {
+            constructor(...args) { super(...(args.length ? args : ['2026-12-04T16:30:00Z'])); }
+        },
+        window: { addEventListener() {} },
+        setTimeout() {}
+    }, null);
+    return nodes;
+}
+
+test('defaults both collection dates to today and follows the day selected for archiving', () => {
+    const nodes = mountQianchuanDates();
+    const archiveDate = nodes.get('archiveDate');
+    const startDate = nodes.get('startDate');
+    const endDate = nodes.get('endDate');
+    assert.equal(archiveDate.value, date);
+    assert.equal(startDate.value, date);
+    assert.equal(endDate.value, date);
+
+    archiveDate.value = '2026-11-29';
+    archiveDate.onchange();
+    assert.equal(startDate.value, archiveDate.value);
+    assert.equal(endDate.value, archiveDate.value);
+});
+
 function respond(qc, route, body, data) {
     const endpoint = `${origin}${qc.paths[route]}?aavid=${account}`;
     qc.record(qc.query('POST', endpoint, JSON.stringify(body)), 200, { status_code: 0, data });
@@ -192,7 +236,7 @@ function materialResponse(rows, totals, offset, limit) {
     } } };
 }
 
-function materialHarness(rows, { failedOffset, xhr } = {}) {
+function materialHarness(rows, { failedOffset, xhr, archiveDay = date, startDate = date, endDate = date } = {}) {
     const calls = [];
     const totals = { stat_cost_for_roi2: { Value: 36.3, ValueStr: '36.30', Unit: '元' }, Unknown: null };
     const selects = {
@@ -213,7 +257,7 @@ function materialHarness(rows, { failedOffset, xhr } = {}) {
             }
         }
     });
-    const materialJob = { ...job, type: 'materials' };
+    const materialJob = { ...job, type: 'materials', date: archiveDay, startDate, endDate };
     qc.writeJob(materialJob);
     const template = {
         DataSetKey: 'roi2_video_material_analysis', reqFrom: 'roi2_material_list',
@@ -233,10 +277,10 @@ function materialHarness(rows, { failedOffset, xhr } = {}) {
         headers: { 'Content-Type': 'application/json', 'X-Template-Test': 'preserve' }, body: JSON.stringify(body)
     }));
     return { page: qc.page, records: qc.records, endpoint, calls, capture, template, totals,
-        collect: () => qc.collectMaterials(materialJob, shop, account, date) };
+        collect: () => qc.collectMaterials(materialJob, shop, account) };
 }
 
-test('replays the current shop material template for all month-to-date pages and preserves raw row order', async () => {
+test('replays all material pages for the selected day and preserves raw row order', async () => {
     const rows = Array.from({ length: 205 }, (_, index) => ({
         Dimensions: { material_id: { Value: String(7700000000000000001n + BigInt(index)) } },
         Metrics: { stat_cost_for_roi2: { Value: index, ValueStr: String(index) } },
@@ -264,12 +308,12 @@ test('replays the current shop material template for all month-to-date pages and
         assert.equal(new URL(request.url).searchParams.get('aavid'), account);
         assert.deepEqual(body, {
             ...template,
-            StartTime: '2026-12-01 00:00:00', EndTime: date + ' 23:59:59',
+            StartTime: date + ' 00:00:00', EndTime: date + ' 23:59:59',
             PageParams: { ...template.PageParams, Offset: body.PageParams.Offset, Limit: 100 },
             OrderBy: [{ Field: 'stat_cost_for_roi2', Type: 2 }]
         });
     }
-    assert.equal(materials.startDate, '2026-12-01');
+    assert.equal(materials.startDate, date);
     assert.equal(materials.endDate, date);
     assert.equal(materials.total, '205');
     assert.deepEqual(plain(materials.totals), totals);
@@ -277,6 +321,21 @@ test('replays the current shop material template for all month-to-date pages and
     for (const [index, row] of rows.entries()) {
         assert.deepEqual(plain(materials.rows[index]), row, `raw row ${index}`);
     }
+});
+
+test('replays the selected historical material range and accepts an empty result', async () => {
+    const startDate = '2026-11-29';
+    const endDate = '2026-12-02';
+    const { calls, capture, collect } = materialHarness([], {
+        archiveDay: '2026-12-03', startDate, endDate
+    });
+    await capture();
+    const materials = await collect();
+    assert.equal(materials.startDate, startDate);
+    assert.equal(materials.endDate, endDate);
+    assert.equal(materials.rows.length, 0);
+    assert.equal(calls[1].body.StartTime, startDate + ' 00:00:00');
+    assert.equal(calls[1].body.EndTime, endDate + ' 23:59:59');
 });
 
 test('stops a material capture when a replay page fails', async () => {
@@ -587,7 +646,6 @@ const queueShops = [
 ];
 const materialPath = '/dataV3/roi2-material-analysis';
 const planPath = '/overall-prom';
-const materialDate = '2026-12-06';
 
 function queueHarness({ type = 'batch', rejectUpload = () => false } = {}) {
     const actions = [];
@@ -601,8 +659,8 @@ function queueHarness({ type = 'batch', rejectUpload = () => false } = {}) {
         removeItem: (key) => session.delete(key)
     };
     const queueJob = {
-        id: 'queue', type, date, top: 5, prepared: '', errors: [], shopIndex: 0,
-        ...(type === 'batch' ? { phase: 'materials', materialDate } : {}),
+        id: 'queue', type, date, startDate: date, endDate: date, top: 5, prepared: '', errors: [], shopIndex: 0,
+        ...(type === 'batch' ? { phase: 'materials', materialDate: '2026-12-04' } : {}),
         shops: queueShops.map(({ name }) => name),
         accounts: Object.fromEntries(queueShops.map(({ name, douyin }) => [name, douyin]))
     };
@@ -653,13 +711,14 @@ function queueHarness({ type = 'batch', rejectUpload = () => false } = {}) {
                 options.onload({ status: rejectUpload(snapshot) ? 503 : 200 });
             },
             queueStubs: {
-                async collectMaterials(_job, name, aavid, reportingDate) {
+                async collectMaterials(activeJob, name, aavid) {
                     actions.push(['collect', name, 'materials']);
                     assert.equal(location.pathname, materialPath);
                     assert.equal(name, current.name);
                     assert.equal(aavid, current.aavid);
-                    assert.equal(reportingDate, type === 'batch' ? materialDate : date);
-                    return { startDate: reportingDate.slice(0, 8) + '01', endDate: reportingDate, rows: [], total: '0' };
+                    assert.equal(activeJob.startDate, date);
+                    assert.equal(activeJob.endDate, date);
+                    return { startDate: activeJob.startDate, endDate: activeJob.endDate, rows: [], total: '0' };
                 },
                 async collectProducts(activeJob, name, aavid, douyin) {
                     actions.push(['collect', name, 'products']);
@@ -670,7 +729,7 @@ function queueHarness({ type = 'batch', rejectUpload = () => false } = {}) {
                     const params = new URLSearchParams(location.hash.slice(2));
                     assert.equal(params.get('searchValue'), douyin);
                     assert.equal(params.get('searchOption'), '4');
-                    assert.equal(location.searchParams.get('dateRange'), `${activeJob.date},${activeJob.date}`);
+                    assert.equal(location.searchParams.get('dateRange'), `${activeJob.startDate},${activeJob.endDate}`);
                     return { productCount: 0, products: [], allProducts: [], planRows: [], plansChecked: 0 };
                 },
                 showStatus(message, error) { statuses.push({ message, error }); }
@@ -715,11 +774,30 @@ test('collects materials then Douyin plans and uploads both before switching to 
         queueShops.slice(1).map(({ name }) => ['switch', name]));
     assert.equal(batch.archives.size, 6);
     assert.deepEqual(batch.uploads.map((snapshot) => snapshot.date),
-        queueShops.flatMap(() => [materialDate, date]));
+        queueShops.flatMap(() => [date, date]));
+    for (const { data } of batch.uploads) {
+        assert.equal(data.startDate, date);
+        assert.equal(data.endDate, date);
+    }
     assert.equal(batch.state, null);
     assert.equal(batch.navigating, false);
     assert.match(batch.statuses.at(-1).message, /完成/);
     assert.equal(Boolean(batch.statuses.at(-1).error), false);
+});
+
+test('recollects the first stage if a resumed material archive has a different range', async () => {
+    const batch = queueHarness();
+    await batch.runDocument();
+    await batch.runDocument();
+    assert.equal(batch.state.phase, 'products');
+
+    const [[key, archive]] = batch.archives;
+    batch.archives.set(key, { ...archive, startDate: '2026-12-04' });
+    await batch.runDocument();
+
+    assert.equal(batch.state.phase, 'materials');
+    assert.deepEqual(batch.actions.at(-1), ['navigate', shop, materialPath]);
+    assert.equal(batch.uploads.length, 0);
 });
 
 test('pauses on a failed plan upload and resumes with the locally collected result', async () => {

@@ -1,18 +1,14 @@
-# LiveStreamingDataMonitoring (抖音直播实时数据监控系统)
+# w-assistant（抖音直播与千川数据助手）
 
-本项目是一个专为抖音直播（电商罗盘/巨量百应大屏）打造的实时多房间数据监控系统，采用**“前端油猴哨兵 + 本地桌面总控软件”**的前后端分离架构。
+w-assistant 通过 Tampermonkey 脚本采集抖音电商罗盘和巨量千川数据。Windows 本地总控实时展示多个直播间的指标，并按日期和店铺归档千川素材与乘方计划。
 
 ---
 
 ## 总体架构与数据流向
 
-```
-[ 抖音电商罗盘大屏 A ] ───(被动网络嗅探)───▶ [ 油猴哨兵 A ] ──┐
-[ 抖音电商罗盘大屏 B ] ───(被动网络嗅探)───▶ [ 油猴哨兵 B ] ──┼──▶ [ 本地总控客户端 (127.0.0.1:28888) ]
-[ 抖音电商罗盘大屏 C ] ───(被动网络嗅探)───▶ [ 油猴哨兵 C ] ──┘          ├─ 数据采集与去重 (Collector)
-                                                                 ├─ 多房间聚合与流速计算 (Calculator)
-                                                                 ├─ 本地持久化与CSV导出 (Storage)
-                                                                 └─ 弹性自适应作战大屏 (Elastic UI)
+```text
+电商罗盘大屏 → 罗盘哨兵采集多个直播间 → 本地总控 → 实时指标、商品数据、CSV 导出
+巨量千川页面 → 小助手采集素材与计划   → 本地总控 → 按日期和店铺查看归档
 ```
 
 ---
@@ -20,15 +16,15 @@
 ## 目录结构
 
 ```text
-LiveStreamingDataMonitoring/
-├── frontend/                       # 前端：油猴哨兵监听项目
+w-assistant/
+├── frontend/                       # 罗盘与千川油猴脚本
 │   ├── src/
 │   │   ├── douyin_sentinel.user.js # 油猴脚本主代码（含拦截器、解析器与 HUD）
 │   │   └── parser.js               # 核心协议解析与数据清洗模块
 │   ├── tests/                      # 单元测试与真实 HAR 回放测试
 │   └── README.md                   # 哨兵安装与配置指南
 │
-├── backend/                        # 后端：Windows 本地总控桌面端 (Node.js + Electron)
+├── backend/                        # Windows 本地总控（Node.js + Electron）
 │   ├── src/
 │   │   ├── collector/              # 数据采集接收服务 (HTTP / SSE)
 │   │   ├── calculator/             # 多房间计算与指标聚合引擎
@@ -39,7 +35,7 @@ LiveStreamingDataMonitoring/
 │   ├── package.json                # 依赖与打包配置 (electron-builder)
 │   └── README.md                   # 后端运行与打包指南
 │
-├── compass.jinritemai.com.har      # 罗盘大屏真实抓包数据源 (用于测试与回放)
+├── compass.jinritemai.com-*.har    # 本地罗盘回放数据（可选）
 └── README.md                       # 项目主文档
 ```
 
@@ -47,32 +43,49 @@ LiveStreamingDataMonitoring/
 
 ## 前置环境要求
 
-- **Node.js**: v20.0.0 或更高版本
-- **浏览器**: Google Chrome 或 Microsoft Edge
-- **浏览器插件**: [Tampermonkey (油猴)](https://www.tampermonkey.net/)
+- Node.js 22.13 或更高版本，用于本地开发、测试和 SQLite 归档
+- Google Chrome 或 Microsoft Edge
+- 浏览器扩展 [Tampermonkey（油猴）](https://www.tampermonkey.net/)
 
 ---
 
 ## 快速上手与运行
 
-### 1. 运行全套自动化测试 (前端 + 后端)
-```bash
-# 工作目录：项目根目录
+### 1. 启动本地总控
+
+服务模式在项目根目录启动。
+
+```powershell
+node backend/src/index.js
+```
+
+启动后访问 [本地总控](http://127.0.0.1:28888)。
+
+桌面模式从项目根目录进入 `backend`，安装依赖后启动 Electron。
+
+```powershell
+cd backend
+npm install
+npm start
+```
+
+### 2. 安装与更新油猴脚本
+
+- 在线安装使用 GitHub `main` 分支的已发布脚本。打开链接后在 Tampermonkey 中确认安装。[安装已发布版本](https://raw.githubusercontent.com/xiaomingxinggit/w-assistant/main/frontend/src/douyin_sentinel.user.js)
+- 本地导入使用当前项目中的脚本。将文件内容完整复制到 Tampermonkey 的「添加新脚本」编辑器并保存。[本地脚本](frontend/src/douyin_sentinel.user.js)
+- 发布版本递增 `@version` 后，Tampermonkey 会按设置检查更新，也可以从管理面板手动检查。
+
+### 3. 采集与查看
+
+- **直播罗盘** 打开带有有效 `live_room_id` 的电商罗盘大屏，展开「罗盘哨兵」，点击「开始采集」。可以单独点击「开始商品采集」启用商品列表采集。
+- **千川** 登录千川后打开「素材分析」或「全域投放」，在「w-小助手 千川」面板点击「一键采集三店」。从脚本 `1.20.6` 起，推商品素材和乘方计划共用开始日期和结束日期，默认采集北京时间当天。可通过「近3天」或手动选择日期区间。采集完成后，可在总控按归档日期和店铺查看数据。
+
+### 4. 运行自动化测试
+
+在项目根目录执行。
+
+```powershell
 node --test frontend/tests/*.test.js backend/tests/*.test.js
 ```
 
-### 2. 启动本地总控服务 (服务模式)
-```bash
-node backend/src/index.js
-```
-启动后打开浏览器访问 `http://127.0.0.1:28888` 即可查看弹性作战大屏。
-
-### 3. 安装与自动更新前端油猴哨兵
-- **首次安装**：
-  - 方式一（在线安装与绑定）：在浏览器中安装 Tampermonkey 插件后，直接访问脚本在线地址：
-    `https://raw.githubusercontent.com/xiaomingxinggit/LiveStreamingDataMonitoring/main/frontend/src/douyin_sentinel.user.js`
-    油猴会自动弹出安装确认界面，点击“安装”即可。
-  - 方式二（本地导入）：将本地 `frontend/src/douyin_sentinel.user.js` 代码内容完整复制粘贴至油猴“添加新脚本”编辑器中保存。
-- **自动更新机制**：
-  - 脚本已内置 `@updateURL` 与 `@downloadURL` 头部元数据。
-  - 当远程仓库 `main` 分支更新且 `@version` 版本号递增后，油猴插件会按设定周期（或在油猴菜单中点击“检查脚本更新”）自动拉取并静默/提示更新至最新版，无需手动重新复制代码。
+更多配置、测试和 Windows 打包说明见[油猴脚本指南](frontend/README.md)与[本地总控指南](backend/README.md)。

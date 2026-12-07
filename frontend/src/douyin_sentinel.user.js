@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.20.3
+// @version      1.20.6
 // @description  监控抖音电商罗盘大屏，统计千川推商品视频素材和商品消耗
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
@@ -50,7 +50,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.20.3',
+        version: '1.20.6',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -2158,7 +2158,6 @@
     const pageWindow = typeof unsafeWindow === 'object' ? unsafeWindow : window;
     const currency = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const today = () => shanghaiDate.format(new Date());
-    const yesterday = () => previousDay(today());
     const dateStart = (date) => `${date} 00:00:00`;
     const dateEnd = (date) => `${date} 23:59:59`;
     const records = [];
@@ -2167,8 +2166,8 @@
     let showToast = () => {};
     let renderArchive = () => {};
 
-    function previousDay(date) {
-        return new Date(Date.parse(`${date}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+    function offsetDay(date, offset) {
+        return new Date(Date.parse(`${date}T00:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
     }
 
     function archiveKey(type, shop, date, keyword = '') {
@@ -2338,7 +2337,7 @@
                 && queryInfo.shop === currentShop() && queryInfo.cacheGeneration === cacheGeneration()) {
                 void archiveAssociation(queryInfo, response).catch((error) => {
                     if (queryInfo.cacheGeneration === cacheGeneration() && !readJob()) {
-                        showStatus(`关联商品明细处理失败 · ${error.message}`, true);
+                        showStatus(`关联商品明细处理失败 ${error.message}`, true);
                     }
                 });
             }
@@ -2535,11 +2534,9 @@
         return number;
     }
 
-    async function collectMaterials(job, shop, expectedAccount, endDate, explicitStartDate) {
-        const toDate = endDate || job.endDate || job.date;
-        const fromDate = explicitStartDate || job.startDate || (toDate.slice(0, 8) + '01');
+    async function collectMaterials(job, shop, expectedAccount) {
+        const { startDate: fromDate, endDate: toDate } = jobRange(job);
         const concurrency = Math.max(1, Math.min(10, Number(job.concurrency) || 1));
-        showStatus(`${shop} · 采集 ${fromDate} 至 ${toDate} 的素材（并发 ${concurrency}）`);
         const tab = await waitFor(job, () => exact('[role=tab]', '视频素材'), '视频素材标签');
         if (tab.getAttribute('aria-selected') !== 'true') tab.click();
         const radio = await waitFor(job, () => exact('label', '推商品'), '推商品筛选');
@@ -2567,6 +2564,8 @@
             if (!template) template = await waitFor(job, findTemplate, '当前店铺的素材请求模板');
         }
 
+        verifyShop(job, shop, expectedAccount);
+        showStatus(`${shop} 采集 ${fromDate} 至 ${toDate} 的素材（并发 ${concurrency}）`);
         const baseRequest = {
             ...template.body,
             StartTime: dateStart(fromDate),
@@ -2595,7 +2594,7 @@
             throw new Error('素材分页提前结束，已保留原有归档');
         }
         const rows = [...firstRows];
-        showStatus(`${shop} · 素材 ${rows.length}/${count}`);
+        showStatus(`${shop} 素材 ${rows.length}/${count}`);
 
         if (rows.length < count) {
             const offsets = [];
@@ -2612,7 +2611,7 @@
                     }
                     rows.push(...pageRows);
                 }
-                showStatus(`${shop} · 素材 ${rows.length}/${count}`);
+                showStatus(`${shop} 素材 ${rows.length}/${count}`);
                 if (i + concurrency < offsets.length) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
             }
         }
@@ -2638,14 +2637,14 @@
             .sort((a, b) => Number(b?.Metrics?.stat_cost_for_roi2?.Value || 0) - Number(a?.Metrics?.stat_cost_for_roi2?.Value || 0))
             .slice(0, 30);
         if (!candidates.length) return;
-        const key = archiveKey('associations', shop, job.date || toDate);
+        const key = archiveKey('associations', shop, job.date);
         const existing = GM_getValue(key, null);
         const merged = new Map((existing?.items ?? []).map((item) => [`${item.id}|${item.startDate}|${item.endDate}`, item]));
         const collectedAt = new Date().toISOString();
         let done = 0;
         for (let i = 0; i < candidates.length; i += concurrency) {
             const batch = candidates.slice(i, i + concurrency);
-            showStatus(`${shop} · 获取关联商品 ${done}/${candidates.length}`);
+            showStatus(`${shop} 获取关联商品 ${done}/${candidates.length}`);
             const results = await Promise.all(batch.map(async (row) => {
                 const id = String(row.Dimensions.material_id.Value);
                 const name = String(row.Dimensions.material_name_v2?.Value || id);
@@ -2817,7 +2816,7 @@
     }
 
     async function collectProducts(job, shop, expectedAccount, keyword) {
-        showStatus(`${shop} · 按抖音号查询计划`);
+        showStatus(`${shop} 按抖音号查询计划`);
         const after = await prepareProductQuery(job, keyword);
         verifyShop(job, shop, expectedAccount);
         const summary = planResponseData(await waitForPlanResponse(job, paths.summary, (body) => planFilter(body, job, keyword), after));
@@ -2892,12 +2891,12 @@
         }
 
         storePage(1, first, optionalTemplate && planResponseData(optionalTemplate));
-        showStatus(`${shop} · 采集计划 ${planIds.size}/${total}`);
+        showStatus(`${shop} 采集计划 ${planIds.size}/${total}`);
         for (let start = 2; start <= pageCount; start += concurrency) {
             const pages = Array.from({ length: Math.min(concurrency, pageCount - start + 1) }, (_, index) => start + index);
             const batch = await Promise.all(pages.map(fetchPage));
             for (const { page, required, optional } of batch) storePage(page, required, optional);
-            showStatus(`${shop} · 采集计划 ${planIds.size}/${total}`);
+            showStatus(`${shop} 采集计划 ${planIds.size}/${total}`);
             if (start + concurrency <= pageCount) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
         }
         return {
@@ -2953,7 +2952,7 @@
             await syncSnapshot(shop, date, kind, archive);
             GM_setValue(archiveKey(kind, shop, date, kind === 'products' ? (job.accounts[shop] || '') : ''), compactSyncedArchive(kind, archive));
         } catch (error) {
-            job.errors.push(`${shop} · ${date} 已本地归档，${error.message}`);
+            job.errors.push(`${shop} ${date} 已本地归档，${error.message}`);
         }
     }
 
@@ -2976,15 +2975,13 @@
             return null;
         }
         const material = phase === 'materials';
-        const fromDate = material ? (job.materialStartDate || job.startDate || date.slice(0, 8) + '01') : (job.startDate || date);
-        const toDate = material ? (job.materialEndDate || job.endDate || date) : (job.endDate || date);
         const result = material
-            ? await collectMaterials(job, shop, expectedAccount, toDate, fromDate)
+            ? await collectMaterials(job, shop, expectedAccount)
             : await collectProducts(job, shop, expectedAccount, keyword);
         verifyShop(job, shop, expectedAccount);
         const archive = {
             ...result,
-            ...(material ? {} : { startDate: fromDate, endDate: toDate, date, keyword }),
+            ...(material ? {} : { ...jobRange(job), date, keyword }),
             collectedAt: new Date().toISOString()
         };
         GM_setValue(key, archive);
@@ -3004,6 +3001,9 @@
         if (job.paused) return;
         const batch = job.type === 'batch';
         const order = job.phaseOrder || ['materials', 'products'];
+        const date = job.date;
+        const { startDate, endDate } = jobRange(job);
+        const matchesMaterialRange = (archive) => archive.startDate === startDate && archive.endDate === endDate;
         while (job.shopIndex < job.shops.length) {
             const shop = job.shops[job.shopIndex];
             const keyword = job.accounts[shop] || '';
@@ -3011,27 +3011,27 @@
             const material = phase === 'materials';
             const firstPhase = order[0];
             const isFirst = phase === firstPhase;
-            const materialDate = job.materialDate ?? job.date;
-            const date = material ? materialDate : job.date;
             const key = archiveKey(phase, shop, date, material ? '' : keyword);
-            const matKey = archiveKey('materials', shop, materialDate);
-            const prodKey = archiveKey('products', shop, job.date, keyword);
-            const label = `${shop} · ${job.shopIndex + 1}/${job.shops.length}`;
-            showStatus(batch ? `${label} · ${material ? '推商品素材' : '乘方商品计划'}` : label);
+            const matKey = archiveKey('materials', shop, date);
+            const prodKey = archiveKey('products', shop, date, keyword);
+            const label = `${shop} ${job.shopIndex + 1}/${job.shops.length}`;
+            showStatus(batch ? `${label} ${material ? '推商品素材' : '乘方商品计划'}` : label);
             try {
                 const prevPhase = order[0];
                 const savedPrev = batch && !isFirst
                     ? GM_getValue(prevPhase === 'materials' ? matKey : prodKey, null)
                     : null;
                 const expectedPrevAt = prevPhase === 'materials' ? job.materialCollectedAt : job.productCollectedAt;
-                if (batch && !isFirst && (!savedPrev || savedPrev.collectedAt !== expectedPrevAt)) {
+                if (batch && !isFirst && (!savedPrev || savedPrev.collectedAt !== expectedPrevAt
+                    || (prevPhase === 'materials' && !matchesMaterialRange(savedPrev)))) {
                     resetBatchShop(job);
                     writeJob(job);
                     continue;
                 }
                 const expectedCurAt = material ? job.materialCollectedAt : job.productCollectedAt;
                 let archive = batch && !isFirst && expectedCurAt ? GM_getValue(key, null) : null;
-                if (!archive || archive.collectedAt !== expectedCurAt) {
+                if (!archive || archive.collectedAt !== expectedCurAt || (material && !matchesMaterialRange(archive))) {
+                    if (material) job.materialSynced = false;
                     archive = await captureStage(job, shop, phase, date, keyword, key);
                     if (!archive) return;
                 }
@@ -3051,23 +3051,24 @@
                     if (material) job.materialCollectedAt = archive.collectedAt;
                     else job.productCollectedAt = archive.collectedAt;
                     writeJob(job);
-                    showStatus(`${label} · 回传素材与商品计划`);
+                    showStatus(`${label} 回传素材与商品计划`);
                     const matArchive = material ? archive : savedPrev;
                     const prodArchive = material ? savedPrev : archive;
                     if (!job.materialSynced) {
-                        await syncSnapshot(shop, materialDate, 'materials', matArchive);
+                        await syncSnapshot(shop, date, 'materials', matArchive);
                         if (readJob()?.id !== job.id) return;
                         GM_setValue(matKey, compactSyncedArchive('materials', matArchive));
-                        const savedAssoc = GM_getValue(archiveKey('associations', shop, materialDate), null);
+                        const assocKey = archiveKey('associations', shop, date);
+                        const savedAssoc = GM_getValue(assocKey, null);
                         if (savedAssoc?.items?.length) {
-                            await syncSnapshot(shop, materialDate, 'associations', savedAssoc);
+                            await syncSnapshot(shop, date, 'associations', savedAssoc);
                             if (readJob()?.id !== job.id) return;
-                            GM_setValue(archiveKey('associations', shop, materialDate), compactSyncedArchive('associations', savedAssoc));
+                            GM_setValue(assocKey, compactSyncedArchive('associations', savedAssoc));
                         }
                         job.materialSynced = true;
                         writeJob(job);
                     }
-                    await syncSnapshot(shop, job.date, 'products', prodArchive);
+                    await syncSnapshot(shop, date, 'products', prodArchive);
                     if (readJob()?.id !== job.id) return;
                     GM_setValue(prodKey, compactSyncedArchive('products', prodArchive));
                 }
@@ -3076,14 +3077,14 @@
                 if (batch) {
                     job.paused = true;
                     job.prepared = '';
-                    job.error = `${shop} · ${material ? '推商品素材' : '乘方商品计划'} · ${error.message}`;
+                    job.error = `${shop} ${material ? '推商品素材' : '乘方商品计划'} ${error.message}`;
                     writeJob(job);
-                    showStatus(`任务已暂停 · ${job.error}`, true);
+                    showStatus(`任务已暂停 ${job.error}`, true);
                     pruneOldArchives();
         renderArchive();
                     return;
                 }
-                job.errors.push(`${shop} · ${error.message}`);
+                job.errors.push(`${shop} ${error.message}`);
             }
             if (readJob()?.id !== job.id) return;
             job.shopIndex++;
@@ -3215,7 +3216,7 @@
                     <fieldset>
                         <div class="card-group" style="display:grid;gap:9px">
                             <div class="field">
-                                <span class="field-label">归档日期 <span id="rangeHint" style="font-weight:400;color:#6e6e73"></span></span>
+                                <span class="field-label">归档日期</span>
                                 <input id="archiveDate" type="date" required>
                             </div>
                             <div class="grid-range">
@@ -3224,7 +3225,8 @@
                                 <label class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="5" required></label>
                             </div>
                             <div class="shortcut-bar" role="group" aria-label="快捷时间范围">
-                                <button type="button" class="shortcut-btn" data-range="3d" aria-pressed="true">近3天</button>
+                                <button type="button" class="shortcut-btn" data-range="today" aria-pressed="true">当天</button>
+                                <button type="button" class="shortcut-btn" data-range="3d" aria-pressed="false">近3天</button>
                             </div>
                         </div>
                         <div class="actions">
@@ -3262,7 +3264,7 @@
                     </section>
                 </main>
             </section>
-            <button type="button" class="toggle" aria-expanded="false">w-小助手 · 千川</button>
+            <button type="button" class="toggle" aria-expanded="false">w-小助手 千川</button>
             <div class="qc-toast" id="qcToast" role="status" aria-live="polite"><span class="qc-toast-dot"></span><span id="qcToastText"></span></div>
         `;
         document.body.append(host);
@@ -3273,7 +3275,6 @@
         const status = root.querySelector('.status');
         const results = root.querySelector('.results');
         const archiveDate = get('archiveDate');
-        const rangeHint = get('rangeHint');
         const startDate = get('startDate');
         const endDate = get('endDate');
         const concurrency = get('concurrency');
@@ -3284,19 +3285,8 @@
         const stored = GM_getValue(settingsKey, {});
         const resumed = readJob();
 
-        function offsetDay(base, delta) {
-            return new Date(Date.parse(`${base}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
-        }
-
         function presetRange(key, anchor = archiveDate.value || today()) {
-            return [offsetDay(anchor, -2), anchor];
-        }
-
-        function updateRangeHint() {
-            const d = archiveDate.value || today();
-            const matStart = offsetDay(d, -3);
-            const matEnd = offsetDay(d, -1);
-            rangeHint.textContent = `· 乘方 ${startDate.value.slice(5)}~${endDate.value.slice(5)} · 素材(T-1) ${matStart.slice(5)}~${matEnd.slice(5)}`;
+            return [key === '3d' ? offsetDay(anchor, -2) : anchor, anchor];
         }
 
         function syncShortcutHighlight() {
@@ -3304,17 +3294,14 @@
                 const [s, e] = presetRange(btn.dataset.range);
                 btn.setAttribute('aria-pressed', String(startDate.value === s && endDate.value === e));
             }
-            updateRangeHint();
         }
 
         const todayStr = today();
         archiveDate.max = todayStr;
         archiveDate.value = resumed?.date || todayStr;
-        startDate.max = todayStr;
-        endDate.max = todayStr;
-        const [defaultStart, defaultEnd] = presetRange('3d', archiveDate.value);
-        startDate.value = resumed?.startDate || defaultStart;
-        endDate.value = resumed?.endDate || defaultEnd;
+        startDate.max = endDate.max = archiveDate.value;
+        startDate.value = resumed?.startDate || archiveDate.value;
+        endDate.value = resumed?.endDate || archiveDate.value;
         concurrency.value = resumed?.concurrency || stored.concurrency || 5;
         syncShortcutHighlight();
 
@@ -3344,7 +3331,7 @@
 
         function textNode(tag, content, parent) {
             const element = document.createElement(tag);
-            element.textContent = content;
+            element.textContent = String(content ?? '').replaceAll('\u00B7', ' ');
             parent.append(element);
             return element;
         }
@@ -3363,17 +3350,17 @@
                 badge.className = 'badge';
                 if (materials || ranking || associations) badge.setAttribute('data-active', '');
                 if (materials) {
-                    const period = materials.startDate ? ` · ${materials.startDate} 至 ${materials.endDate}` : '';
+                    const period = materials.startDate ? ` ${materials.startDate} 至 ${materials.endDate}` : '';
                     const count = materials.rowCount ?? (materials.rows ?? materials.items ?? []).length;
                     textNode('p', `已采集素材 ${count} 条${period}`, article).className = 'metric-line';
                 }
                 if (Array.isArray(ranking?.listPages) || ranking?.synced) {
-                    textNode('p', `已归档 ${ranking.plansChecked} 个计划 · ${ranking.productCount} 件关联商品`, article).className = 'metric-line';
+                    textNode('p', `已归档 ${ranking.plansChecked} 个计划 ${ranking.productCount} 件关联商品`, article).className = 'metric-line';
                 } else if (ranking) {
                     const rankingStatus = ranking.attributionIssues?.length
                         ? `${ranking.attributionIssues.length} 个计划的商品消耗待归属`
                         : `已全部归档 ${ranking.products.length} 件`;
-                    const line = textNode('p', `核对 ${ranking.plansChecked} 个计划 · 找到 ${ranking.productCount} 件商品 · ${rankingStatus}`, article);
+                    const line = textNode('p', `核对 ${ranking.plansChecked} 个计划 找到 ${ranking.productCount} 件商品 ${rankingStatus}`, article);
                     line.className = 'metric-line';
                     const rows = textNode('ol', '', article);
                     rows.className = 'ranking-list';
@@ -3383,7 +3370,7 @@
                         row.className = 'ranking-row';
                         const name = textNode('span', product.name, row);
                         name.className = 'ranking-name';
-                        name.title = product.name;
+                        name.title = name.textContent;
                         const spend = textNode('span', `¥${currency.format(product.spendCents / 100)}`, row);
                         spend.className = 'ranking-spend';
                     }
@@ -3431,10 +3418,10 @@
                         const span = 0.40;
                         if (job.productCollectedAt && isSecond) {
                             sub = 0.90;
-                            detailText = '乘方计划 · 同步后台';
+                            detailText = '乘方计划 同步后台';
                         } else if (planMatch && Number(planMatch[2]) > 0) {
                             sub = base + span * (Number(planMatch[1]) / Number(planMatch[2]));
-                            detailText = `乘方计划 · ${planMatch[1]}/${planMatch[2]}`;
+                            detailText = `乘方计划 ${planMatch[1]}/${planMatch[2]}`;
                         } else {
                             sub = base;
                             detailText = '乘方商品计划';
@@ -3444,7 +3431,7 @@
                         const span = 0.40;
                         if (matMatch && Number(matMatch[2]) > 0) {
                             sub = base + span * (Number(matMatch[1]) / Number(matMatch[2]));
-                            detailText = `推商品素材 · ${matMatch[1]}/${matMatch[2]}`;
+                            detailText = `推商品素材 ${matMatch[1]}/${matMatch[2]}`;
                         } else {
                             sub = base;
                             detailText = '推商品素材';
@@ -3465,7 +3452,7 @@
                 ? 100
                 : Math.max(4, Math.min(99, Math.round(((doneShops + sub) / Math.max(1, totalShops)) * 100)));
 
-            titleEl.textContent = `${typeLabel} · 店铺 ${Math.min(doneShops + (completed ? 0 : 1), totalShops)}/${totalShops}`;
+            titleEl.textContent = `${typeLabel} 店铺 ${Math.min(doneShops + (completed ? 0 : 1), totalShops)}/${totalShops}`;
             badgeEl.textContent = state === 'done' ? '已完成' : state === 'paused' ? '已暂停' : '采集中';
             badgeEl.toggleAttribute('data-active', state === 'done');
             pctEl.textContent = `${pct}%`;
@@ -3492,7 +3479,7 @@
                 const rightText = rowState === 'done'
                     ? '已完成'
                     : rowState === 'paused'
-                        ? `已暂停 · ${detailText}`
+                        ? `已暂停 ${detailText}`
                         : rowState === 'active'
                             ? detailText
                             : '等待中';
@@ -3512,7 +3499,8 @@
         };
 
         showStatus = (message, error = false) => {
-            status.textContent = message;
+            const statusMessage = message.replaceAll('\u00B7', ' ');
+            status.textContent = statusMessage;
             status.toggleAttribute('data-error', error);
             const active = readJob();
             const running = Boolean(active);
@@ -3522,7 +3510,7 @@
             get('stop').hidden = !running;
             get('resume').hidden = !active?.paused;
             get('jobActions').hidden = !running;
-            renderProgress(active, message, error);
+            renderProgress(active, statusMessage, error);
         };
 
         async function resume(job) {
@@ -3532,7 +3520,7 @@
             } catch (error) {
                 if (readJob()?.id !== job.id) return;
                 sessionStorage.removeItem(jobKey);
-                showStatus(`${job.shops[job.shopIndex] || ''} · ${error.message}`, true);
+                showStatus(`${job.shops[job.shopIndex] || ''} ${error.message}`, true);
                 pruneOldArchives();
         renderArchive();
             }
@@ -3557,15 +3545,10 @@
             const job = {
                 id: crypto.randomUUID(), type, cacheGeneration: cacheGeneration(),
                 startDate: startDate.value, endDate: endDate.value, date: archiveDay,
-                materialStartDate: offsetDay(archiveDay, -3),
-                materialEndDate: offsetDay(archiveDay, -1),
                 phaseOrder,
                 ...settings, shops: order, shopIndex: 0, prepared: '', errors: []
             };
-            if (type === 'batch') {
-                job.materialDate = archiveDay;
-                resetBatchShop(job);
-            }
+            if (type === 'batch') resetBatchShop(job);
             lastJobSnapshot = null;
             lastProgressDetail = '';
             writeJob(job);
@@ -3583,9 +3566,9 @@
             };
         }
         archiveDate.onchange = () => {
-            const [s, e] = presetRange('3d', archiveDate.value || today());
-            startDate.value = s;
-            endDate.value = e;
+            const day = archiveDate.value || today();
+            startDate.max = endDate.max = day;
+            startDate.value = endDate.value = day;
             syncShortcutHighlight();
             renderArchive();
         };
@@ -3628,7 +3611,7 @@
                 const removed = clearQianchuanCache();
                 resetCacheView(`已清除 ${removed} 份千川本地归档，采集进度已重置`);
             } catch (error) {
-                resetCacheView(`清除千川缓存失败 · ${error.message}`, true);
+                resetCacheView(`清除千川缓存失败 ${error.message}`, true);
             }
         }
 
@@ -3665,7 +3648,7 @@
                             const key = archiveKey(kind, shop, day, kind === 'products' ? (configuration().accounts[shop] || '') : '');
                             GM_setValue(key, compactSyncedArchive(kind, archive));
                         } catch (error) {
-                            errors.push(`${shop} · ${day} ${error.message}`);
+                            errors.push(`${shop} ${day} ${error.message}`);
                         }
                     }
                 }
@@ -3761,7 +3744,7 @@
         renderArchive();
         if (resumed?.paused) {
             setOpen(true);
-            showStatus(`任务已暂停 · ${resumed.error}`, true);
+            showStatus(`任务已暂停 ${resumed.error}`, true);
         } else if (resumed) {
             void resume(resumed);
         }
