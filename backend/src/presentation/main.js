@@ -6,15 +6,14 @@
  * 3. 管理系统托盘与生命周期
  */
 
-const { app, BrowserWindow, Menu, Tray, shell, net, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, net, dialog } = require('electron');
 const path = require('path');
 const { CollectorServer } = require('../collector/server');
-const { startPortableUpdate } = require('./portable-update');
+const { releasesPageUrl, startPortableUpdate } = require('./portable-update');
 
 let mainWindow = null;
-let tray = null;
 let collectorServer = null;
-let stopUpdates = null;
+let portableUpdates = null;
 let quitting = false;
 
 const PORT = parseInt(process.env.PORT || '28888', 10);
@@ -60,7 +59,7 @@ function createWindow() {
 function stopBackendAndQuit() {
     if (quitting) return;
     quitting = true;
-    stopUpdates?.();
+    portableUpdates?.stop();
     if (collectorServer) collectorServer.stop(() => app.quit());
     else app.quit();
 }
@@ -71,8 +70,12 @@ function startupError(error) {
     app.exit(1);
 }
 
+function showUpdateMessage(options) {
+    return mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
+}
+
 async function confirmUpdateRestart(version, signal) {
-    const options = {
+    const result = await showUpdateMessage({
         type: 'question',
         title: '更新已就绪',
         message: `新版 v${version} 已下载，是否重启更新？`,
@@ -81,11 +84,53 @@ async function confirmUpdateRestart(version, signal) {
         cancelId: 1,
         noLink: true,
         signal
-    };
-    const result = mainWindow
-        ? await dialog.showMessageBox(mainWindow, options)
-        : await dialog.showMessageBox(options);
+    });
     return result.response === 0;
+}
+
+async function checkForUpdates(item) {
+    item.enabled = false;
+    try {
+        const result = portableUpdates ? await portableUpdates.checkForUpdates() : { status: 'unsupported' };
+        if (quitting) return;
+
+        const messages = {
+            'up-to-date': { message: '暂无可用更新', detail: `当前版本 v${result.version}。` },
+            busy: { message: '正在检测或下载更新，请稍候。' },
+            unsupported: { message: '此副本无法原地更新', detail: '请下载 Windows x64 便携版。' },
+            unavailable: { message: result.version ? `v${result.version} 暂无可验证的便携版` : '暂未找到可用的正式发布' },
+            error: { message: '更新检测失败', detail: result.error }
+        };
+        const message = messages[result.status];
+        if (!message) return;
+        const showRelease = ['unsupported', 'unavailable', 'error'].includes(result.status);
+        const { response } = await showUpdateMessage({
+            type: result.status === 'error' ? 'warning' : 'info',
+            title: '检测更新',
+            ...message,
+            buttons: showRelease ? ['确定', '查看 GitHub 发布页'] : ['确定'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true
+        });
+        if (showRelease && response === 1) await shell.openExternal(releasesPageUrl);
+    } catch (error) {
+        console.warn('[EXE 更新菜单]', error.message);
+    } finally {
+        item.enabled = true;
+    }
+}
+
+function installApplicationMenu() {
+    const template = [
+        { role: 'fileMenu' },
+        { role: 'editMenu' },
+        { role: 'viewMenu' },
+        { role: 'windowMenu' },
+        { role: 'help', submenu: [{ label: '检测更新', click: checkForUpdates }] }
+    ];
+    if (process.platform === 'darwin') template.unshift({ role: 'appMenu' });
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function startDesktop() {
@@ -102,6 +147,7 @@ function startDesktop() {
     });
 
     app.whenReady().then(() => {
+        installApplicationMenu();
         startBackendServer((error) => {
             if (error) {
                 startupError(error);
@@ -112,14 +158,14 @@ function startDesktop() {
 
         const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
         if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64' && portableExe) {
-            stopUpdates = startPortableUpdate({
+            portableUpdates = startPortableUpdate({
                 target: portableExe,
                 getVersion: () => app.getVersion(),
                 confirmRestart: confirmUpdateRestart,
                 quit: stopBackendAndQuit,
                 fetch: (url, options) => net.fetch(url, options)
             });
-            app.once('before-quit', stopUpdates);
+            app.once('before-quit', portableUpdates.stop);
         }
 
         app.on('activate', () => {

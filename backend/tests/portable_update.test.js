@@ -35,10 +35,10 @@ function startUpdateCheck(t, target, confirmRestart, getRelease = () => release)
     const fetch = t.mock.fn(async (input) => input.endsWith('/releases/latest')
         ? Response.json(getRelease())
         : new Response(bytes));
-    const stop = startPortableUpdate({ target, getVersion: () => '1.9.9', confirmRestart, quit, fetch });
+    const { checkForUpdates, stop } = startPortableUpdate({ target, getVersion: () => '1.9.9', confirmRestart, quit, fetch });
     t.after(stop);
     t.mock.timers.tick(5000);
-    return { quit, fetch, stop };
+    return { checkForUpdates, quit, fetch, stop };
 }
 
 function observeStagingCleanup(t, root, target) {
@@ -112,7 +112,7 @@ test('a rejected download leaves the installed executable and cleans up staging'
     }
 });
 
-test('asks after verification and remembers a declined version during this session', { timeout: 5000 }, async (t) => {
+test('asks after verification and only revisits a declined version on a manual check', { timeout: 5000 }, async (t) => {
     const { root, target } = await installedExecutable(t);
     const waitForStagingCleanup = observeStagingCleanup(t, root, target);
     const firstPrompt = Promise.withResolvers();
@@ -129,7 +129,7 @@ test('asks after verification and remembers a declined version during this sessi
         newerPrompt.resolve(checkedVersion);
         return false;
     });
-    const { quit, fetch } = startUpdateCheck(t, target, confirmRestart, () => available);
+    const { checkForUpdates, quit, fetch } = startUpdateCheck(t, target, confirmRestart, () => available);
 
     assert.equal(await firstPrompt.promise, version);
     const staging = (await fs.readdir(root)).find((entry) => entry.startsWith('.w-assistant-update-'));
@@ -144,6 +144,10 @@ test('asks after verification and remembers a declined version during this sessi
     await setImmediate();
     assert.equal(fetch.mock.callCount(), 3);
 
+    assert.equal((await checkForUpdates()).status, 'deferred');
+    await waitForStagingCleanup();
+    assert.equal(fetch.mock.callCount(), 5);
+
     available = {
         ...release,
         tag_name: `v${newerVersion}`,
@@ -152,9 +156,66 @@ test('asks after verification and remembers a declined version during this sessi
     t.mock.timers.tick(60 * 60 * 1000);
     assert.equal(await newerPrompt.promise, newerVersion);
     await waitForStagingCleanup();
-    assert.deepEqual(confirmRestart.mock.calls.map(({ arguments: [value] }) => value), [version, newerVersion]);
+    assert.deepEqual(confirmRestart.mock.calls.map(({ arguments: [value] }) => value), [version, version, newerVersion]);
     assert.equal(quit.mock.callCount(), 0);
     assert.equal(await fs.readFile(target, 'utf8'), 'original executable fixture');
+});
+
+test('manual checks report current version, unavailable release metadata, and request failure', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const { target } = await installedExecutable(t);
+    const currentVersion = '1.9.9';
+    let response = Response.json({ ...release, tag_name: `v${currentVersion}` });
+    const fetch = t.mock.fn(async () => response);
+    const confirmRestart = t.mock.fn();
+    const quit = t.mock.fn();
+    const { checkForUpdates, stop } = startPortableUpdate({ target, getVersion: () => currentVersion, confirmRestart, quit, fetch });
+    t.after(stop);
+
+    const current = await checkForUpdates();
+    assert.equal(current.status, 'up-to-date');
+    assert.equal(current.version, currentVersion);
+    response = Response.json({ ...release, assets: [] });
+    const unavailable = await checkForUpdates();
+    assert.equal(unavailable.status, 'unavailable');
+    assert.equal(unavailable.version, version);
+    response = new Response(null, { status: 404 });
+    assert.equal((await checkForUpdates()).status, 'unavailable');
+    response = new Response(null, { status: 403 });
+    const error = await checkForUpdates();
+    assert.equal(error.status, 'error');
+    assert.match(error.error, /\b403\b/);
+    response = new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
+    const limited = await checkForUpdates();
+    assert.equal(limited.status, 'error');
+    assert.match(limited.error, /限制了查询频率/);
+    assert.equal(fetch.mock.callCount(), 5);
+    for (const call of fetch.mock.calls) assert.match(call.arguments[0], /\/releases\/latest$/);
+    assert.equal(confirmRestart.mock.callCount(), 0);
+    assert.equal(quit.mock.callCount(), 0);
+});
+
+test('a manual check shares the scheduled updater lock', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const { target } = await installedExecutable(t);
+    const response = Promise.withResolvers();
+    const fetch = t.mock.fn(async () => response.promise);
+    const { checkForUpdates, stop } = startPortableUpdate({
+        target, getVersion: () => version, confirmRestart: t.mock.fn(), quit: t.mock.fn(), fetch
+    });
+    t.after(stop);
+
+    const manualCheck = checkForUpdates();
+    assert.equal((await checkForUpdates()).status, 'busy');
+    t.mock.timers.tick(5000);
+    assert.equal(fetch.mock.callCount(), 1);
+
+    response.resolve(Response.json(release));
+    assert.equal((await manualCheck).status, 'up-to-date');
+
+    stop();
+    assert.equal((await checkForUpdates()).status, 'stopped');
+    assert.equal(fetch.mock.callCount(), 1);
 });
 
 test('stopping while awaiting confirmation cancels a late approval', { timeout: 5000 }, async (t) => {

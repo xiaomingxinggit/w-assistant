@@ -8,6 +8,7 @@ const { pipeline } = require('node:stream/promises');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 const repository = 'xiaomingxinggit/w-assistant';
+const releasesPageUrl = `https://github.com/${repository}/releases`;
 const latestReleaseUrl = `https://api.github.com/repos/${repository}/releases/latest`;
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 const versionPattern = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
@@ -20,26 +21,34 @@ function assetName(version) {
 }
 
 function assetUrl(version) {
-    return `https://github.com/${repository}/releases/download/v${version}/${assetName(version)}`;
+    return `${releasesPageUrl}/download/v${version}/${assetName(version)}`;
 }
 
-function findPortableUpdate(release, currentVersion) {
+function inspectPortableRelease(release, currentVersion) {
     if (release?.draft || release?.prerelease || !Array.isArray(release?.assets) ||
-        typeof release.tag_name !== 'string' || !release.tag_name.startsWith('v')) return null;
+        typeof release.tag_name !== 'string' || !release.tag_name.startsWith('v')) return { status: 'unavailable' };
 
     const version = release.tag_name.slice(1);
-    if (!versionPattern.test(version) || !versionPattern.test(currentVersion)) return null;
+    if (!versionPattern.test(version) || !versionPattern.test(currentVersion)) return { status: 'unavailable' };
     const installed = currentVersion.split('.').map(Number);
     const available = version.split('.').map(Number);
     const difference = available.findIndex((part, index) => part !== installed[index]);
-    if (difference < 0 || available[difference] < installed[difference]) return null;
+    if (difference < 0 || available[difference] < installed[difference]) {
+        return { status: 'up-to-date', version: currentVersion };
+    }
 
     const url = assetUrl(version);
     const asset = release.assets.find((item) => item?.name === assetName(version) && item.state === 'uploaded');
     const sha256 = /^sha256:([a-f0-9]{64})$/i.exec(asset?.digest)?.[1]?.toLowerCase();
     const size = asset?.size;
-    if (asset?.browser_download_url !== url || !sha256 || !Number.isSafeInteger(size) || size <= 0 || size > maxDownloadBytes) return null;
-    return { version, url, sha256, size };
+    if (asset?.browser_download_url !== url || !sha256 || !Number.isSafeInteger(size) || size <= 0 || size > maxDownloadBytes) {
+        return { status: 'unavailable', version };
+    }
+    return { status: 'available', update: { version, url, sha256, size } };
+}
+
+function findPortableUpdate(release, currentVersion) {
+    return inspectPortableRelease(release, currentVersion).update ?? null;
 }
 
 async function discardStage({ directory, file }) {
@@ -48,7 +57,7 @@ async function discardStage({ directory, file }) {
     await fs.rmdir(directory);
 }
 
-async function stagePortableUpdate(update, target, fetch) {
+async function stagePortableUpdate(update, target, fetch, signal) {
     if (!versionPattern.test(update.version) || update.url !== assetUrl(update.version) ||
         !/^[a-f0-9]{64}$/.test(update.sha256) || !Number.isSafeInteger(update.size) ||
         update.size <= 0 || update.size > maxDownloadBytes) throw new Error('无效的 EXE 发布资产');
@@ -59,7 +68,8 @@ async function stagePortableUpdate(update, target, fetch) {
     const directory = await fs.mkdtemp(path.join(path.dirname(target), '.w-assistant-update-'));
     const file = path.join(directory, 'update.exe');
     try {
-        const response = await fetch(update.url, { signal: AbortSignal.timeout(5 * 60 * 1000), credentials: 'omit' });
+        const timeout = AbortSignal.timeout(5 * 60 * 1000);
+        const response = await fetch(update.url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, credentials: 'omit' });
         if (!response.ok || !response.body) throw new Error(`EXE 下载失败（HTTP ${response.status}）`);
         if (response.url) {
             const finalUrl = new URL(response.url);
@@ -130,8 +140,9 @@ function startPortableUpdate({ target, getVersion, confirmRestart, quit, fetch }
     const deferredVersions = new Set();
     let checking = false;
 
-    const check = async () => {
-        if (checking || signal.aborted) return;
+    const check = async (manual = false) => {
+        if (signal.aborted) return { status: 'stopped' };
+        if (checking) return { status: 'busy' };
         checking = true;
         let staged;
         try {
@@ -139,26 +150,32 @@ function startPortableUpdate({ target, getVersion, confirmRestart, quit, fetch }
                 headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'w-assistant' },
                 redirect: 'error',
                 credentials: 'omit',
-                signal: AbortSignal.timeout(15000)
+                signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
             });
-            if (response.status === 404) return;
+            if (response.status === 404) return { status: 'unavailable' };
+            if (response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0')) {
+                throw new Error(`GitHub 暂时限制了查询频率（HTTP ${response.status}）`);
+            }
             if (!response.ok) throw new Error(`GitHub Release 查询失败（HTTP ${response.status}）`);
-            const update = findPortableUpdate(await response.json(), getVersion());
-            if (!update || signal.aborted || deferredVersions.has(update.version)) return;
+            const result = inspectPortableRelease(await response.json(), getVersion());
+            if (signal.aborted) return { status: 'stopped' };
+            if (result.status !== 'available') return result;
+            const { update } = result;
+            if (!manual && deferredVersions.has(update.version)) return { status: 'deferred', version: update.version };
 
-            staged = await stagePortableUpdate(update, target, fetch);
-            if (signal.aborted) return;
+            staged = await stagePortableUpdate(update, target, fetch, signal);
+            if (signal.aborted) return { status: 'stopped' };
             const confirmed = await confirmRestart(update.version, signal);
-            if (signal.aborted) return;
+            if (signal.aborted) return { status: 'stopped' };
             if (confirmed !== true) {
                 deferredVersions.add(update.version);
-                return;
+                return { status: 'deferred', version: update.version };
             }
 
             const installer = await launchInstaller(staged, target, update.sha256);
             if (signal.aborted) {
                 installer.kill();
-                return;
+                return { status: 'stopped' };
             }
             try {
                 writeFileSync(path.join(staged.directory, 'install'), '', { flag: 'wx' });
@@ -169,8 +186,12 @@ function startPortableUpdate({ target, getVersion, confirmRestart, quit, fetch }
             staged = null;
             stop();
             quit();
+            return { status: 'installing', version: update.version };
         } catch (error) {
-            console.warn('[EXE 更新]', error.message);
+            if (signal.aborted) return { status: 'stopped' };
+            const message = error?.message || String(error);
+            console.warn('[EXE 更新]', message);
+            return { status: 'error', error: message };
         } finally {
             if (staged) await discardStage(staged).catch(() => {});
             checking = false;
@@ -186,7 +207,7 @@ function startPortableUpdate({ target, getVersion, confirmRestart, quit, fetch }
         clearTimeout(startup);
         clearInterval(interval);
     }
-    return stop;
+    return { checkForUpdates: () => check(true), stop };
 }
 
-module.exports = { findPortableUpdate, stagePortableUpdate, startPortableUpdate };
+module.exports = { releasesPageUrl, findPortableUpdate, stagePortableUpdate, startPortableUpdate };
