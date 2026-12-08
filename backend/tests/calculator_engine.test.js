@@ -156,12 +156,10 @@ test('stores the latest product list with explicit units and list metadata', () 
     assert.equal(calc.rooms.get('room_products').productList.products[0].productId, '3783122488695848970');
 });
 
-test('detects delayed updates and marks room offline after heartbeat timeout', () => {
+test('removes room data after heartbeat timeout', () => {
     const calc = new MetricsCalculator({ heartbeatTimeoutMs: 5000 });
     const roomId = 'room_timeout_test';
 
-    // 初始接收心跳
-    calc.handleHeartbeat({ roomId: roomId, shopName: '超时测试直播间' });
     calc.handleEvent({
         eventId: 'timeout_live_status',
         roomId,
@@ -178,20 +176,20 @@ test('detects delayed updates and marks room offline after heartbeat timeout', (
 
     snapshot = calc.getDashboardSnapshot();
     room = snapshot.rooms.find(r => r.roomId === roomId);
-    assert.equal(room.isOnline, false);
-    assert.equal(room.liveStatusText, '正在直播');
+    assert.equal(room, undefined);
+    assert.equal(calc.handleHeartbeat({ roomId }), null);
 });
 
 test('default heartbeat timeout tolerates background browser throttling', () => {
     const calc = new MetricsCalculator();
-    const room = calc.handleHeartbeat({ roomId: 'background_room', shopName: '后台直播间' });
+    const room = calc.handleEvent({ roomId: 'background_room', eventType: 'CORE_METRICS' });
     const lastHeartbeatTs = room.lastHeartbeatTs;
 
     calc.checkTimeouts(lastHeartbeatTs + 60_000);
     assert.equal(room.isOnline, true);
 
     calc.checkTimeouts(lastHeartbeatTs + 90_001);
-    assert.equal(room.isOnline, false);
+    assert.equal(calc.rooms.has(room.roomId), false);
 });
 
 test('handles missing or malformed data gracefully without throwing', () => {

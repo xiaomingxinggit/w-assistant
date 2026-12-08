@@ -2,6 +2,7 @@
 /backend/data/stream_events.jsonl
 /backend/data/room_snapshots.json
 /backend/data/qianchuan_snapshots/
+/backend/data/qianchuan_snapshots.db*
 /backend/node_modules/
 /backend/dist/
 /assets/

@@ -1074,7 +1074,7 @@
                     <span>SUN</span>
                 </button>
                 <button type="button" class="theme-seg-btn" id="themeDarkBtn" onclick="setTheme('dark')" aria-pressed="false" title="深色模式 (DARK)">
-                    <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+                    <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path transform="translate(24 0) scale(-1 1)" stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
                     <span>DARK</span>
                 </button>
             </div>
@@ -2792,7 +2792,7 @@
                 }
                 const acknowledgedCount = Number(status.acknowledgedRoomCount || 0);
                 const pendingCount = Number(status.pendingRoomCount || 0);
-                setRefreshButtonState('loading', `等待响应 ${acknowledgedCount}/${targetCount}`);
+                setRefreshButtonState('loading', `等待新数据 ${acknowledgedCount}/${targetCount}`);
                 if (status.status === 'complete' || pendingCount === 0) return status;
             }
             return null;
@@ -2812,9 +2812,9 @@
                 const targetCount = Number(result.requestedRoomCount ?? result.targetRoomsCount ?? result.activeRoomsCount);
                 if (!Number.isFinite(targetCount) || targetCount <= 0) {
                     setRefreshButtonState('success', '暂无在线直播间');
-                    showRefreshToast('warning', '暂无在线直播间可刷新');
+                    showRefreshToast('warning', '直播缓存已清空，暂无在线直播间');
                 } else {
-                    setRefreshButtonState('loading', `等待响应 0/${targetCount}`);
+                    setRefreshButtonState('loading', `等待新数据 0/${targetCount}`);
                     const completed = await waitForRefreshCompletion(result.refreshRequestId, targetCount);
                     if (completed) {
                         setRefreshButtonState('success', '刷新完成');
@@ -2823,8 +2823,8 @@
                         const statusResponse = await fetch('/api/control/refresh', { cache: 'no-store' });
                         const status = statusResponse.ok ? await statusResponse.json() : {};
                         const pendingCount = Number(status.pendingRoomCount ?? targetCount);
-                        setRefreshButtonState('error', '未全部响应');
-                        showRefreshToast('warning', `仍有 ${pendingCount} 个直播间未响应`);
+                        setRefreshButtonState('error', '新数据未齐');
+                        showRefreshToast('warning', `仍有 ${pendingCount} 个直播间未回传新数据`);
                     }
                 }
             } catch (error) {
@@ -3032,7 +3032,7 @@
             tableBody.innerHTML = list.map(room => {
                 const m = room.latestMetrics || {};
                 const isOnline = room.isOnline;
-                const timeStr = formatTime(room.lastHeartbeatTs);
+                const timeStr = formatOptionalTime(room.lastDataAt);
                 const productTimeStr = formatOptionalTime(room.productList?.collection?.observedAtIso);
 
                 const gpm = m.gpm_amount_yuan;

@@ -68,18 +68,16 @@
         capturedCount: 0,
         sentCount: 0,
         latestResponses: new Map(),
-        latestParsedPayloads: new Map(),
         pendingQueue: [],
         lastHeartbeatTs: 0,
-        serverInstanceId: '',
-        refreshRequestId: '',
-        refreshRequestAckId: '',
+        liveDataSince: 0,
         productCollection: {
             active: false,
             startedAt: 0,
             nextReportAt: 0,
             awaitingInitial: false,
             reportSequence: 0,
+            lastReportObservedAt: 0,
             configurationReady: false,
             latestEnvelope: null
         }
@@ -397,7 +395,6 @@
 
             observation.status = 'parsed';
             observation.payload = parsedPayload;
-            state.latestParsedPayloads.set(route.id, parsedPayload);
             const envelope = {
                 eventId: `evt_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
                 timestampIso: new Date().toISOString(),
@@ -461,6 +458,7 @@
         const collection = state.productCollection;
         const now = Date.now();
         collection.reportSequence++;
+        collection.lastReportObservedAt = Date.parse(envelope.timestampIso);
         collection.awaitingInitial = false;
         while (collection.nextReportAt <= now) {
             collection.nextReportAt += CONFIG.productReportIntervalMs;
@@ -493,53 +491,6 @@
             state.productCollection.latestEnvelope = envelope;
         }
         flushDueProductReport();
-    }
-
-    function createReplayEnvelope(payload) {
-        const now = Date.now();
-        return {
-            eventId: `evt_${now}_${Math.random().toString(36).substring(2, 8)}`,
-            timestampIso: new Date(now).toISOString(),
-            sourceChannel: 'reconnect',
-            pageUrl: window.location.href,
-            ...payload
-        };
-    }
-
-    function replayLatestState(trigger = 'reconnect', refreshRequestId = '') {
-        const replayEvents = ['baseInfo', 'coreData', 'product']
-            .map(routeId => state.latestParsedPayloads.get(routeId))
-            .filter(Boolean)
-            .map(createReplayEnvelope);
-        const collection = state.productCollection;
-        if (collection.active && completeProductPayload(collection.latestEnvelope)) {
-            const now = Date.now();
-            replayEvents.push({
-                ...collection.latestEnvelope,
-                eventId: `evt_${now}_${Math.random().toString(36).substring(2, 8)}`,
-                timestampIso: new Date(now).toISOString(),
-                sourceChannel: 'reconnect',
-                productDataObservedAtIso: collection.latestEnvelope.timestampIso,
-                productCollectionStartedAtIso: new Date(collection.startedAt).toISOString(),
-                productReportIntervalMinutes: 60,
-                productReportSequence: collection.reportSequence,
-                productReportTrigger: trigger
-            });
-        }
-        for (const event of replayEvents) {
-            enqueueEvent(trigger === 'control_refresh' ? {
-                ...event,
-                sourceChannel: 'control_refresh',
-                controlRefreshRequestId: refreshRequestId
-            } : event);
-        }
-        if (trigger === 'control_refresh' && replayEvents.length === 0) {
-            state.refreshRequestAckId = refreshRequestId;
-        }
-        if (replayEvents.length > 0) {
-            const reason = trigger === 'control_refresh' ? '总控立即刷新' : '总控重启补发';
-            log(`[${reason}] ${replayEvents.length} 条最新数据 | 房间: ${roomId}`);
-        }
     }
 
     // =========================================================================
@@ -601,8 +552,36 @@
         sendActiveBatch();
     }
 
+    function isFreshLiveEvent(event) {
+        return Date.parse(event.productDataObservedAtIso || event.timestampIso) >= state.liveDataSince;
+    }
+
+    function applyLiveDataCutoff(since) {
+        if (!Number.isFinite(since) || since <= state.liveDataSince) return;
+        state.liveDataSince = since;
+        state.pendingQueue = state.pendingQueue.filter(isFreshLiveEvent);
+        for (const [route, observation] of state.latestResponses) {
+            if (observation.observedAt < since) state.latestResponses.delete(route);
+        }
+        const collection = state.productCollection;
+        if (collection.latestEnvelope && !isFreshLiveEvent(collection.latestEnvelope)) {
+            collection.latestEnvelope = null;
+        }
+        if (collection.active && collection.lastReportObservedAt < since) {
+            collection.awaitingInitial = true;
+            flushDueProductReport();
+            updateProductReportStatus();
+        }
+    }
+
     function sendActiveBatch() {
-        const batch = activeBatch;
+        const batch = activeBatch.filter(isFreshLiveEvent);
+        if (!batch.length) {
+            activeBatch = null;
+            flushPendingEvents();
+            return;
+        }
+        activeBatch = batch;
         if (!isActiveLivePage()) {
             state.pendingQueue.unshift(...batch);
             activeBatch = null;
@@ -613,24 +592,11 @@
             '/api/stream/events',
             { events: batch },
             () => {
-                const completedRefreshIds = new Set(batch
-                    .map(event => event.controlRefreshRequestId)
-                    .filter(Boolean));
                 activeBatch = null;
                 state.sentCount += batch.length;
                 state.connected = true;
                 updateHud();
                 flushPendingEvents();
-                let refreshCompleted = false;
-                for (const requestId of completedRefreshIds) {
-                    const stillPending = activeBatch?.some(event => event.controlRefreshRequestId === requestId) ||
-                        state.pendingQueue.some(event => event.controlRefreshRequestId === requestId);
-                    if (!stillPending) {
-                        state.refreshRequestAckId = requestId;
-                        refreshCompleted = true;
-                    }
-                }
-                if (refreshCompleted) sendHeartbeat();
             },
             (error) => {
                 state.connected = false;
@@ -658,7 +624,6 @@
                 shopName: state.shopName || '',
                 capturedCount: state.capturedCount,
                 sentCount: state.sentCount,
-                refreshRequestAckId: state.refreshRequestAckId,
                 timestampIso: new Date().toISOString()
             },
             (responseText) => {
@@ -667,20 +632,10 @@
                 try {
                     response = JSON.parse(responseText || '{}');
                 } catch {}
-                let nextServerInstanceId = '';
-                nextServerInstanceId = String(response.serverInstanceId || '');
-                const nextRefreshRequestId = String(response.refreshRequestId || '');
-                const serverRestarted = Boolean(state.serverInstanceId && nextServerInstanceId &&
-                    state.serverInstanceId !== nextServerInstanceId);
-                const refreshRequested = Boolean(nextRefreshRequestId &&
-                    nextRefreshRequestId !== state.refreshRequestId);
-                if (nextServerInstanceId) state.serverInstanceId = nextServerInstanceId;
-                if (nextRefreshRequestId) state.refreshRequestId = nextRefreshRequestId;
                 state.connected = true;
                 state.lastHeartbeatTs = Date.now();
+                applyLiveDataCutoff(Date.parse(response.liveDataSinceIso));
                 updateHud();
-                if (refreshRequested) replayLatestState('control_refresh', nextRefreshRequestId);
-                else if (serverRestarted) replayLatestState('reconnect');
             },
             () => {
                 state.heartbeatInFlight = false;

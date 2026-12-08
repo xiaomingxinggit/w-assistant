@@ -26,21 +26,17 @@ function postHeartbeat(port) {
     });
 }
 
-test('heartbeat identifies the backend process instance so sentinels can replay after a restart', async (t) => {
+test('heartbeat publishes the current live-data cutoff without creating a room', async (t) => {
     const port = 29017;
-    const store = {
-        loadLatestSnapshot: () => null,
-        saveSnapshot() {},
-        appendEvents() {},
-        exportRoomsToCsv: () => ''
-    };
-    const server = new CollectorServer({ port, host: '127.0.0.1', store });
+    const server = new CollectorServer({ port, host: '127.0.0.1', store: {} });
     await new Promise((resolve, reject) => server.start(error => error ? reject(error) : resolve()));
     t.after(() => new Promise(resolve => server.stop(resolve)));
 
     const heartbeat = await postHeartbeat(port);
     assert.equal(typeof heartbeat.serverInstanceId, 'string');
     assert.ok(heartbeat.serverInstanceId.length >= 8);
+    assert.equal(Date.parse(heartbeat.liveDataSinceIso), server.liveDataSince);
+    assert.deepEqual(server.calculator.getDashboardSnapshot().rooms, []);
 });
 
 test('the default heartbeat timeout tolerates background Chrome throttling', () => {

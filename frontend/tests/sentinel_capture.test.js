@@ -1170,7 +1170,8 @@ test('product collection starts its hourly reporting clock on the first click wi
     assert.equal(sentinel.eventRequests[1].events[0].productReportSequence, 2);
 });
 
-test('a controller refresh command reports the latest cache without moving the original hourly boundary', async () => {
+test('refresh discards old product responses and reports the first new list without moving the hourly boundary', async () => {
+    const cutoff = 30 * 60 * 1000;
     const nativePicker = createProductPicker({
         initialSelection: productPresetLabels,
         initialSort: 'descending'
@@ -1178,114 +1179,62 @@ test('a controller refresh command reports the latest cache without moving the o
     const sentinel = startSentinel({
         nativePicker,
         heartbeatResponses: [
-            { status: 'ok', serverInstanceId: 'server-a', refreshRequestId: '' },
-            { status: 'ok', serverInstanceId: 'server-a', refreshRequestId: 'refresh-1' },
-            { status: 'ok', serverInstanceId: 'server-a', refreshRequestId: '' }
+            { status: 'ok' },
+            { status: 'ok', liveDataSinceIso: new Date(cutoff).toISOString() }
         ]
     });
     sentinel.openPanel();
     sentinel.heartbeat();
-
     sentinel.element('product-start').dispatchEvent(new Event('click'));
     const firstClickAt = sentinel.now;
     await waitForPreset(sentinel, () => sentinel.element('product-status').dataset.state === 'ready');
-
     sentinel.capture(productListResponse(110000), { requestUrl: productListUrl });
-    assert.equal(sentinel.eventRequests.length, 1);
     sentinel.eventRequests[0].reply();
 
-    sentinel.advanceTime(firstClickAt + 30 * 60 * 1000 - sentinel.now);
+    sentinel.advanceTime(cutoff - sentinel.now - 1);
     sentinel.capture(productListResponse(120000), { requestUrl: productListUrl });
-    assert.equal(sentinel.eventRequests.length, 1);
+    sentinel.advanceTime(1);
+    sentinel.heartbeat();
+    assert.equal(sentinel.eventRequests.length, 1, 'refresh does not report an old product list');
 
-    sentinel.heartbeat();
-    assert.equal(sentinel.eventRequests.length, 2, 'controller refresh immediately reports the newest cached response');
-    const controlEvent = sentinel.eventRequests[1].events[0];
-    assert.equal(controlEvent.products[0].product_pay_amount_yuan, 1200);
-    assert.equal(controlEvent.productCollectionStartedAtIso, new Date(firstClickAt).toISOString());
-    assert.equal(controlEvent.productReportSequence, 1);
-    assert.equal(controlEvent.productReportTrigger, 'control_refresh');
-    sentinel.heartbeat();
-    assert.equal(sentinel.heartbeatRequests.at(-1).refreshRequestAckId, '',
-        'the controller is not acknowledged before refreshed data reaches the backend');
+    sentinel.capture(productListResponse(130000), { requestUrl: productListUrl });
+    const refreshed = sentinel.eventRequests[1].events[0];
+    assert.equal(refreshed.products[0].product_pay_amount_yuan, 1300);
+    assert.equal(refreshed.productDataObservedAtIso, new Date(cutoff).toISOString());
     sentinel.eventRequests[1].reply();
-    assert.equal(sentinel.heartbeatRequests.at(-1).refreshRequestAckId, 'refresh-1');
 
     sentinel.advanceTime(firstClickAt + 60 * 60 * 1000 - sentinel.now - 1);
-    sentinel.capture(productListResponse(130000), { requestUrl: productListUrl });
-    assert.equal(sentinel.eventRequests.length, 2, 'controller refresh does not move the first automatic boundary');
-
-    sentinel.advanceTime(1);
     sentinel.capture(productListResponse(140000), { requestUrl: productListUrl });
-    assert.equal(sentinel.eventRequests.length, 3);
-    const hourlyEvent = sentinel.eventRequests[2].events[0];
-    assert.equal(hourlyEvent.products[0].product_pay_amount_yuan, 1400);
-    assert.equal(hourlyEvent.productCollectionStartedAtIso, new Date(firstClickAt).toISOString());
-    assert.equal(hourlyEvent.productReportSequence, 2);
+    assert.equal(sentinel.eventRequests.length, 2);
+    sentinel.advanceTime(1);
+    sentinel.capture(productListResponse(150000), { requestUrl: productListUrl });
+    const hourly = sentinel.eventRequests[2].events[0];
+    assert.equal(hourly.products[0].product_pay_amount_yuan, 1500);
+    assert.equal(hourly.productCollectionStartedAtIso, new Date(firstClickAt).toISOString());
 });
 
-test('a changed backend instance replays the latest room and product snapshots without moving the hourly boundary', async () => {
-    const nativePicker = createProductPicker({
-        initialSelection: productPresetLabels,
-        initialSort: 'descending'
-    });
+test('a backend restart waits for fresh metrics and drops old queued events and retries', () => {
+    const cutoff = 3000;
     const sentinel = startSentinel({
-        nativePicker,
         heartbeatResponses: [
             { status: 'ok', serverInstanceId: 'server-a' },
-            { status: 'ok', serverInstanceId: 'server-b' }
+            { status: 'ok', serverInstanceId: 'server-b', liveDataSinceIso: new Date(cutoff).toISOString() }
         ]
     });
-    sentinel.openPanel();
-
     sentinel.heartbeat();
-    assert.equal(sentinel.eventRequests.length, 0, 'remembering the initial backend does not invent data');
-
-    sentinel.capture(baseInfoResponse(), { requestUrl: baseInfoUrl });
-    sentinel.eventRequests.at(-1).reply();
     sentinel.capture(metricsResponse(11100));
-    sentinel.eventRequests.at(-1).reply();
-    sentinel.capture(productExplainResponse(), { requestUrl: productExplainUrl });
-    sentinel.eventRequests.at(-1).reply();
-
-    sentinel.element('product-start').dispatchEvent(new Event('click'));
-    const firstClickAt = sentinel.now;
-    await waitForPreset(sentinel, () => sentinel.element('product-status').dataset.state === 'ready');
-    sentinel.capture(productListResponse(110000), { requestUrl: productListUrl });
-    sentinel.eventRequests.at(-1).reply();
-
-    sentinel.advanceTime(firstClickAt + 30 * 60 * 1000 - sentinel.now);
     sentinel.capture(metricsResponse(22200));
-    sentinel.eventRequests.at(-1).reply();
-    sentinel.capture(productListResponse(120000), { requestUrl: productListUrl });
 
-    const replayRequestStart = sentinel.eventRequests.length;
+    sentinel.advanceTime(cutoff);
     sentinel.heartbeat();
-    for (let index = replayRequestStart; index < sentinel.eventRequests.length; index++) {
-        sentinel.eventRequests[index].reply();
-    }
-    const replayedEvents = sentinel.eventRequests
-        .slice(replayRequestStart)
-        .flatMap(request => request.events);
+    assert.equal(sentinel.eventRequests.length, 1);
+    sentinel.eventRequests[0].reply(503);
+    sentinel.capture(metricsResponse(33300));
+    sentinel.advanceTime(1000);
 
-    assert.deepEqual(new Set(replayedEvents.map(event => event.eventType)), new Set([
-        'ROOM_BASE_INFO', 'CORE_METRICS', 'EXPLAINING_PRODUCT', 'PRODUCT_LIST'
-    ]));
-    assert.equal(replayedEvents.find(event => event.eventType === 'CORE_METRICS').gmv_amount_yuan, 222);
-    const replayedProduct = replayedEvents.find(event => event.eventType === 'PRODUCT_LIST');
-    assert.equal(replayedProduct.products[0].product_pay_amount_yuan, 1200);
-    assert.equal(replayedProduct.productCollectionStartedAtIso, new Date(firstClickAt).toISOString());
-
-    const postReplayRequestStart = sentinel.eventRequests.length;
-    sentinel.advanceTime(firstClickAt + 60 * 60 * 1000 - sentinel.now);
-    sentinel.capture(productListResponse(130000), { requestUrl: productListUrl });
-    const boundaryEvents = sentinel.eventRequests
-        .slice(postReplayRequestStart)
-        .flatMap(request => request.events);
-    assert.equal(boundaryEvents.length, 1, 'the original T0 + 1H boundary remains due');
-    assert.equal(boundaryEvents[0].eventType, 'PRODUCT_LIST');
-    assert.equal(boundaryEvents[0].products[0].product_pay_amount_yuan, 1300);
-    assert.equal(boundaryEvents[0].productCollectionStartedAtIso, new Date(firstClickAt).toISOString());
+    const requestsAfterRestart = sentinel.eventRequests.slice(1).flatMap(request => request.events);
+    assert.deepEqual(requestsAfterRestart.map(event => event.gmv_amount_yuan), [333]);
+    assert.equal(requestsAfterRestart[0].sourceChannel, 'xhr');
 });
 
 test('heartbeat requests stay single-flight so an older response cannot overwrite a newer backend instance', () => {
@@ -1305,65 +1254,6 @@ test('heartbeat requests stay single-flight so an older response cannot overwrit
     sentinel.heartbeat();
     assert.equal(sentinel.heartbeatRequests.length, 2, 'the next heartbeat starts after the prior response settles');
     sentinel.replyHeartbeat();
-});
-
-test('invalid observations do not replace the last valid payload used for restart replay', () => {
-    const sentinel = startSentinel({
-        heartbeatResponses: [
-            { status: 'ok', serverInstanceId: 'server-a' },
-            { status: 'ok', serverInstanceId: 'server-b' }
-        ]
-    });
-    sentinel.heartbeat();
-
-    sentinel.capture(metricsResponse(11100));
-    sentinel.eventRequests.at(-1).reply();
-    sentinel.capture('');
-    sentinel.capture('{not-json');
-
-    const replayRequestStart = sentinel.eventRequests.length;
-    sentinel.heartbeat();
-    const replayedEvents = sentinel.eventRequests
-        .slice(replayRequestStart)
-        .flatMap(request => request.events);
-    assert.equal(replayedEvents.length, 1);
-    assert.equal(replayedEvents[0].eventType, 'CORE_METRICS');
-    assert.equal(replayedEvents[0].gmv_amount_yuan, 111);
-});
-
-test('product restart replay keeps the last complete cache after reconfiguration is skipped', async () => {
-    const nativePicker = createProductPicker({
-        initialSelection: productPresetLabels,
-        initialSort: 'descending'
-    });
-    const sentinel = startSentinel({
-        nativePicker,
-        heartbeatResponses: [
-            { status: 'ok', serverInstanceId: 'server-a' },
-            { status: 'ok', serverInstanceId: 'server-b' }
-        ]
-    });
-    sentinel.openPanel();
-    sentinel.heartbeat();
-
-    sentinel.element('product-start').dispatchEvent(new Event('click'));
-    await waitForPreset(sentinel, () => sentinel.element('product-status').dataset.state === 'ready');
-    sentinel.capture(productListResponse(110000), { requestUrl: productListUrl });
-    sentinel.eventRequests.at(-1).reply();
-    sentinel.capture(productListResponse(120000), { requestUrl: productListUrl });
-
-    const actionCount = nativePicker.actions.length;
-    sentinel.element('product-start').dispatchEvent(new Event('click'));
-    assert.equal(sentinel.element('product-status').dataset.state, 'ready');
-    assert.equal(nativePicker.actions.length, actionCount, 'an already valid product configuration is not reopened');
-    const replayRequestStart = sentinel.eventRequests.length;
-    sentinel.heartbeat();
-    const replayedProduct = sentinel.eventRequests
-        .slice(replayRequestStart)
-        .flatMap(request => request.events)
-        .find(event => event.eventType === 'PRODUCT_LIST');
-    assert.ok(replayedProduct, 'the complete product cache is replayed during reconfiguration');
-    assert.equal(replayedProduct.products[0].product_pay_amount_yuan, 1200);
 });
 
 test('a metric captured on XHR load immediately starts an event request', () => {

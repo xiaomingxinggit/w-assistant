@@ -1,6 +1,6 @@
 # 抖音直播多房间监控本地总控客户端 (Backend Desktop & Server)
 
-本项目是基于 **Node.js + Electron** 构建的 Windows 本地总控客户端软件，负责接收来自一个或多个油猴哨兵上报的实时直播大盘数据，进行多房间数据去重、指标流式计算、聚合分析、本地持久化与弹性数据大屏呈现。
+本项目是基于 **Node.js + Electron** 构建的 Windows 本地总控客户端软件，负责接收来自一个或多个油猴哨兵上报的实时直播大盘数据，进行多房间数据去重、指标流式计算、聚合分析与实时看板展示。千川数据独立归档。
 
 ---
 
@@ -15,7 +15,7 @@ backend/
 │   ├── calculator/             # 【计算引擎层】
 │   │   └── engine.js           # 多房间状态管理、事件去重、流速与聚合计算
 │   ├── storage/                # 【持久化层】
-│   │   ├── store.js            # JSONL 日志持久化、快照管理、CSV 报表导出
+│   │   ├── store.js            # 千川归档、清除旧版直播缓存、CSV 报表导出
 │   │   └── qianchuan.js        # 千川归档存储
 │   ├── presentation/           # 【呈现与 UI 层】
 │   │   ├── main.js             # Electron 桌面主进程、窗口与托盘管理
@@ -61,6 +61,8 @@ node backend/src/index.js
 ```
 启动后，用本机浏览器访问 `http://127.0.0.1:28888` 查看大屏。独立服务通过 `HOST` 和 `PORT` 可修改监听地址与端口。千川归档接口仅接受本机请求。
 
+直播监控启动时等待罗盘大屏的实时上报。点击「立即刷新」会清除直播间数据和旧版直播缓存，收到新数据后重新显示。直播间断开超过心跳超时时间后移出看板。
+
 ### 3. 桌面客户端模式启动 (Electron 窗口)
 
 在项目根目录运行以下命令。
@@ -95,4 +97,8 @@ node --test backend/tests/*.test.js
 npm run build:win
 ```
 
-Windows x64 便携版 `w-小助手 <版本>.exe` 生成在 `backend/dist`。目标电脑双击即可运行。
+Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 生成在 `backend/dist`。手动升级时，先退出旧版，再替换 EXE。支持自动更新的版本会在启动时和运行期间每小时检查 GitHub Releases，校验新版文件的 SHA-256 后退出、替换原路径的 EXE 并重启。
+
+Windows 桌面版统一使用 `%APPDATA%\w-assistant\data` 读写归档。首次启动时会创建该目录。
+
+首个正式版本使用标签 `v1.0.0`，并上传 `w-assistant-1.0.0-win-x64.exe`。之后发布新版时，递增 `backend/package.json` 的 `version` 并重新打包。在 GitHub 创建对应 `v<版本>` 标签的正式 Release，上传生成的 EXE，保留文件名。 [GitHub Releases](https://github.com/xiaomingxinggit/w-assistant/releases)

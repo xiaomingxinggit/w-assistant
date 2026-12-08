@@ -60,6 +60,23 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
     assert.equal(hbJson.activeRoomsCount, 1);
     assert.equal(hbJson.refreshRequestId, '');
 
+    const postEvents = (...events) => makeRequest({
+        hostname: '127.0.0.1', port: testPort, method: 'POST', path: '/api/stream/events'
+    }, { events });
+    const getRooms = async () => JSON.parse((await makeRequest({ port: testPort, path: '/api/rooms' })).body).rooms;
+    const getRefreshStatus = async () => JSON.parse((await makeRequest({ port: testPort, path: '/api/control/refresh' })).body);
+    const metric = {
+        eventId: 'metric_before_refresh', roomId: 'test_room_101', eventType: 'CORE_METRICS',
+        timestampIso: new Date().toISOString(), gmv_amount_yuan: 100
+    };
+    assert.deepEqual(await getRooms(), [], 'heartbeat alone does not create a row');
+    assert.equal(JSON.parse((await postEvents(metric)).body).applied, 1);
+    assert.equal((await getRooms())[0].latestMetrics.gmv_amount_yuan, 100);
+    const liveCacheFiles = ['room_snapshots.json', 'stream_events.jsonl'].map(name => path.join(dataDir, name));
+    for (const file of liveCacheFiles) fs.writeFileSync(file, '{}');
+    const qianchuanFile = path.join(dataDir, 'qianchuan_snapshots.db');
+    fs.writeFileSync(qianchuanFile, 'archive fixture');
+
     // 总控发出立即刷新请求，下一次心跳把请求下发给当前在线直播间。
     const refreshRes = await makeRequest({
         hostname: '127.0.0.1',
@@ -75,6 +92,9 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
     assert.equal(refreshJson.acknowledgedRoomCount, 0);
     assert.equal(typeof refreshJson.refreshRequestId, 'string');
     assert.ok(refreshJson.refreshRequestId.length >= 8);
+    assert.deepEqual(await getRooms(), []);
+    assert.ok(liveCacheFiles.every(file => !fs.existsSync(file)));
+    assert.equal(fs.readFileSync(qianchuanFile, 'utf8'), 'archive fixture');
 
     const requestHbRes = await makeRequest({
         hostname: '127.0.0.1',
@@ -96,18 +116,20 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
         shopName: '旗舰店 A',
         refreshRequestAckId: refreshJson.refreshRequestId
     });
-    assert.equal(JSON.parse(ackHbRes.body).refreshRequestId, '');
-
-    const refreshStatusRes = await makeRequest({
-        hostname: '127.0.0.1',
-        port: testPort,
-        path: '/api/control/refresh',
-        method: 'GET'
-    });
-    assert.equal(refreshStatusRes.status, 200);
-    const refreshStatus = JSON.parse(refreshStatusRes.body);
-    assert.equal(refreshStatus.status, 'complete');
-    assert.equal(refreshStatus.acknowledgedRoomCount, 1);
+    assert.equal(ackHbRes.status, 200);
+    assert.equal((await getRefreshStatus()).status, 'pending', 'legacy acknowledgements are insufficient');
+    assert.deepEqual(await getRooms(), []);
+    const refreshTime = refreshJson.requestedAtIso;
+    const obsoleteEvents = [
+        metric,
+        { ...metric, timestampIso: refreshTime, sourceChannel: 'control_refresh' },
+        { ...metric, timestampIso: refreshTime, sourceChannel: 'reconnect' },
+        { eventType: 'PRODUCT_LIST', roomId: metric.roomId, timestampIso: refreshTime,
+            productDataObservedAtIso: metric.timestampIso, products: [{ productName: '旧商品' }] }
+    ];
+    assert.equal(JSON.parse((await postEvents(...obsoleteEvents)).body).applied, 0);
+    assert.deepEqual(await getRooms(), []);
+    assert.equal((await getRefreshStatus()).status, 'pending');
 
     // 2. 测试发送业务核心事件
     const evRes = await makeRequest({
@@ -120,6 +142,7 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
         events: [
             {
                 eventId: 'test_evt_1',
+                timestampIso: refreshTime,
                 roomId: 'test_room_101',
                 eventType: 'CORE_METRICS',
                 gmv_amount_yuan: 8888.88,
@@ -133,6 +156,7 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
     const evJson = JSON.parse(evRes.body);
     assert.equal(evJson.received, 1);
     assert.equal(evJson.applied, 1);
+    assert.equal((await getRefreshStatus()).status, 'complete');
 
     // 商品事件给总控前端保留可展示的商品名称，商品 ID 仅作为内部标识。
     const productName = 'chikoku雪球猫爪棉靴 热销款';
@@ -145,6 +169,7 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
     }, {
         events: [{
             eventId: 'test_product_evt_1',
+            timestampIso: new Date().toISOString(),
             roomId: 'test_room_101',
             eventType: 'PRODUCT_LIST',
             products: [{
@@ -157,7 +182,7 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
 
     assert.equal(productRes.status, 200);
     assert.equal(JSON.parse(productRes.body).applied, 1);
-    assert.equal(fs.existsSync(path.join(dataDir, 'room_snapshots.json')), true);
+    assert.ok(liveCacheFiles.every(file => !fs.existsSync(file)));
 
     // 3. 测试获取全大盘快照 GET /api/rooms
     const roomsRes = await makeRequest({

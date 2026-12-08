@@ -32,7 +32,8 @@ class CollectorServer {
             targetRoomIds: new Set(),
             acknowledgedRoomIds: new Set()
         };
-        this._restoreLatestSnapshot();
+        this.liveDataSince = Date.now();
+        this.sentinelLastSeen = new Map();
     }
 
     _getRefreshRequestStatus() {
@@ -48,52 +49,6 @@ class CollectorServer {
             acknowledgedRoomCount,
             pendingRoomCount: Math.max(0, requestedRoomCount - acknowledgedRoomCount)
         };
-    }
-
-    _buildPersistenceSnapshot() {
-        return {
-            schemaVersion: 1,
-            savedAtIso: new Date().toISOString(),
-            rooms: Array.from(this.calculator.rooms.values())
-        };
-    }
-
-    _saveSnapshot() {
-        if (typeof this.store.saveSnapshot === 'function') {
-            this.store.saveSnapshot(this._buildPersistenceSnapshot());
-        }
-    }
-
-    _restoreLatestSnapshot() {
-        if (typeof this.store.loadLatestSnapshot !== 'function') return;
-        const snapshot = this.store.loadLatestSnapshot();
-        if (snapshot && Array.isArray(snapshot.rooms)) {
-            this.calculator.restoreRooms(snapshot.rooms);
-            return;
-        }
-
-        if (typeof this.store.loadRecentEvents === 'function') {
-            const events = this.store.loadRecentEvents();
-            const eventTimes = events
-                .map(event => Date.parse(event?.timestampIso || ''))
-                .filter(Number.isFinite);
-            const latestEventTime = eventTimes.reduce((latest, eventTime) => Math.max(latest, eventTime), 0);
-            const recoveryCutoff = latestEventTime - 12 * 60 * 60 * 1000;
-            const recoverableEvents = latestEventTime > 0 ? events.filter(event => {
-                const eventTime = Date.parse(event?.timestampIso || '');
-                return Number.isFinite(eventTime) && eventTime >= recoveryCutoff;
-            }) : events;
-            for (const event of recoverableEvents) {
-                this.calculator.handleEvent(event);
-            }
-            if (recoverableEvents.length > 0) {
-                for (const room of this.calculator.rooms.values()) {
-                    room.isOnline = false;
-                    room.lastHeartbeatTs = 0;
-                }
-                this._saveSnapshot();
-            }
-        }
     }
 
     start(callback) {
@@ -120,7 +75,6 @@ class CollectorServer {
     }
 
     stop(callback) {
-        this._saveSnapshot();
         if (this.broadcastInterval) {
             clearInterval(this.broadcastInterval);
             this.broadcastInterval = null;
@@ -225,20 +179,20 @@ class CollectorServer {
 
             const events = Array.isArray(payload.events) ? payload.events : (payload ? [payload] : []);
             let appliedCount = 0;
+            this.calculator.checkTimeouts();
 
             for (const event of events) {
+                if (event?.sourceChannel === 'reconnect' || event?.sourceChannel === 'control_refresh') continue;
+                const observedAt = Date.parse(event?.productDataObservedAtIso || event?.timestampIso);
+                if (!Number.isFinite(observedAt) || observedAt < this.liveDataSince) continue;
                 const result = this.calculator.handleEvent(event);
                 if (result && !result.skipped) {
                     appliedCount++;
+                    this.sentinelLastSeen.set(result.roomId, result.lastHeartbeatTs);
+                    if (event.eventType === 'CORE_METRICS' && this.refreshRequest.targetRoomIds.has(result.roomId)) {
+                        this.refreshRequest.acknowledgedRoomIds.add(result.roomId);
+                    }
                 }
-            }
-
-            // 写入本地持久化
-            if (events.length > 0) {
-                this.store.appendEvents(events);
-            }
-            if (appliedCount > 0) {
-                this._saveSnapshot();
             }
 
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -257,34 +211,34 @@ class CollectorServer {
                 return;
             }
 
-            const existingRoom = heartbeat?.roomId ? this.calculator.rooms.get(String(heartbeat.roomId)) : null;
-            const previousShopName = existingRoom?.shopName;
-            this.calculator.handleHeartbeat(heartbeat);
-            const heartbeatRoomId = heartbeat?.roomId ? String(heartbeat.roomId) : '';
-            const refreshAcknowledged = heartbeat?.refreshRequestAckId &&
-                heartbeat.refreshRequestAckId === this.refreshRequest.id &&
-                this.refreshRequest.targetRoomIds.has(heartbeatRoomId);
-            if (refreshAcknowledged) {
-                this.refreshRequest.acknowledgedRoomIds.add(heartbeatRoomId);
-            }
-            if (!existingRoom || (heartbeat?.shopName && heartbeat.shopName !== previousShopName)) {
-                this._saveSnapshot();
-            }
-
-            const refreshRequestId = this.refreshRequest.targetRoomIds.has(heartbeatRoomId) &&
-                !this.refreshRequest.acknowledgedRoomIds.has(heartbeatRoomId) ? this.refreshRequest.id : '';
-
             res.writeHead(200, { 'Content-Type': 'application/json' });
+            const roomId = heartbeat?.roomId ? String(heartbeat.roomId) : '';
+            const now = Date.now();
+            this.calculator.checkTimeouts(now);
+            if (roomId) {
+                this.sentinelLastSeen.set(roomId, now);
+                this.calculator.handleHeartbeat(heartbeat);
+            }
             res.end(JSON.stringify({
                 status: 'ok',
                 serverInstanceId: this.serverInstanceId,
-                refreshRequestId,
-                serverTimeIso: new Date().toISOString(),
-                activeRoomsCount: this.calculator.rooms.size
+                refreshRequestId: this.refreshRequest.targetRoomIds.has(roomId) ? this.refreshRequest.id : '',
+                liveDataSinceIso: new Date(this.liveDataSince).toISOString(),
+                serverTimeIso: new Date(now).toISOString(),
+                activeRoomsCount: this._onlineSentinels(now).size
             }));
 
             this.broadcastSnapshot();
         });
+    }
+
+    _onlineSentinels(now) {
+        for (const [roomId, lastSeen] of this.sentinelLastSeen) {
+            if (now - lastSeen > this.calculator.heartbeatTimeoutMs) {
+                this.sentinelLastSeen.delete(roomId);
+            }
+        }
+        return new Set(this.sentinelLastSeen.keys());
     }
 
     _handleRefreshRequest(req, res) {
@@ -295,16 +249,26 @@ class CollectorServer {
                 return;
             }
 
-            this.calculator.checkTimeouts();
-            const targetRoomIds = new Set(Array.from(this.calculator.rooms.values())
-                .filter(room => room.isOnline)
-                .map(room => String(room.roomId)));
+            try {
+                this.store.clearLiveCache();
+            } catch (error) {
+                console.error('[CollectorServer] 清除直播缓存失败:', error);
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Could not clear the live monitoring cache' }));
+                return;
+            }
+
+            const now = Date.now();
+            this.liveDataSince = now + 1;
+            this.calculator.rooms.clear();
+            this.calculator.processedEventIds.clear();
             this.refreshRequest = {
                 id: randomUUID(),
-                requestedAtIso: new Date().toISOString(),
-                targetRoomIds,
+                requestedAtIso: new Date(this.liveDataSince).toISOString(),
+                targetRoomIds: this._onlineSentinels(now),
                 acknowledgedRoomIds: new Set()
             };
+            this.broadcastSnapshot();
 
             res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify(this._getRefreshRequestStatus()));
@@ -318,7 +282,7 @@ class CollectorServer {
 
     _handleGetRooms(req, res) {
         const snapshot = this.calculator.getDashboardSnapshot();
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify(snapshot));
     }
 

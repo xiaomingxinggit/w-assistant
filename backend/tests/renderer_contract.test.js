@@ -58,8 +58,8 @@ test('top bar exposes backend-controlled immediate refresh with visible request 
     assert.match(html, /fetch\('\/api\/control\/refresh', \{ cache: 'no-store' \}\)/);
     assert.match(html, /setRefreshButtonState\('success', '刷新完成'\)/);
     assert.match(html, /showRefreshToast\('success', '刷新完成'\)/);
-    assert.match(html, /仍有 \$\{pendingCount\} 个直播间未响应/);
-    assert.match(html, /暂无在线直播间可刷新/);
+    assert.match(html, /仍有 \$\{pendingCount\} 个直播间未回传新数据/);
+    assert.match(html, /直播缓存已清空，暂无在线直播间/);
     assert.match(html, /setRefreshButtonState\('error', '刷新失败'\)/);
     assert.match(html, /setRefreshButtonState\('idle', '立即刷新'\)/);
 });
