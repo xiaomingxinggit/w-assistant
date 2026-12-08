@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('http');
 const os = require('node:os');
 const path = require('node:path');
+const { version: appVersion } = require('../package.json');
 const { CollectorServer } = require('../src/collector/server');
 
 function makeRequest(options, body) {
@@ -21,7 +22,7 @@ function makeRequest(options, body) {
     });
 }
 
-test('CollectorServer starts, receives events, heartbeats and serves CSV export', async (t) => {
+test('CollectorServer serves the dashboard version, receives events and heartbeats, and exports CSV', async (t) => {
     const testPort = 28999;
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-monitor-server-'));
     const server = new CollectorServer({
@@ -40,6 +41,12 @@ test('CollectorServer starts, receives events, heartbeats and serves CSV export'
             resolve();
         }));
     });
+
+    const dashboardRes = await makeRequest({ hostname: '127.0.0.1', port: testPort, path: '/' });
+    assert.equal(dashboardRes.status, 200);
+    assert.match(dashboardRes.headers['content-type'], /^text\/html/);
+    const versionLabel = dashboardRes.body.match(/<span class="app-version"[^>]*>([^<]+)<\/span>/);
+    assert.equal(versionLabel?.[1], `v${appVersion}`);
 
     // 1. 测试发送心跳 (注册一个房间)
     const hbRes = await makeRequest({

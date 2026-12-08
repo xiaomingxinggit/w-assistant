@@ -12,6 +12,7 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const { randomUUID } = require('crypto');
+const { version: appVersion } = require('../../package.json');
 const { MetricsCalculator } = require('../calculator/engine');
 const { LocalStore } = require('../storage/store');
 const { handleQianchuanRequest } = require('./qianchuan');
@@ -320,7 +321,7 @@ class CollectorServer {
     _serveDashboardHtml(req, res) {
         const htmlPath = path.resolve(__dirname, '../presentation/renderer/index.html');
         if (fs.existsSync(htmlPath)) {
-            const html = fs.readFileSync(htmlPath, 'utf8');
+            const html = fs.readFileSync(htmlPath, 'utf8').replace('<!--APP_VERSION-->', `v${appVersion}`);
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             res.end(html);
         } else {
