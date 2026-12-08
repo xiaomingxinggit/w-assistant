@@ -97,7 +97,7 @@ node --test backend/tests/*.test.js
 npm run build:win
 ```
 
-Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 生成在 `backend/dist`。手动升级时，先退出旧版，再替换 EXE。支持自动更新的版本会在启动时和运行期间每小时检查 GitHub Releases，校验新版文件的 SHA-256 后退出、替换原路径的 EXE 并重启。
+Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 生成在 `backend/dist`。手动升级时，先退出旧版，再替换 EXE。便携版会在启动时和运行期间每小时检查 GitHub Releases。新版下载并通过 SHA-256 校验后，选择“重启更新”会退出、替换原路径的 EXE 并重启。选择“下次启动再提醒”可继续使用当前版本，本次运行期间会跳过该版本。
 
 Windows 桌面版统一使用 `%APPDATA%\w-assistant\data` 读写归档。首次启动时会创建该目录。
 

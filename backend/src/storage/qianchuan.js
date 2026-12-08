@@ -51,6 +51,7 @@ class QianchuanSnapshots {
         this.dbPath = path.join(dataDir, 'qianchuan_snapshots.db');
         this.fallbackDir = path.join(dataDir, 'qianchuan_snapshots');
         this.db = null;
+        this.clearRevision = 0;
     }
 
     #ensureDb() {
@@ -133,6 +134,39 @@ class QianchuanSnapshots {
         return rows.sort((a, b) =>
             b.date.localeCompare(a.date) || a.shop.localeCompare(b.shop) || a.kind.localeCompare(b.kind)
         );
+    }
+
+    #clearFallback() {
+        if (!fs.lstatSync(this.fallbackDir, { throwIfNoEntry: false })?.isDirectory()) return 0;
+        let deleted = 0;
+        for (const date of fs.readdirSync(this.fallbackDir, { withFileTypes: true })) {
+            if (!date.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(date.name)) continue;
+            const dir = path.join(this.fallbackDir, date.name);
+            for (const file of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (!file.isFile() || !/__(?:materials|products|associations)\.json$/.test(file.name)) continue;
+                fs.unlinkSync(path.join(dir, file.name));
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    clear() {
+        let deleted = this.#clearFallback();
+        if (DatabaseSync) {
+            if (this.db || fs.lstatSync(this.dbPath, { throwIfNoEntry: false })?.isFile()) {
+                deleted += Number(this.#ensureDb().prepare('DELETE FROM qianchuan_snapshots').run().changes);
+            }
+        } else {
+            for (const suffix of ['', '-wal', '-shm', '-journal']) {
+                const file = this.dbPath + suffix;
+                if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+                fs.unlinkSync(file);
+                deleted = null;
+            }
+        }
+        this.clearRevision++;
+        return deleted;
     }
 
     save({ shop, date, kind, collectedAt, data }) {

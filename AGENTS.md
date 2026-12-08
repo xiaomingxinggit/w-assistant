@@ -2,20 +2,27 @@
 
 ## Project Structure
 
-This workspace starts without source files, tests, assets, or Git history. When
-scaffolding LiveStreamingDataMonitoring, use the chosen framework’s layout. If
-it leaves the layout open, use `src/` for application code, `tests/` for
-automated checks and fixtures, and `assets/` for static files. Keep stream data
-collection, metric calculation, and presentation in distinct modules as those
-features are introduced.
+`w-assistant` collects Douyin Compass and Qianchuan data and displays it in a
+local Windows dashboard. Use the registered `w-assistant` checkout for project
+work. Its GitHub repository is `xiaomingxinggit/w-assistant`.
+
+- `frontend/src/douyin_sentinel.user.js` contains the Tampermonkey userscript.
+  `frontend/tests/` covers capture, parsing, and Qianchuan collection.
+- `backend/src/` separates collection, calculation, storage, and Electron
+  presentation. `backend/tests/` covers the service and desktop contracts.
+
+## Current Project Context
+
+- 千川推商品素材和乘方计划共用采集区间。北京时间决定默认归档日，默认区间为截至归档日的近 3 天，支持手动调整起止日期。采集区间与归档日期分别记录。
+- 千川悬浮入口支持拖动并记住位置。检查拖动交互时，同时验证点击可以正常展开面板。
+- Windows 发布使用 x64 便携版。打包入口为 `backend` 目录下的 `npm run build:win`，便携版通过 GitHub Releases 检查更新并校验 SHA-256。
 
 ## Build, Test, and Development Commands
 
-When you add the first runnable component, document the prerequisites and exact
-commands in `README.md`. Cover dependency installation, starting the application
-locally, and running tests. Include build, formatting, and lint commands when
-the toolchain provides them. Specify the working directory for each command
-that runs outside the repository root.
+Keep prerequisites and commands current in `README.md`. Cover dependency
+installation, local startup, and testing. Include build, formatting, and lint
+commands when the toolchain provides them. Specify the working directory for
+commands that run outside the repository root.
 
 ## Coding Style and Naming
 

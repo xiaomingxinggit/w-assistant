@@ -71,6 +71,23 @@ function startupError(error) {
     app.exit(1);
 }
 
+async function confirmUpdateRestart(version, signal) {
+    const options = {
+        type: 'question',
+        title: '更新已就绪',
+        message: `新版 v${version} 已下载，是否重启更新？`,
+        buttons: ['重启更新', '下次启动再提醒'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        signal
+    };
+    const result = mainWindow
+        ? await dialog.showMessageBox(mainWindow, options)
+        : await dialog.showMessageBox(options);
+    return result.response === 0;
+}
+
 function startDesktop() {
     if (!app.requestSingleInstanceLock()) {
         app.quit();
@@ -98,6 +115,7 @@ function startDesktop() {
             stopUpdates = startPortableUpdate({
                 target: portableExe,
                 getVersion: () => app.getVersion(),
+                confirmRestart: confirmUpdateRestart,
                 quit: stopBackendAndQuit,
                 fetch: (url, options) => net.fetch(url, options)
             });

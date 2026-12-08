@@ -218,6 +218,178 @@ test('Qianchuan keeps daily trends separate from overlapping archives and matche
     ]);
 });
 
+test('Qianchuan overview shows material metrics alongside the linked plans’ daily spend and sales', () => {
+    const runtime = loadQianchuanRuntime();
+    const date = '2026-12-08';
+    const shop = '测试店';
+    const metrics = (spend, amount, clicks) => ({
+        stat_cost_for_roi2: spend, total_pay_order_gmv_for_roi2: amount,
+        product_click_count_for_roi2: clicks, product_show_count_for_roi2: 100
+    });
+    const record = (kind, dailyMetrics) => ({ shop, kind, data: { dailyMetrics } });
+    const records = [
+        record('materials', [
+            { date: '2026-12-06', items: [{ id: 'material', metrics: metrics(10, 20, 0) }] },
+            { date: '2026-12-07', items: [{ id: 'other', metrics: metrics(15, 30, 12) }] },
+            { date, items: [{ id: 'material', metrics: metrics(20, 50, 3) }] }
+        ]),
+        record('products', [
+            { date: '2026-12-07', items: [{ id: 'first', metrics: metrics(30, 70, 9) }, { id: 'second', metrics: metrics(20, 40, 7) }] },
+            { date, items: [{ id: 'first', metrics: metrics(35, 75, 8) }, { id: 'second', metrics: metrics(25, 60, 6) }] }
+        ])
+    ];
+    const result = runtime.qianchuanDetailTrendData(records,
+        { date, shop, kind: 'products', ids: ['first', 'second'] },
+        { date, shop, kind: 'materials', ids: ['material'] });
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), [
+        { date: '2026-12-06', spend: 10, amount: 20, ctr: 0, planSpend: null, planAmount: null },
+        { date: '2026-12-07', spend: null, amount: null, ctr: null, planSpend: 50, planAmount: 110 },
+        { date, spend: 20, amount: 50, ctr: 3, planSpend: 60, planAmount: 135 }
+    ]);
+});
+
+test('Qianchuan audience trends select the newest valid report for each day, shop, material and metric', () => {
+    const runtime = loadQianchuanRuntime();
+    const dates = ['2026-12-06', '2026-12-07', '2026-12-08'];
+    const shop = '测试店';
+    const id = '7707204313541558315';
+    const metric = 'product_show_count_for_audience';
+    const report = (value, total, extra = {}) => ({
+        dimension: 'user_group_label_name', metric,
+        rows: [
+            { key: 'genz', value },
+            { key: 'town', label: '小镇青年', value: 0 }
+        ],
+        total: { value: total }, totalCount: 2,
+        ...extra
+    });
+    const snapshot = (time, audience, extra = {}, owner = shop) => ({
+        shop: owner, kind: 'materials', collectedAt: '2026-12-08T' + time + ':00Z',
+        data: { audience: [{ id, reports: audience }], ...extra }
+    });
+    const records = [
+        snapshot('20:00', [report(1990, 2000)], { startDate: dates[0], endDate: dates[2] }),
+        snapshot('19:00', [report(1500, 2000)], { startDate: dates[0], endDate: dates[0] }, '其他店'),
+        snapshot('18:00', [report(1800, 2000)], { startDate: dates[0], endDate: dates[0],
+            audience: [{ id: '其他素材', reports: [report(1800, 2000)] }] }),
+        snapshot('17:00', [report(800, 1000, { metric: 'product_click_count_for_audience' })],
+            { startDate: dates[0], endDate: dates[0] }),
+        snapshot('16:00', [], { startDate: dates[0], endDate: dates[2], dailyAudience: [
+            { date: dates[0], items: [{ id, reports: [report(500, 2000)] }] },
+            { date: dates[1], items: [{ id, reports: [report(990, 1000, { totalCount: 3 })] }] }
+        ] }),
+        snapshot('15:00', [report(100, 2000)], { startDate: dates[0], endDate: dates[0] }),
+        snapshot('14:00', [report(750, 1000)], { startDate: dates[2], endDate: dates[2] })
+    ];
+    const { days, groups } = JSON.parse(JSON.stringify(
+        runtime.qianchuanAudienceTrendData(records, { dates, shop, materialId: id, metric })
+    ));
+    assert.equal(groups.length, 8);
+    assert.deepEqual(days, [
+        { date: dates[0], available: true, total: 2000, hasDistribution: true },
+        { date: dates[1], available: false, total: null, hasDistribution: false },
+        { date: dates[2], available: true, total: 1000, hasDistribution: true }
+    ]);
+    assert.deepEqual(groups[0], {
+        name: 'Z世代', days: [{ value: 500, share: 25 }, null, { value: 750, share: 75 }], changePoints: 50
+    });
+    assert.deepEqual(groups[1], {
+        name: '小镇青年', days: [{ value: 0, share: 0 }, null, { value: 0, share: 0 }], changePoints: 0
+    });
+    assert.deepEqual(groups[2].days, [null, null, null]);
+});
+
+test('Qianchuan audience trends distinguish an empty report from a reported zero value', () => {
+    const runtime = loadQianchuanRuntime();
+    const dates = ['2026-12-06', '2026-12-07', '2026-12-08'];
+    const shop = '测试店';
+    const metric = 'total_pay_order_gmv_include_coupon_for_roi2';
+    const id = '素材';
+    const records = [{ shop, kind: 'materials', data: { dailyAudience: [
+        { date: dates[0], items: [{ id, reports: [
+            { dimension: 'user_group_label_name', metric, totalCount: 1, total: { value: 0 },
+                rows: [{ key: 'genz', label: 'Z世代', value: 0 }] }
+        ] }] },
+        { date: dates[1], items: [{ id, reports: [
+            { dimension: 'user_group_label_name', metric, totalCount: 0, total: { value: 0 }, rows: [] }
+        ] }] },
+        { date: dates[2], items: [{ id, reports: [
+            { dimension: 'user_group_label_name', metric, totalCount: 2, total: null,
+                rows: [{ key: 'genz', label: 'Z世代', value: 50.25 }, { label: '都市银发', value: 50.25 }] }
+        ] }] }
+    ] } }];
+    const { days, groups } = JSON.parse(JSON.stringify(
+        runtime.qianchuanAudienceTrendData(records, { dates, shop, materialId: id, metric })
+    ));
+    assert.deepEqual(days, [
+        { date: dates[0], available: true, total: 0, hasDistribution: true },
+        { date: dates[1], available: true, total: 0, hasDistribution: false },
+        { date: dates[2], available: true, total: 100.5, hasDistribution: true }
+    ]);
+    assert.deepEqual(groups[0], {
+        name: 'Z世代', days: [{ value: 0, share: null }, null, { value: 50.25, share: 50 }], changePoints: null
+    });
+});
+
+test('Qianchuan keeps consecutive audience dates on the selected shop anchor independently of performance', () => {
+    const runtime = loadQianchuanRuntime();
+    const date = '2026-12-08';
+    const shop = '测试店';
+    const id = '素材';
+    const metric = 'product_show_count_for_audience';
+    const groupReport = (value) => ({
+        dimension: 'user_group_label_name', metric, rows: [{ key: 'genz', value }], total: { value }, totalCount: 1
+    });
+    const daily = (date, value) => ({ date, items: [{ id, reports: [groupReport(value)] }] });
+    const records = [
+        { date, shop: '其他店', kind: 'materials', data: { audienceTrendEndDate: '2026-12-07' } },
+        { date, shop, kind: 'materials', data: {
+            audienceTrendEndDate: '2026-12-04',
+            dailyAudience: [daily('2026-12-02', 20), daily('2026-12-04', 40)],
+            dailyMetrics: [{ date, items: [{ id, metrics: { stat_cost_for_roi2: 800 } }] }]
+        } },
+        { date: '2026-12-06', shop, kind: 'materials', data: { dailyAudience: [daily('2026-12-06', 60)] } }
+    ];
+    const selection = { date, shop, kind: 'materials', ids: [id] };
+    const window = JSON.parse(JSON.stringify(runtime.qianchuanAudienceWindow(records, selection)));
+    assert.deepEqual(window, { confirmed: true, dates: ['2026-12-02', '2026-12-03', '2026-12-04'] });
+    const trend = runtime.qianchuanAudienceTrendData(records, { dates: window.dates, shop, materialId: id, metric });
+    assert.deepEqual(Array.from(trend.days, ({ date, available }) => [date, available]), [
+        ['2026-12-02', true], ['2026-12-03', false], ['2026-12-04', true]
+    ]);
+    const performance = runtime.qianchuanTrendData(records, selection);
+    assert.deepEqual(Array.from(performance, ({ date }) => date), ['2026-12-06', '2026-12-07', '2026-12-08']);
+    assert.equal(performance.at(-1).spend, 800);
+});
+
+test('Qianchuan infers a legacy audience window from usable single-day shop reports', () => {
+    const runtime = loadQianchuanRuntime();
+    const date = '2026-12-08';
+    const shop = '测试店';
+    const metric = 'product_show_count_for_audience';
+    const snapshot = (date, data, store = shop) => ({ date, shop: store, kind: 'materials', data });
+    const item = (rows) => ({ id: '同店另一条素材', reports: [
+        { dimension: 'user_group_label_name', metric, rows, totalCount: rows.length }
+    ] });
+    const daily = (date, rows) => ({ date, items: [item(rows)] });
+    const valid = [{ key: 'genz', value: 25 }];
+    const noUsableDays = [
+        snapshot(date, { audienceTrendEndDate: date, dailyAudience: [
+            daily(date, valid), daily('2026-12-07', []),
+            daily('2026-12-06', [{ label: '其他人群', value: 25 }]), daily('2026-12-05', [{ key: 'genz', value: 0 }])
+        ] }),
+        snapshot('2026-12-07', { startDate: '2026-12-05', endDate: '2026-12-07', audience: [item(valid)] }),
+        snapshot('2026-12-09', { dailyAudience: [daily('2026-12-07', valid)] }),
+        snapshot(date, { dailyAudience: [daily('2026-12-07', valid)] }, '其他店')
+    ];
+    const exact = snapshot('2026-12-04', { startDate: '2026-12-04', endDate: '2026-12-04', audience: [item(valid)] });
+    const window = (records) => JSON.parse(JSON.stringify(runtime.qianchuanAudienceWindow(records, { date, shop })));
+    assert.deepEqual(window(noUsableDays), { confirmed: false, dates: [] });
+    assert.deepEqual(window([...noUsableDays, exact]), {
+        confirmed: false, dates: ['2026-12-02', '2026-12-03', '2026-12-04']
+    });
+});
+
 test('Qianchuan daily linked-plan trends weight click rates by impressions and keep incomplete totals empty', () => {
     const runtime = loadQianchuanRuntime();
     const date = '2026-12-07';

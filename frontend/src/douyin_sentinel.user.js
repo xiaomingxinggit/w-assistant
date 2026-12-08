@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.20.13
-// @description  监控抖音电商罗盘大屏，统计千川推商品视频素材和商品消耗
+// @version      1.20.20
+// @description  监控抖音电商罗盘大屏，采集千川推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
 // @match        https://qianchuan.jinritemai.com/*
@@ -50,7 +50,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.20.13',
+        version: '1.20.20',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -2082,6 +2082,8 @@
     const cacheGenerationKey = `${prefix}:cache-generation`;
     const archiveKinds = new Set(['materials', 'products', 'associations']);
     const materialPageSize = 100;
+    const materialDetailLimit = 50;
+    const defaultConcurrency = 10;
     const pageBatchDelay = 300;
     const replayTimeout = 20000;
     const paths = {
@@ -2349,7 +2351,19 @@
         }, () => ({ status: 0 }));
     }
 
+    function detailQueryUrl(input, requestFrom) {
+        const template = new URL(input);
+        // Let the current page prepare the request with its own session parameters.
+        const url = new URL(template.pathname, template.origin);
+        for (const key of ['aavid', 'gfversion']) {
+            if (template.searchParams.has(key)) url.searchParams.set(key, template.searchParams.get(key));
+        }
+        url.searchParams.set('reqFrom', requestFrom);
+        return url.href;
+    }
+
     const replayXhrs = new WeakSet();
+    const replayFetches = new WeakSet();
     const observedXhrs = new WeakSet();
     let xhrCapture;
 
@@ -2384,10 +2398,10 @@
             if (request.jobId && isReplayTemplate(info, request.jobId)) {
                 const withCredentials = this.withCredentials;
                 const url = new URL(request.url, window.location.href).href;
-                info.replay = (nextBody) => new Promise((resolve) => {
+                info.replay = (nextBody, requestFrom) => new Promise((resolve) => {
                     const replay = new pageWindow.XMLHttpRequest();
                     replayXhrs.add(replay);
-                    replay.open('POST', url, true);
+                    replay.open('POST', requestFrom ? detailQueryUrl(url, requestFrom) : url, true);
                     replay.withCredentials = withCredentials;
                     replay.timeout = replayTimeout;
                     for (const [name, value] of request.headers) replay.setRequestHeader(name, value);
@@ -2418,6 +2432,7 @@
         const fetch = pageWindow.fetch;
         if (typeof fetch !== 'function') return;
         pageWindow.fetch = function (input, options) {
+            if (replayFetches.has(input)) return fetch.apply(this, arguments);
             const url = input?.url ?? input;
             const method = options?.method ?? input?.method;
             const jobId = replayTemplateJob(method, url);
@@ -2434,9 +2449,16 @@
                     const info = query(method, url, body);
                     if (!info) return;
                     if (isReplayTemplate(info, jobId)) {
-                        info.replay = (nextBody) => readFetchResult(fetch.call(receiver, snapshot.clone(), {
-                            body: nextBody, signal: pageWindow.AbortSignal.timeout(replayTimeout)
-                        }));
+                        info.replay = (nextBody, requestFrom) => {
+                            const target = requestFrom
+                                ? new pageWindow.Request(detailQueryUrl(snapshot.url, requestFrom), snapshot.clone())
+                                : snapshot.clone();
+                            const transport = requestFrom ? pageWindow.fetch : fetch;
+                            if (requestFrom) replayFetches.add(target);
+                            return readFetchResult(transport.call(receiver, target, {
+                                body: nextBody, signal: pageWindow.AbortSignal.timeout(replayTimeout)
+                            }));
+                        };
                     }
                     const { status, response } = await result;
                     record(info, status, response);
@@ -2548,13 +2570,16 @@
         ));
     }
 
-    async function collectDailyMetrics(job, shop, expectedAccount, collectDay) {
+    function dailyTrendDates(job) {
         const { startDate, endDate } = jobRange(job);
-        const days = [];
-        if (startDate === endDate) return days;
-        const dates = [-2, -1, 0].map((offset) => offsetDay(job.date, offset))
+        if (startDate === endDate) return [];
+        return [-2, -1, 0].map((offset) => offsetDay(job.date, offset))
             .filter((date) => date >= startDate && date <= endDate);
-        for (const [index, date] of dates.entries()) {
+    }
+
+    async function collectDailyMetrics(job, shop, expectedAccount, collectDay) {
+        const days = [];
+        for (const [index, date] of dailyTrendDates(job).entries()) {
             if (index) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
             verifyShop(job, shop, expectedAccount);
             try {
@@ -2670,7 +2695,216 @@
                 return typeof id === 'string' && id ? [{ id, metrics: trendMetrics(row.Metrics) }] : [];
             });
         }) : [];
-        return { startDate: fromDate, endDate: toDate, ...materialRange, ...(dailyMetrics.length ? { dailyMetrics } : {}) };
+        const audienceArchive = await collectMaterialAudience(job, shop, expectedAccount, baseRequest, rows, template, concurrency);
+        return {
+            startDate: fromDate, endDate: toDate, ...materialRange,
+            ...(dailyMetrics.length ? { dailyMetrics } : {}),
+            ...audienceArchive
+        };
+    }
+
+    function topMaterialRows(rows) {
+        const spend = (row) => Number(row?.Metrics?.stat_cost_for_roi2?.Value) || 0;
+        const ranked = rows.filter((row) => {
+            const id = row?.Dimensions?.material_id?.Value;
+            return typeof id === 'string' && /^\d+$/.test(id);
+        }).sort((a, b) => spend(b) - spend(a));
+        const unique = new Map();
+        for (const row of ranked) {
+            const id = row.Dimensions.material_id.Value;
+            if (!unique.has(id)) unique.set(id, row);
+            if (unique.size === materialDetailLimit) break;
+        }
+        return [...unique.values()];
+    }
+
+    const audienceGroupDimension = 'user_group_label_name';
+    const audienceGroupNames = new Set([
+        'genz', 'z世代', '小镇青年', '新锐白领', '都市蓝领', '资深中产', '小镇中老年', '都市银发', '精致妈妈'
+    ]);
+    const audienceDimensions = [audienceGroupDimension, 'age', 'gender', 'province_name', 'city_name'];
+    const audienceExposureMetric = 'product_show_count_for_audience';
+    const audienceMetrics = [
+        audienceExposureMetric,
+        'total_pay_order_gmv_include_coupon_for_roi2',
+        'product_click_count_for_audience'
+    ];
+    const audienceModuleId = '7405153070042087450';
+    const audienceLookbackDays = 7;
+
+    function selectedAudienceDimensions(job) {
+        return job.audienceScope === 'groups' ? [audienceGroupDimension] : audienceDimensions;
+    }
+
+    function audienceDisplay(value, fallback) {
+        return businessData(typeof value === 'string' ? value : String(fallback)).replace(/\u00b7/g, ' ');
+    }
+
+    function audienceValue(metric) {
+        if (!Number.isFinite(metric?.Value)) return null;
+        return { value: metric.Value, displayValue: audienceDisplay(metric.ValueStr, metric.Value) };
+    }
+
+    function audienceReport(stats, dimension, metric) {
+        const totalCount = parseCount(stats?.TotalCount, '人群分类总数');
+        const rows = stats.Rows ?? (totalCount === 0 ? [] : null);
+        if (!Array.isArray(rows) || rows.length !== totalCount) throw new Error('素材人群分类不完整');
+        return {
+            dimension, metric, totalCount,
+            rows: rows.map((row) => {
+                const category = row.Dimensions?.[dimension];
+                const value = audienceValue(row.Metrics?.[metric]);
+                if (typeof category?.Value !== 'string' || !value) throw new Error('素材人群数据不完整');
+                return { key: businessData(category.Value), label: audienceDisplay(category.ValueStr, category.Value), ...value };
+            }),
+            total: audienceValue(statSummary(stats)[metric])
+        };
+    }
+
+    async function collectMaterialAudience(job, shop, expectedAccount, baseRequest, rows, template, concurrency) {
+        const materialIds = topMaterialRows(rows).map((row) => row.Dimensions.material_id.Value);
+        if (!materialIds.length) return {};
+        const [app, pageId] = typeof baseRequest.refer === 'string' ? baseRequest.refer.split(',') : [];
+        const refer = app && pageId ? `${app},${pageId},${audienceModuleId}` : '';
+        const nextStart = Array.from({ length: Math.trunc(concurrency) }, () => 0);
+        const reports = new Map();
+        const queryKey = ({ item, metric, dimension, startTime, endTime }) =>
+            JSON.stringify([item.id, metric, dimension, startTime, endTime]);
+
+        async function fetchReport({ item, dimension, metric, startTime, endTime }) {
+            const payload = {
+                StartTime: startTime,
+                EndTime: endTime,
+                refer,
+                DataSetKey: 'roi2_video_material_analysis_crow',
+                Dimensions: [dimension],
+                Metrics: [metric],
+                Filters: {
+                    ConditionRelationshipType: 1,
+                    Conditions: [
+                        { Field: 'advertiser_id', Operator: 7, Values: [expectedAccount] },
+                        { Field: 'marketing_goal', Operator: 7, Values: ['1'] },
+                        { Field: 'material_id', Operator: 7, Values: [item.id] },
+                        { Field: 'material_type', Operator: 7, Values: ['3'] }
+                    ]
+                },
+                OrderBy: [{ Field: metric, Type: 2 }],
+                reqFrom: dimension
+            };
+            const result = await template.replay(JSON.stringify(payload), dimension);
+            return audienceReport(successfulPlanResponse(result)?.StatsData, dimension, metric);
+        }
+
+        async function collectReports(queries, { probe = false, completed = 0 } = {}) {
+            const workers = Math.min(nextStart.length, queries.length);
+            const total = completed + queries.length;
+            let next = 0;
+            let done = completed;
+            let failed = 0;
+            let found = false;
+            let progressTimer = null;
+            let stopError;
+
+            function showProgress() {
+                const failures = failed ? ` 失败 ${failed}` : '';
+                showStatus(`${shop} 素材人群 ${done}/${total} 并发上限 ${workers}${failures}`);
+            }
+
+            function queueProgress() {
+                if (probe || progressTimer !== null || done === total) return;
+                progressTimer = setTimeout(() => {
+                    progressTimer = null;
+                    if (stopError) return;
+                    try {
+                        verifyShop(job, shop, expectedAccount);
+                        showProgress();
+                    } catch (error) {
+                        stopError ??= error;
+                    }
+                }, 120);
+            }
+
+            async function collectWorker(_, lane) {
+                try {
+                    while (!stopError && !found && next < queries.length) {
+                        const delay = nextStart[lane] - Date.now();
+                        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+                        if (stopError || found || next >= queries.length) return;
+                        verifyShop(job, shop, expectedAccount);
+                        const query = queries[next++];
+                        nextStart[lane] = Date.now() + pageBatchDelay;
+                        let report;
+                        try {
+                            report = await fetchReport(query);
+                        } catch {
+                            failed++;
+                        }
+                        if (stopError) return;
+                        verifyShop(job, shop, expectedAccount);
+                        if (report) {
+                            reports.set(queryKey(query), report);
+                            if (probe && report.rows.some(({ key, label, value }) => value > 0 && (
+                                audienceGroupNames.has(label.trim().toLowerCase()) || audienceGroupNames.has(key.trim().toLowerCase())
+                            ))) found = true;
+                        }
+                        done++;
+                        queueProgress();
+                    }
+                } catch (error) {
+                    stopError ??= error;
+                }
+            }
+
+            verifyShop(job, shop, expectedAccount);
+            if (!probe) showProgress();
+            try {
+                await Promise.all(Array.from({ length: workers }, collectWorker));
+            } finally {
+                if (progressTimer !== null) clearTimeout(progressTimer);
+            }
+            if (stopError) throw stopError;
+            if (!probe) showProgress();
+            return { found, failed };
+        }
+
+        let audienceTrendEndDate;
+        for (let offset = 1; offset <= audienceLookbackDays; offset++) {
+            const date = offsetDay(job.date, -offset);
+            showStatus(`${shop} 核对 ${date} 的人群明细`);
+            const probes = materialIds.map((id) => ({
+                item: { id }, dimension: audienceGroupDimension, metric: audienceExposureMetric,
+                startTime: dateStart(date), endTime: dateEnd(date)
+            }));
+            const { found, failed } = await collectReports(probes, { probe: true });
+            if (found) {
+                audienceTrendEndDate = date;
+                break;
+            }
+            if (failed === probes.length) break;
+        }
+
+        const dailyDates = audienceTrendEndDate ? [-2, -1, 0].map((offset) => offsetDay(audienceTrendEndDate, offset)) : [];
+        const periods = [null, ...dailyDates].map((date) => ({
+            date,
+            items: materialIds.map((id) => ({ id, reports: [] }))
+        }));
+        const rangeDimensions = selectedAudienceDimensions(job);
+        const queries = periods.flatMap(({ date, items }) => {
+            const startTime = date ? dateStart(date) : baseRequest.StartTime;
+            const endTime = date ? dateEnd(date) : baseRequest.EndTime;
+            const dimensions = date ? [audienceGroupDimension] : rangeDimensions;
+            return items.flatMap((item) => audienceMetrics.flatMap((metric) =>
+                dimensions.map((dimension) => ({ item, metric, dimension, startTime, endTime }))));
+        });
+        const distinct = new Map(queries.map((query) => [queryKey(query), query]));
+        const pending = [...distinct].filter(([key]) => !reports.has(key)).map(([, query]) => query);
+        await collectReports(pending, { completed: distinct.size - pending.length });
+        for (const query of queries) {
+            const report = reports.get(queryKey(query));
+            if (report) query.item.reports.push(report);
+        }
+        const [{ items: audience }, ...dailyAudience] = periods;
+        return { audience, ...(audienceTrendEndDate ? { audienceTrendEndDate, dailyAudience } : {}) };
     }
 
     const assocMetrics = [
@@ -2683,11 +2917,7 @@
     ];
 
     async function collectMaterialAssociations(job, shop, expectedAccount, fromDate, toDate, rows, template, concurrency) {
-        const candidates = rows
-            .filter((r) => r?.Dimensions?.material_id?.Value && Number(r?.Metrics?.material_related_product_cnt?.Value || 0) > 0)
-            .slice()
-            .sort((a, b) => Number(b?.Metrics?.stat_cost_for_roi2?.Value || 0) - Number(a?.Metrics?.stat_cost_for_roi2?.Value || 0))
-            .slice(0, 30);
+        const candidates = topMaterialRows(rows.filter((row) => Number(row?.Metrics?.material_related_product_cnt?.Value) > 0));
         if (!candidates.length) return;
         const key = archiveKey('associations', shop, job.date);
         const existing = GM_getValue(key, null);
@@ -2695,6 +2925,7 @@
         const collectedAt = new Date().toISOString();
         let done = 0;
         for (let i = 0; i < candidates.length; i += concurrency) {
+            verifyShop(job, shop, expectedAccount);
             const batch = candidates.slice(i, i + concurrency);
             showStatus(`${shop} 获取关联商品 ${done}/${candidates.length}`);
             const results = await Promise.all(batch.map(async (row) => {
@@ -2722,7 +2953,6 @@
                     reqFrom: 'roi2-material-analysis-associated-product'
                 };
                 try {
-                    verifyShop(job, shop, expectedAccount);
                     const { status, response } = await template.replay(JSON.stringify(payload));
                     if (status !== 200 || String(response?.status_code) !== '0') return null;
                     const stats = response.data?.StatsData;
@@ -2737,6 +2967,7 @@
                     return null;
                 }
             }));
+            verifyShop(job, shop, expectedAccount);
             for (const item of results) {
                 if (item) merged.set(`${item.id}|${item.startDate}|${item.endDate}`, item);
             }
@@ -3151,6 +3382,13 @@
             collectedAt: new Date().toISOString()
         };
         GM_setValue(key, archive);
+        if (material && archive.audience?.length) {
+            const daily = archive.dailyAudience ?? [];
+            const expected = archive.audience.length * (selectedAudienceDimensions(job).length + daily.length) * audienceMetrics.length;
+            const collected = [archive.audience, ...daily.map(({ items }) => items)]
+                .flat().reduce((count, item) => count + item.reports.length, 0);
+            if (collected < expected) job.errors.push(`${shop} 素材人群已采集 ${collected}/${expected} 项`);
+        }
         return archive;
     }
 
@@ -3300,6 +3538,7 @@
                 main{padding:14px;display:grid;gap:12px}
                 fieldset{margin:0;padding:0;border:0;min-width:0;display:grid;gap:10px}
                 .card-group{background:rgba(255,255,255,0.58);border:1px solid rgba(255,255,255,0.86);border-radius:14px;padding:11px 12px;box-shadow:0 4px 18px rgba(15,23,42,0.04),inset 0 1px 0 rgba(255,255,255,0.92)}
+                .grid-archive{display:grid;grid-template-columns:1fr 1fr;gap:8px}
                 .grid-range{display:grid;grid-template-columns:1fr 1fr 72px;gap:8px}
                 .shortcut-bar{display:grid;grid-template-columns:1fr;gap:3px;padding:3px;border-radius:999px;background:rgba(15,23,42,0.06);border:1px solid rgba(15,23,42,0.07)}
                 .shortcut-btn{border:0;background:transparent;box-shadow:none;padding:5px 4px;font-size:12px;font-weight:500;border-radius:999px;color:#6e6e73}
@@ -3307,9 +3546,9 @@
                 .shortcut-btn[aria-pressed="true"]{background:rgba(255,255,255,0.96);color:#0071e3;font-weight:600;box-shadow:0 2px 6px rgba(15,23,42,0.10),inset 0 1px 0 rgba(255,255,255,0.95)}
                 .field{display:grid;gap:5px}
                 .field-label{font-size:12px;font-weight:500;color:#6e6e73}
-                input{width:100%;min-width:0;border:1px solid rgba(15,23,42,0.09);border-radius:10px;background:rgba(255,255,255,0.78);padding:7px 10px;color:#1d1d1f;font-size:13px;font-variant-numeric:tabular-nums;box-shadow:inset 0 1px 2px rgba(15,23,42,0.03);transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease}
-                input:focus{outline:none;background:#fff;border-color:rgba(0,113,227,0.65);box-shadow:0 0 0 3.5px rgba(0,113,227,0.14)}
-                input:disabled{background:rgba(255,255,255,0.45);color:#6e6e73}
+                input,select{width:100%;min-width:0;border:1px solid rgba(15,23,42,0.09);border-radius:10px;background:rgba(255,255,255,0.78);padding:7px 10px;color:#1d1d1f;font-size:13px;font-variant-numeric:tabular-nums;box-shadow:inset 0 1px 2px rgba(15,23,42,0.03);transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease}
+                input:focus,select:focus{outline:none;background:#fff;border-color:rgba(0,113,227,0.65);box-shadow:0 0 0 3.5px rgba(0,113,227,0.14)}
+                input:disabled,select:disabled{background:rgba(255,255,255,0.45);color:#6e6e73}
                 .actions{display:grid;grid-template-columns:1fr 1.35fr;gap:9px}
                 .actions #batch{grid-column:1/-1}
                 .actions button{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:9px 12px}
@@ -3370,7 +3609,7 @@
                 .qc-toast[data-visible="true"]{opacity:1;transform:translateX(-50%) translateY(0)}
                 .qc-toast-dot{width:8px;height:8px;border-radius:50%;background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,0.18)}
                 @media (max-width:360px){
-                    .grid-range,.actions{grid-template-columns:1fr}
+                    .grid-archive,.grid-range,.actions{grid-template-columns:1fr}
                 }
             </style>
             <section class="wrap" aria-label="千川商品统计" hidden>
@@ -3381,14 +3620,20 @@
                 <main>
                     <fieldset>
                         <div class="card-group" style="display:grid;gap:9px">
-                            <div class="field">
-                                <span class="field-label">归档日期</span>
-                                <input id="archiveDate" type="date" required>
+                            <div class="grid-archive">
+                                <label class="field"><span class="field-label">归档日期</span><input id="archiveDate" type="date" required></label>
+                                <label class="field">
+                                    <span class="field-label">人群范围</span>
+                                    <select id="audienceScope">
+                                        <option value="groups">仅八大人群</option>
+                                        <option value="full">完整人群</option>
+                                    </select>
+                                </label>
                             </div>
                             <div class="grid-range">
                                 <label class="field"><span class="field-label">开始日期</span><input id="startDate" type="date" required></label>
                                 <label class="field"><span class="field-label">结束日期</span><input id="endDate" type="date" required></label>
-                                <label class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="5" required></label>
+                                <label class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="${defaultConcurrency}" required></label>
                             </div>
                             <div class="shortcut-bar" role="group" aria-label="快捷时间范围">
                                 <button type="button" class="shortcut-btn" aria-pressed="true">近3天</button>
@@ -3443,12 +3688,17 @@
         const startDate = get('startDate');
         const endDate = get('endDate');
         const concurrency = get('concurrency');
+        const audienceScope = get('audienceScope');
         const shortcut = root.querySelector('.shortcut-btn');
         let syncing = false;
         let lastJobSnapshot = null;
         let lastProgressDetail = '';
         const stored = GM_getValue(settingsKey, {});
         const resumed = readJob();
+        const savedConcurrency = Number(stored.concurrency);
+        const legacyDefault = savedConcurrency === 5 && stored.concurrencyDefault == null;
+        let preferredConcurrency = legacyDefault ? defaultConcurrency : (savedConcurrency || defaultConcurrency);
+        let wasRunning = Boolean(resumed);
 
         function presetRange() {
             const anchor = archiveDate.value || today();
@@ -3474,14 +3724,20 @@
         const [defaultStart, defaultEnd] = presetRange();
         startDate.value = resumed ? (resumed.startDate || archiveDate.value) : defaultStart;
         endDate.value = resumed?.endDate || defaultEnd;
-        concurrency.value = resumed?.concurrency || stored.concurrency || 5;
+        concurrency.value = resumed ? (resumed.concurrency || 1) : preferredConcurrency;
+        audienceScope.value = resumed && resumed.audienceScope !== 'groups' ? 'full' : 'groups';
         syncShortcutHighlight();
 
         function configuration() {
             return {
-                concurrency: Math.max(1, Math.min(10, Number(concurrency.value) || 5)),
+                concurrency: Math.max(1, Math.min(10, Number(concurrency.value) || defaultConcurrency)),
                 accounts: { ...defaultAccounts }
             };
+        }
+
+        function saveConfiguration(settings = configuration()) {
+            preferredConcurrency = settings.concurrency;
+            GM_setValue(settingsKey, { ...settings, concurrencyDefault: defaultConcurrency });
         }
 
         function setOpen(open) {
@@ -3579,7 +3835,11 @@
 
             let sub = 0;
             let detailText = '';
-            const matMatch = lastProgressDetail.match(/素材\s+(\d+)\/(\d+)/);
+            const [, materialLabel, materialDone, materialTotal] = lastProgressDetail.match(/(素材人群|素材)\s+(\d+)\/(\d+)/) ?? [];
+            const isAudience = materialLabel === '素材人群';
+            const materialProgress = Number(materialTotal) > 0
+                ? (isAudience ? 0.3 : 0) + (isAudience ? 0.7 : 0.3) * Math.min(1, Number(materialDone) / Number(materialTotal))
+                : 0;
             const planMatch = lastProgressDetail.match(/核对计划\s+(\d+)\/(\d+)/);
             if (!completed) {
                 const order = job.phaseOrder || ['materials', 'products'];
@@ -3601,17 +3861,17 @@
                     } else {
                         const base = isSecond ? 0.45 : 0.05;
                         const span = 0.40;
-                        if (matMatch && Number(matMatch[2]) > 0) {
-                            sub = base + span * (Number(matMatch[1]) / Number(matMatch[2]));
-                            detailText = `推商品素材 ${matMatch[1]}/${matMatch[2]}`;
+                        if (materialLabel && Number(materialTotal) > 0) {
+                            sub = base + span * materialProgress;
+                            detailText = `${isAudience ? materialLabel : '推商品素材'} ${materialDone}/${materialTotal}`;
                         } else {
                             sub = base;
                             detailText = '推商品素材';
                         }
                     }
-                } else if (matMatch && Number(matMatch[2]) > 0) {
-                    sub = 0.08 + 0.88 * (Number(matMatch[1]) / Number(matMatch[2]));
-                    detailText = `素材 ${matMatch[1]}/${matMatch[2]}`;
+                } else if (materialLabel && Number(materialTotal) > 0) {
+                    sub = 0.08 + 0.88 * materialProgress;
+                    detailText = `${materialLabel} ${materialDone}/${materialTotal}`;
                 } else if (planMatch && Number(planMatch[2]) > 0) {
                     sub = 0.08 + 0.88 * (Number(planMatch[1]) / Number(planMatch[2]));
                     detailText = `计划 ${planMatch[1]}/${planMatch[2]}`;
@@ -3676,6 +3936,11 @@
             status.toggleAttribute('data-error', error);
             const active = readJob();
             const running = Boolean(active);
+            if (wasRunning && !running) {
+                audienceScope.value = 'groups';
+                concurrency.value = preferredConcurrency;
+            }
+            wasRunning = running;
             controls.disabled = syncing || running;
             get('sync').disabled = controls.disabled || get('export').disabled;
             get('clearCache').disabled = syncing;
@@ -3707,7 +3972,7 @@
             }
             pruneOldArchives();
             const settings = configuration();
-            GM_setValue(settingsKey, settings);
+            saveConfiguration(settings);
             const current = currentShop();
             const order = shops.includes(current) ? [current, ...shops.filter((shop) => shop !== current)] : shops;
             const archiveDay = archiveDate.value || today();
@@ -3717,6 +3982,7 @@
             const job = {
                 id: crypto.randomUUID(), type, cacheGeneration: cacheGeneration(),
                 startDate: startDate.value, endDate: endDate.value, date: archiveDay,
+                audienceScope: audienceScope.value === 'full' ? 'full' : 'groups',
                 phaseOrder,
                 ...settings, shops: order, shopIndex: 0, prepared: '', errors: []
             };
@@ -3737,7 +4003,7 @@
         };
         for (const input of [startDate, endDate, concurrency]) {
             input.onchange = () => {
-                if (concurrency.validity.valid) GM_setValue(settingsKey, configuration());
+                if (concurrency.validity.valid) saveConfiguration();
                 syncShortcutHighlight();
             };
         }

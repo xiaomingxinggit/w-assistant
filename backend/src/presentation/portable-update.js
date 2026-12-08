@@ -124,12 +124,14 @@ async function launchInstaller(staged, target, sha256) {
     }
 }
 
-function startPortableUpdate({ target, getVersion, quit, fetch }) {
+function startPortableUpdate({ target, getVersion, confirmRestart, quit, fetch }) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const deferredVersions = new Set();
     let checking = false;
-    let stopped = false;
 
     const check = async () => {
-        if (checking || stopped) return;
+        if (checking || signal.aborted) return;
         checking = true;
         let staged;
         try {
@@ -142,12 +144,19 @@ function startPortableUpdate({ target, getVersion, quit, fetch }) {
             if (response.status === 404) return;
             if (!response.ok) throw new Error(`GitHub Release 查询失败（HTTP ${response.status}）`);
             const update = findPortableUpdate(await response.json(), getVersion());
-            if (!update || stopped) return;
+            if (!update || signal.aborted || deferredVersions.has(update.version)) return;
 
             staged = await stagePortableUpdate(update, target, fetch);
-            if (stopped) return;
+            if (signal.aborted) return;
+            const confirmed = await confirmRestart(update.version, signal);
+            if (signal.aborted) return;
+            if (confirmed !== true) {
+                deferredVersions.add(update.version);
+                return;
+            }
+
             const installer = await launchInstaller(staged, target, update.sha256);
-            if (stopped) {
+            if (signal.aborted) {
                 installer.kill();
                 return;
             }
@@ -173,7 +182,7 @@ function startPortableUpdate({ target, getVersion, quit, fetch }) {
     const startup = skipStartup ? null : setTimeout(check, startDelay);
     const interval = setInterval(check, checkInterval);
     function stop() {
-        stopped = true;
+        controller.abort();
         clearTimeout(startup);
         clearInterval(interval);
     }

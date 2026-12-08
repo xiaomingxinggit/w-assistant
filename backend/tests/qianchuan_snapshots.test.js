@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { CollectorServer } = require('../src/collector/server');
@@ -98,6 +99,45 @@ test('raw material snapshots keep the API row order and rows with duplicate or m
     }
 });
 
+test('raw material snapshots round-trip optional audience reports', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-monitor-qianchuan-audience-'));
+    const id = '7700000000000000001';
+    const data = {
+        startDate: '2026-12-01', endDate: day,
+        rows: [{ Dimensions: { material_id: { Value: id } } }], total: '1', totals: {},
+        audience: [{ id, reports: [
+            {
+                dimension: 'user_group_label_name', metric: 'product_show_count_for_audience',
+                rows: [
+                    { key: 'genz', label: 'Z世代', value: 1200, displayValue: '1,200' },
+                    { key: '小镇青年', label: '小镇青年', value: 0, displayValue: '0' }
+                ],
+                total: { value: 1200, displayValue: '1,200' }, totalCount: 2
+            },
+            {
+                dimension: 'city_name', metric: 'product_click_count_for_audience',
+                rows: [], total: null, totalCount: 0
+            }
+        ] }]
+    };
+    const submitted = structuredClone(data);
+    submitted.audience[0].reports[0].msToken = 'private-token';
+    let active;
+    try {
+        active = await start(dataDir);
+        const saved = await post(active.url, { shop, date: day, kind: 'materials', collectedAt: later, data: submitted });
+        assert.deepEqual(await saved.json(), { status: 'ok', saved: true });
+        await stop(active.server);
+
+        active = await start(dataDir);
+        const detail = await (await fetch(`${active.url}?date=${day}`)).json();
+        assert.deepEqual(detail.snapshots[0].data, data);
+    } finally {
+        if (active?.server.server.listening) await stop(active.server);
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+});
+
 test('incremental Qianchuan associations keep other materials and their newest date-range records', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-monitor-qianchuan-associations-'));
     const active = await start(dataDir);
@@ -151,6 +191,100 @@ test('association sync keeps a completed result and its actual capture time when
         const result = await (await fetch(`${active.url}?date=${day}`)).json();
         assert.deepEqual(result.snapshots[0].data.items, [full]);
     } finally {
+        await stop(active.server);
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+});
+
+test('only the dashboard can clear Qianchuan archives across shops, dates and storage formats', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-monitor-qianchuan-clear-'));
+    const snapshots = [
+        { shop, date: day, kind: 'materials', collectedAt: later, data: { items: [{ id: 'material' }] } },
+        { shop, date: '2026-12-05', kind: 'products', collectedAt: later, data: { products: [{ id: 'product' }] } },
+        { shop: '第二个店铺', date: day, kind: 'associations', collectedAt: later, data: { items: [
+            { id: 'material', startDate: day, endDate: day, associatedProducts: [{ id: 'product' }] }
+        ] } }
+    ];
+    const fallback = { shop, date: '2026-12-04', kind: 'products', collectedAt: later,
+        payload: { data: { products: [{ id: 'legacy-product' }] } } };
+    const fallbackDir = path.join(dataDir, 'qianchuan_snapshots', fallback.date);
+    const fallbackFile = path.join(fallbackDir, encodeURIComponent(shop) + '__products.json');
+    const unrelated = ['stream_events.jsonl', 'settings.json', 'qianchuan_snapshots/2026-12-04/notes.txt'];
+    fs.mkdirSync(fallbackDir, { recursive: true });
+    fs.writeFileSync(fallbackFile, JSON.stringify(fallback));
+    for (const file of unrelated) fs.writeFileSync(path.join(dataDir, file), 'keep');
+
+    let active;
+    try {
+        active = await start(dataDir);
+        const origin = new URL(active.url).origin;
+        for (const snapshot of snapshots) assert.equal((await post(active.url, snapshot)).status, 200);
+        for (const headers of [
+            {}, { Origin: 'https://outside.example' }, { Origin: 'https://qianchuan.jinritemai.com' },
+            { Origin: 'chrome-extension://sample-extension' },
+            { Origin: origin, 'Sec-Fetch-Site': 'cross-site' }
+        ]) {
+            const rejected = await fetch(active.url, { method: 'DELETE', headers });
+            assert.equal(rejected.status, 403);
+            assert.equal(rejected.headers.get('Access-Control-Allow-Origin'), null);
+        }
+        const archives = await fetch(active.url);
+        assert.equal(archives.headers.get('Allow'), 'GET, POST, DELETE');
+        assert.ok((await archives.json()).snapshots.length >= snapshots.length);
+        assert.ok(fs.existsSync(fallbackFile));
+
+        const clear = () => fetch(active.url, { method: 'DELETE', headers: {
+            Origin: new URL(active.url).origin, 'Sec-Fetch-Site': 'same-origin'
+        } });
+        assert.deepEqual(await (await clear()).json(), { status: 'ok', deleted: snapshots.length + 1 });
+        assert.deepEqual(await (await fetch(active.url)).json(), { snapshots: [] });
+        assert.equal(fs.existsSync(fallbackFile), false);
+        for (const file of unrelated) assert.equal(fs.readFileSync(path.join(dataDir, file), 'utf8'), 'keep');
+        await stop(active.server);
+
+        active = await start(dataDir);
+        assert.deepEqual(await (await fetch(active.url)).json(), { snapshots: [] });
+        assert.deepEqual(await (await clear()).json(), { status: 'ok', deleted: 0 });
+        const recollected = await post(active.url, { ...snapshots[0], collectedAt: earlier });
+        assert.deepEqual(await recollected.json(), { status: 'ok', saved: true });
+    } finally {
+        if (active?.server.server.listening) await stop(active.server);
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+});
+
+test('clearing Qianchuan rejects an upload already in flight and accepts the next collection', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-monitor-qianchuan-inflight-'));
+    const active = await start(dataDir);
+    const snapshot = { shop, date: day, kind: 'materials', collectedAt: later, data: { items: [{ id: 'material' }] } };
+    const started = new Promise(resolve => active.server.server.once('request', resolve));
+    let pending;
+    let uploaded;
+    try {
+        pending = http.request(active.url, { method: 'POST', headers: {
+            'Content-Type': 'application/json', Origin: 'https://qianchuan.jinritemai.com'
+        } });
+        uploaded = new Promise((resolve, reject) => {
+            pending.once('response', (res) => {
+                res.resume();
+                resolve(res.statusCode);
+            });
+            pending.once('error', reject);
+        });
+        const body = JSON.stringify(snapshot);
+        pending.write(body.slice(0, 1));
+        await started;
+        const cleared = await fetch(active.url, {
+            method: 'DELETE', headers: { Origin: new URL(active.url).origin }
+        });
+        assert.deepEqual(await cleared.json(), { status: 'ok', deleted: 0 });
+        pending.end(body.slice(1));
+        assert.equal(await uploaded, 409);
+        assert.deepEqual(await (await fetch(active.url)).json(), { snapshots: [] });
+        assert.deepEqual(await (await post(active.url, snapshot)).json(), { status: 'ok', saved: true });
+    } finally {
+        pending?.destroy();
+        await uploaded?.catch(() => {});
         await stop(active.server);
         fs.rmSync(dataDir, { recursive: true, force: true });
     }

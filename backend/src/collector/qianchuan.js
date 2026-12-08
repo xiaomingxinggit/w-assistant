@@ -89,12 +89,17 @@ async function handleQianchuanRequest(req, res, url, store) {
     const { host = '', origin } = req.headers;
     const allowedHost = /^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host);
     const localAddress = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+    const sameOrigin = origin === `http://${host}`;
     const script = req.method === 'POST' && (origin === qianchuanOrigin || /^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin || ''));
-    if (!allowedHost || !localAddress || (origin !== undefined && origin !== `http://${host}` && !script)) {
+    const fetchSite = req.headers['sec-fetch-site'];
+    const dashboardClear = sameOrigin && (fetchSite === undefined || fetchSite === 'same-origin');
+    if (!allowedHost || !localAddress || (origin !== undefined && !sameOrigin && !script) ||
+        (req.method === 'DELETE' && !dashboardClear)) {
         writeJson(res, 403, { error: 'Qianchuan data is available on the local collector only' });
         return;
     }
 
+    res.setHeader('Allow', 'GET, POST, DELETE');
     if (req.method === 'GET') {
         const date = url.searchParams.get('date');
         const shop = url.searchParams.get('shop');
@@ -116,6 +121,7 @@ async function handleQianchuanRequest(req, res, url, store) {
             writeJson(res, 413, { error: 'Qianchuan snapshot is too large' });
             return;
         }
+        const clearRevision = store.clearRevision;
         let snapshot;
         try {
             snapshot = parseSnapshot(await readJson(req));
@@ -123,10 +129,21 @@ async function handleQianchuanRequest(req, res, url, store) {
             writeJson(res, error.status || 400, { error: error.status === 413 ? error.message : 'Invalid Qianchuan snapshot' });
             return;
         }
+        if (clearRevision !== store.clearRevision) {
+            writeJson(res, 409, { error: 'Qianchuan snapshots were cleared while this request was uploading' });
+            return;
+        }
         try {
             writeJson(res, 200, { status: 'ok', saved: store.save(snapshot) });
         } catch {
             writeJson(res, 500, { error: 'Could not save Qianchuan snapshot' });
+        }
+    } else if (req.method === 'DELETE') {
+        try {
+            const deleted = store.clear();
+            writeJson(res, 200, deleted === null ? { status: 'ok' } : { status: 'ok', deleted });
+        } catch {
+            writeJson(res, 500, { error: 'Could not clear Qianchuan snapshots' });
         }
     } else {
         writeJson(res, 405, { error: 'Method not allowed' });
