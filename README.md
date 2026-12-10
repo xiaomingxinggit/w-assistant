@@ -53,9 +53,10 @@ w-assistant/
 
 ### 1. 启动本地总控
 
-服务模式在项目根目录启动。
+首次启动前，在项目根目录安装文件解析、工作簿导出和图表依赖，然后启动服务。
 
 ```powershell
+npm ci --prefix backend --omit=dev
 node backend/src/index.js
 ```
 

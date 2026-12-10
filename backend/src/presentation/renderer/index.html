@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>w-小助手后台</title>
     <link rel="stylesheet" href="/theme.css">
+    <link rel="stylesheet" href="/performance/workspace.css">
     <style>
         * {
             box-sizing: border-box;
@@ -700,25 +701,6 @@
             font-weight: 650;
         }
 
-        .performance-frame {
-            display: block;
-            width: 100%;
-            height: max(480px, calc(100dvh - 164px));
-            border: 0;
-            color-scheme: light;
-        }
-
-        :root[data-theme="dark"] .performance-frame {
-            color-scheme: dark;
-        }
-
-        @media (max-width: 640px) {
-            .performance-frame {
-                width: calc(100% + 24px);
-                margin-inline: -12px;
-            }
-        }
-
         .qianchuan-shell {
             background: var(--glass-card-bg);
             border: 1px solid var(--border-color);
@@ -1213,8 +1195,9 @@
         </section>
 
         <section id="performancePanel" role="tabpanel" aria-labelledby="performanceTab" hidden>
-            <iframe id="performanceFrame" class="performance-frame" title="直播间月底业绩计算"
-                sandbox="allow-scripts allow-downloads" data-src="/performance/options/options.html"></iframe>
+            <p id="performanceLoadStatus" role="status">正在加载业绩汇总…</p>
+            <button id="performanceRetry" type="button" hidden>重新加载</button>
+            <div id="performanceWorkspace" hidden><!--PERFORMANCE_WORKSPACE--></div>
         </section>
 
         <div class="qc-modal-backdrop" id="qianchuanModal" hidden role="dialog" aria-modal="true" aria-labelledby="qianchuanModalTitle">
@@ -1828,7 +1811,49 @@
             const get = (id) => document.getElementById(id);
             const tabs = [...document.querySelectorAll('.dashboard-tabs [role="tab"]')];
             const panels = tabs.map((tab) => get(tab.getAttribute('aria-controls')));
-            const performanceFrame = get('performanceFrame');
+            const loadedScripts = new Map();
+            const workspace = get('performanceWorkspace');
+            const workspaceStatus = get('performanceLoadStatus');
+            const retryWorkspace = get('performanceRetry');
+
+            function loadScript(name) {
+                if (loadedScripts.has(name)) return loadedScripts.get(name);
+                const loading = new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = '/performance/' + name;
+                    script.onload = resolve;
+                    script.onerror = () => {
+                        script.remove();
+                        loadedScripts.delete(name);
+                        reject(new Error(name));
+                    };
+                    document.head.append(script);
+                });
+                loadedScripts.set(name, loading);
+                return loading;
+            }
+
+            async function showPerformance() {
+                if (workspace.hidden) {
+                    retryWorkspace.hidden = true;
+                    workspaceStatus.textContent = '正在加载业绩汇总…';
+                    try {
+                        await Promise.all(['xlsx.js', 'exceljs.js', 'echarts.js'].map(loadScript));
+                        await loadScript('calculation.js');
+                        await loadScript('analysis.js');
+                        await loadScript('workspace.js');
+                    } catch {
+                        workspaceStatus.textContent = '业绩模块加载失败，请检查本地服务。';
+                        retryWorkspace.hidden = false;
+                        return;
+                    }
+                    workspaceStatus.hidden = true;
+                    workspace.hidden = false;
+                }
+                window.dispatchEvent(new Event('performance:show'));
+            }
+
+            retryWorkspace.addEventListener('click', showPerformance);
             const liveActions = ['refreshNowBtn', 'activeCountLabel', 'toggleAllBtn'].map(get);
             const clearData = get('qianchuanClearData');
             const date = get('qianchuanDate');
@@ -3081,12 +3106,9 @@
                 const tabId = tabs[index].id;
                 clearData.hidden = tabId !== 'qianchuanTab';
                 if (tabId === 'qianchuanTab' && !loading) void load(true);
-                if (tabId === 'performanceTab' && !performanceFrame.hasAttribute('src')) {
-                    performanceFrame.src = performanceFrame.dataset.src;
-                }
+                if (tabId === 'performanceTab') void showPerformance();
             }
 
-            performanceFrame.addEventListener('load', syncPerformanceTheme);
             for (const [index, tab] of tabs.entries()) {
                 tab.addEventListener('click', () => selectTab(index));
                 tab.addEventListener('keydown', (event) => {
@@ -3164,18 +3186,9 @@
             thumbRaf = requestAnimationFrame(stepThumbSpring);
         }
 
-        function syncPerformanceTheme() {
-            const frame = document.getElementById('performanceFrame');
-            if (!frame?.hasAttribute('src')) return;
-            const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-            // 沙箱内页面使用不透明源，消息只发送主题给指定窗口。
-            frame.contentWindow?.postMessage({ type: 'performance-theme', theme }, '*');
-        }
-
         function setTheme(theme) {
             const chosen = theme === 'dark' ? 'dark' : 'sun';
             document.documentElement.setAttribute('data-theme', chosen);
-            syncPerformanceTheme();
             try {
                 localStorage.setItem('douyin_monitoring_theme', chosen);
             } catch (e) {}

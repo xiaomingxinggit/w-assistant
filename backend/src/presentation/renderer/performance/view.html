@@ -1,0 +1,107 @@
+<div class="wp-tabs" role="tablist" aria-label="业绩工具">
+    <button type="button" role="tab" id="wp-report-tab" aria-controls="wp-report" aria-selected="true">业绩计算</button>
+    <button type="button" role="tab" id="wp-duration-tab" aria-controls="wp-duration" aria-selected="false" tabindex="-1">时长分析</button>
+    <button type="button" role="tab" id="wp-compare-tab" aria-controls="wp-compare" aria-selected="false" tabindex="-1">千川和在线表对比</button>
+    <button type="button" role="tab" id="wp-parttime-tab" aria-controls="wp-parttime" aria-selected="false" tabindex="-1">全职的兼职时长</button>
+</div>
+
+<section id="wp-report" class="wp-report" role="tabpanel" aria-labelledby="wp-report-tab">
+    <form class="wp-surface wp-report-form" id="wp-report-form">
+        <div class="wp-segments" role="group" aria-label="汇总方式">
+            <label><input type="radio" name="wp-report-mode" value="total" checked><span>汇总全直播间</span></label>
+            <label><input type="radio" name="wp-report-mode" value="stores"><span>汇总分直播间</span></label>
+        </div>
+        <div class="wp-field-section">
+            <h2>排班表</h2>
+            <div class="wp-schedule-fields">
+                <label class="wp-upload"><span>选择或拖入排班表</span><small data-wp-file-name>支持 .xlsx / .xls</small>
+                    <input type="file" id="wp-schedule-file" accept=".xlsx,.xls">
+                </label>
+                <label class="wp-field">工作表<select id="wp-schedule-sheet" disabled><option value="">请选择排班表</option></select></label>
+            </div>
+        </div>
+        <div class="wp-field-section">
+            <div class="wp-row"><h2>千川小时级明细</h2><span class="wp-muted">小时明细可从油猴导出</span></div>
+            <div class="wp-shop-grid" id="wp-detail-files"></div>
+        </div>
+        <div class="wp-actions wp-report-actions">
+            <button type="button" id="wp-reset">清空选择</button>
+            <button type="submit" value="calculate">计算不下载</button>
+            <button type="submit" value="download" class="wp-primary">生成结果表</button>
+        </div>
+    </form>
+    <aside class="wp-surface wp-vault" aria-label="文件暂存与结果">
+        <p class="wp-message" id="wp-report-status" role="status">请选择排班表和千川小时级明细。</p>
+        <div class="wp-row"><h2>文件暂存与结果</h2><span class="wp-count" id="wp-vault-count">0 / 3</span></div>
+        <div id="wp-vault-results" class="wp-vault-results"></div>
+        <details class="wp-disclosure" id="wp-log-drawer">
+            <summary>运行日志<span class="wp-count" id="wp-log-count">0 条</span></summary>
+            <ol class="wp-log" id="wp-run-log"></ol>
+        </details>
+    </aside>
+</section>
+
+<section id="wp-duration" class="wp-surface" role="tabpanel" aria-labelledby="wp-duration-tab" hidden>
+    <div class="wp-row wp-view-heading">
+        <h2>按店铺汇总人员时长</h2>
+        <div class="wp-inline-files">
+            <label class="wp-file-button">上传排班表<input type="file" id="wp-duration-file" accept=".xlsx,.xls,.csv"></label>
+            <label class="wp-field" id="wp-duration-sheet-field" hidden>工作表<select id="wp-duration-sheet"></select></label>
+        </div>
+    </div>
+    <p class="wp-message" id="wp-duration-status" role="status">请选择排班表文件。</p>
+    <div class="wp-metrics" id="wp-duration-metrics"></div>
+    <div class="wp-segments" role="group" aria-label="时长视图">
+        <label><input type="radio" name="wp-duration-mode" value="stores" checked><span>各店铺工时</span></label>
+        <label><input type="radio" name="wp-duration-mode" value="people"><span>全员跨店工时</span></label>
+        <label><input type="radio" name="wp-duration-mode" value="store-compare"><span>分店时长对比</span></label>
+        <label><input type="radio" name="wp-duration-mode" value="total-compare"><span>总时长对比</span></label>
+    </div>
+    <div class="wp-view-content" id="wp-duration-content"></div>
+</section>
+
+<section id="wp-compare" role="tabpanel" aria-labelledby="wp-compare-tab" hidden>
+    <details class="wp-surface wp-disclosure wp-sources" open>
+        <summary>对账文件</summary>
+        <div class="wp-source-grid">
+            <section class="wp-subcard">
+                <h2>直播间排班表</h2>
+                <label class="wp-upload"><span>选择排班表</span><small data-wp-file-name>尚未选择文件</small>
+                    <input type="file" id="wp-compare-schedule" accept=".xlsx,.xls">
+                </label>
+                <label class="wp-field" id="wp-compare-schedule-field" hidden>工作表<select id="wp-compare-schedule-sheet"></select></label>
+            </section>
+            <section class="wp-subcard"><h2>千川生成汇总表</h2><div id="wp-compare-auto-files" class="wp-source-files"></div></section>
+            <section class="wp-subcard"><h2>人工统计分店表</h2><div id="wp-compare-manual-files" class="wp-source-files"></div></section>
+        </div>
+    </details>
+    <div class="wp-metrics" id="wp-compare-metrics"></div>
+    <section class="wp-surface wp-compare-results">
+        <div class="wp-filters">
+            <label class="wp-field">店铺<select id="wp-compare-store"></select></label>
+            <label class="wp-field">角色<select id="wp-compare-role"><option value="">全部</option><option value="主播">主播</option><option value="中控">中控</option></select></label>
+            <label class="wp-field">人员<input id="wp-compare-search" type="search" placeholder="搜索姓名"></label>
+            <label class="wp-checkbox"><input type="checkbox" id="wp-compare-different">仅看有差异</label>
+        </div>
+        <p class="wp-message" id="wp-compare-status" role="status">请选择排班表、千川生成表或人工统计表。</p>
+        <div id="wp-compare-content" class="wp-view-content"></div>
+        <div class="wp-actions">
+            <button type="button" id="wp-compare-audit" disabled>下载审查汇总</button>
+            <button type="button" id="wp-compare-export" class="wp-primary" disabled>导出看板 Excel</button>
+        </div>
+    </section>
+</section>
+
+<section id="wp-parttime" class="wp-surface" role="tabpanel" aria-labelledby="wp-parttime-tab" hidden>
+    <div class="wp-row wp-view-heading">
+        <h2>全职人员兼职班次</h2>
+        <div class="wp-inline-files">
+            <label class="wp-file-button">上传排班表<input type="file" id="wp-parttime-file" accept=".xlsx,.xls"></label>
+            <label class="wp-field" id="wp-parttime-sheet-field" hidden>工作表<select id="wp-parttime-sheet"></select></label>
+        </div>
+    </div>
+    <p class="wp-message" id="wp-parttime-status" role="status">请选择排班表文件。</p>
+    <div class="wp-metrics" id="wp-parttime-metrics"></div>
+    <div class="wp-parttime-amounts" id="wp-parttime-amounts"></div>
+    <div class="wp-view-content" id="wp-parttime-content"></div>
+</section>

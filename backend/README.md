@@ -21,7 +21,8 @@ backend/
 │   │   ├── main.js             # Electron 桌面主进程、窗口与托盘管理
 │   │   ├── preload.js          # Electron 预加载脚本
 │   │   └── renderer/           # 弹性自适应多房间作战大屏 (HTML/CSS/JS)
-│   │       └── index.html      # 动态响应 1、2、3、4、5+ 房间的网格大屏
+│   │       ├── index.html      # 总控、直播罗盘与千川看板
+│   │       └── performance/    # 业绩工作区、排班与小时明细计算、对账分析
 │   └── index.js                # 无图形界面独立运行服务入口
 ├── tests/                      # 自动化测试套件
 │   ├── calculator_engine.test.js # 计算引擎、多房间聚合、去重与超时测试
@@ -51,12 +52,13 @@ UI 采用基于 CSS Grid 与弹性布局算法的自适应大屏系统：
 ### 1. 前置要求
 
 - 推荐 Node.js 22.13 或更高版本，以使用内置 SQLite 保存千川归档。缺少 `node:sqlite` 时使用本地 JSON 文件。
-- 桌面客户端启动和打包需要先安装 `backend` 的 npm 依赖。
+- 服务模式的业绩汇总使用 `backend` 的运行依赖。桌面开发和打包还需安装开发依赖。
 
 ### 2. 独立服务模式启动 (无需图形界面，可在终端直接运行)
 在终端中执行：
 ```bash
 # 工作目录：项目根目录
+npm ci --prefix backend --omit=dev
 node backend/src/index.js
 ```
 启动后，用本机浏览器访问 `http://127.0.0.1:28888` 查看大屏。独立服务通过 `HOST` 和 `PORT` 可修改监听地址与端口。千川归档接口仅接受本机请求。
@@ -91,7 +93,7 @@ node --test backend/tests/*.test.js
 
 在本机总控打开「业绩汇总」，选择 Excel 排班表和至少一家店的千川小时级明细，可生成直播间业绩 Excel，也可切换到工时分析或对账。小时级明细支持 Excel 和油猴导出的 CSV，文件由浏览器在本地处理。
 
-开发环境默认读取 `w-assistant` 同级的 `ChromeExTest` 项目。若使用其他路径或便携版，可在启动前将 `CHROME_EX_TEST_DIR` 设置为 ChromeExTest 的项目目录。
+总控直接渲染 `src/presentation/renderer/performance/view.html`，共用总控主题。排班计算、对账与工时分析在浏览器本地执行，打开页签时从本地服务加载 Excel 和图表库。
 
 ---
 

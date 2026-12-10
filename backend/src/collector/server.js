@@ -24,7 +24,6 @@ class CollectorServer {
         this.host = options.host || '127.0.0.1';
         this.calculator = options.calculator || new MetricsCalculator();
         this.store = options.store || new LocalStore(options.dataDir);
-        this.chromeExTestDir = options.chromeExTestDir ?? process.env.CHROME_EX_TEST_DIR;
         this.serverInstanceId = options.serverInstanceId || randomUUID();
         this.server = null;
         this.sseClients = new Set();
@@ -119,8 +118,8 @@ class CollectorServer {
             void handleQianchuanRequest(req, res, url, this.store.qianchuan);
             return;
         }
-        if (pathname.startsWith('/performance/')) {
-            void servePerformance(req, res, pathname, this.chromeExTestDir);
+        if (pathname === '/performance' || pathname.startsWith('/performance/')) {
+            void servePerformance(req, res, pathname);
             return;
         }
 
@@ -331,13 +330,16 @@ class CollectorServer {
 
     _serveDashboardHtml(req, res) {
         const htmlPath = path.resolve(__dirname, '../presentation/renderer/index.html');
-        if (fs.existsSync(htmlPath)) {
-            const html = fs.readFileSync(htmlPath, 'utf8').replace('<!--APP_VERSION-->', `v${appVersion}`);
+        try {
+            const workspace = fs.readFileSync(path.join(path.dirname(htmlPath), 'performance', 'view.html'), 'utf8');
+            const html = fs.readFileSync(htmlPath, 'utf8').replace('<!--APP_VERSION-->', `v${appVersion}`)
+                .replace('<!--PERFORMANCE_WORKSPACE-->', () => workspace);
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             res.end(html);
-        } else {
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end('<h1>LiveStreamingDataMonitoring 本地服务运行中</h1><p>UI 模板载入中...</p>');
+        } catch (error) {
+            console.error('[CollectorServer] 读取总控页面失败', error);
+            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('总控页面加载失败');
         }
     }
 }

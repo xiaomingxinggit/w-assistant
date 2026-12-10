@@ -222,45 +222,45 @@ test('CollectorServer serves the dashboard version, receives events and heartbea
     assert.ok(csvRes.body.includes('8888.88'));
 });
 
-test('performance workspace serves selected local assets and explains a missing checkout', async (t) => {
-    const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performance-workspace-'));
-    const chromeExTestDir = path.join(fixtureDir, 'ChromeExTest');
-    const server = new CollectorServer({ port: 0, dataDir: path.join(fixtureDir, 'data'), chromeExTestDir });
+test('the dashboard renders the native performance tools and serves their local dependencies', async (t) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performance-workspace-'));
+    const server = new CollectorServer({ port: 0, dataDir });
     const { port } = await new Promise((resolve, reject) => {
         server.start((err, info) => err ? reject(err) : resolve(info));
     });
     t.after(() => new Promise(resolve => server.stop(() => {
-        fs.rmSync(fixtureDir, { recursive: true, force: true });
+        fs.rmSync(dataDir, { recursive: true, force: true });
         resolve();
     })));
 
     const request = (pathname, options) => makeRequest({ hostname: '127.0.0.1', port, path: pathname, ...options });
-    const appPath = '/performance/options/options.html';
-    const missing = await request(appPath);
-    assert.equal(missing.status, 503);
-    assert.match(missing.body, /业绩汇总暂不可用/);
-
-    fs.mkdirSync(path.join(chromeExTestDir, 'options'), { recursive: true });
-    fs.writeFileSync(path.join(chromeExTestDir, 'options/options.html'),
-        '<html><head></head><body>千川自动化<script src="options.js"></script></body></html>');
-    fs.writeFileSync(path.join(chromeExTestDir, 'options/console.js'),
-        'const statusCopy = "暂存 \u00b7 未生成";');
-    fs.writeFileSync(path.join(chromeExTestDir, 'manifest.json'), '{}');
-
-    const page = await request(appPath);
-    assert.equal(page.status, 200);
-    assert.match(page.body, /业绩计算/);
-    assert.match(page.body, /src="\/performance\/embed\.js"/);
-    assert.doesNotMatch(page.body, /src="options\.js"/);
-    assert.match(page.headers['content-security-policy'], /frame-ancestors 'self'; sandbox allow-scripts allow-downloads/);
-    assert.match(page.headers['content-security-policy'], /style-src [^;]+\/theme\.css/);
-    assert.match(page.body, /href="\/theme\.css"/);
-    assert.match((await request('/')).body, /href="\/theme\.css"/);
-    assert.match((await request('/theme.css')).body, /--glass-card-bg:/);
-    assert.match((await request('/performance/performance.css')).body, /var\(--glass-card-bg\)/);
-    const script = await request('/performance/options/console.js');
-    assert.match(script.headers['content-type'], /javascript/);
-    assert.match(script.body, /暂存 未生成/);
+    const appPath = '/performance/';
+    const dashboard = await request('/');
+    assert.match(dashboard.body, /id="performanceTab"[^>]*>业绩汇总</);
+    assert.equal(dashboard.status, 200);
+    assert.doesNotMatch(dashboard.body, /<iframe\b|<!--PERFORMANCE_WORKSPACE-->/i);
+    for (const panel of ['wp-report', 'wp-duration', 'wp-compare', 'wp-parttime']) {
+        assert.ok(dashboard.body.includes(`aria-controls="${panel}"`));
+        assert.ok(dashboard.body.includes(`id="${panel}"`));
+    }
+    for (const name of ['workspace.css', 'xlsx.js', 'exceljs.js', 'echarts.js', 'calculation.js', 'analysis.js', 'workspace.js']) {
+        assert.ok(dashboard.body.includes(name));
+        const asset = await request(appPath + name);
+        assert.equal(asset.status, 200, name);
+        assert.equal(asset.headers['x-content-type-options'], 'nosniff');
+        assert.equal(asset.headers['access-control-allow-origin'], undefined);
+        assert.match(asset.headers['content-type'], name.endsWith('.css') ? /^text\/css/ : /javascript/);
+        assert.ok(asset.body.length);
+    }
+    for (const entry of [appPath, '/performance/options/options.html']) {
+        const link = await request(entry);
+        assert.equal(link.status, 302);
+        assert.equal(link.headers.location, '/#performance');
+    }
     assert.equal((await request('/performance/manifest.json')).status, 404);
+    assert.equal((await request('/performance/%2e%2e%2fpackage.json')).status, 404);
     assert.equal((await request(appPath, { headers: { Host: 'external.example' } })).status, 403);
+    const write = await request(appPath, { method: 'POST' });
+    assert.equal(write.status, 405);
+    assert.equal(write.headers.allow, 'GET');
 });
