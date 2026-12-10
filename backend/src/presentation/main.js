@@ -9,6 +9,7 @@
 const { app, BrowserWindow, Menu, shell, net, dialog } = require('electron');
 const path = require('path');
 const { CollectorServer } = require('../collector/server');
+const { createPortableFetch } = require('./portable-fetch');
 const { releasesPageUrl, startPortableUpdate } = require('./portable-update');
 
 let mainWindow = null;
@@ -163,7 +164,7 @@ function startDesktop() {
                 getVersion: () => app.getVersion(),
                 confirmRestart: confirmUpdateRestart,
                 quit: stopBackendAndQuit,
-                fetch: (url, options) => net.fetch(url, options)
+                fetch: createPortableFetch(net)
             });
             app.once('before-quit', portableUpdates.stop);
         }

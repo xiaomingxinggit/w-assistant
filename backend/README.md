@@ -107,8 +107,10 @@ node --test backend/tests/*.test.js
 npm run build:win
 ```
 
-Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 生成在 `backend/dist`。手动升级时，先退出旧版，再替换 EXE。便携版会在启动时和运行期间每小时检查 GitHub Releases。新版下载并通过 SHA-256 校验后，选择“重启更新”会退出、替换原路径的 EXE 并重启。选择“下次启动再提醒”可继续使用当前版本，本次运行期间会跳过该版本。
+打包会在 `backend/dist` 生成 Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 和对应的校验清单 `portable-update.json`。从 v1.1.1 起，「检测更新」通过 GitHub 正式发布页查询版本。发现新版时，客户端按该版本的清单校验下载文件的大小和 SHA-256，再提示重启更新。应用也会在启动后及运行期间每小时检查更新。
+
+如果 v1.0.0 或 v1.1.0 提示 GitHub 限流，可从发布页下载最新 EXE，退出旧版后替换原文件。 [最新正式版](https://github.com/xiaomingxinggit/w-assistant/releases/latest)
 
 Windows 桌面版统一使用 `%APPDATA%\w-assistant\data` 读写归档。首次启动时会创建该目录。
 
-首个正式版本使用标签 `v1.0.0`，并上传 `w-assistant-1.0.0-win-x64.exe`。之后发布新版时，递增 `backend/package.json` 的 `version` 并重新打包。在 GitHub 创建对应 `v<版本>` 标签的正式 Release，上传生成的 EXE，保留文件名。 [GitHub Releases](https://github.com/xiaomingxinggit/w-assistant/releases)
+发布新版时，在 `backend` 目录递增包版本并重新打包。为构建所用提交创建 `v<版本>` 标签，将同一次打包生成的 EXE 和 `portable-update.json` 按原文件名一同上传，再将该版本发布为最新正式版。 [GitHub Releases](https://github.com/xiaomingxinggit/w-assistant/releases)

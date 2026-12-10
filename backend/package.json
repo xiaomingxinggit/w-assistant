@@ -1,13 +1,14 @@
 {
   "name": "w-assistant",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "抖音直播多房间实时监控本地总控客户端 (Electron + Node.js)",
   "main": "src/presentation/main.js",
   "scripts": {
     "start": "electron src/presentation/main.js",
     "server": "node src/index.js",
     "test": "node --test tests/*.test.js",
-    "build:win": "electron-builder --win --x64 --publish never"
+    "build:win": "electron-builder --win --x64 --publish never",
+    "postbuild:win": "node scripts/write-portable-manifest.js"
   },
   "keywords": [
     "douyin",

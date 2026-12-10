@@ -9,7 +9,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 
 const repository = 'xiaomingxinggit/w-assistant';
 const releasesPageUrl = `https://github.com/${repository}/releases`;
-const latestReleaseUrl = `https://api.github.com/repos/${repository}/releases/latest`;
+const latestReleaseUrl = `${releasesPageUrl}/latest`;
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 const versionPattern = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const maxDownloadBytes = 512 * 1024 * 1024;
@@ -24,31 +24,99 @@ function assetUrl(version) {
     return `${releasesPageUrl}/download/v${version}/${assetName(version)}`;
 }
 
-function inspectPortableRelease(release, currentVersion) {
-    if (release?.draft || release?.prerelease || !Array.isArray(release?.assets) ||
-        typeof release.tag_name !== 'string' || !release.tag_name.startsWith('v')) return { status: 'unavailable' };
-
-    const version = release.tag_name.slice(1);
-    if (!versionPattern.test(version) || !versionPattern.test(currentVersion)) return { status: 'unavailable' };
+function isNewer(version, currentVersion) {
     const installed = currentVersion.split('.').map(Number);
     const available = version.split('.').map(Number);
     const difference = available.findIndex((part, index) => part !== installed[index]);
-    if (difference < 0 || available[difference] < installed[difference]) {
-        return { status: 'up-to-date', version: currentVersion };
-    }
+    return difference >= 0 && available[difference] > installed[difference];
+}
 
-    const url = assetUrl(version);
-    const asset = release.assets.find((item) => item?.name === assetName(version) && item.state === 'uploaded');
-    const sha256 = /^sha256:([a-f0-9]{64})$/i.exec(asset?.digest)?.[1]?.toLowerCase();
-    const size = asset?.size;
-    if (asset?.browser_download_url !== url || !sha256 || !Number.isSafeInteger(size) || size <= 0 || size > maxDownloadBytes) {
-        return { status: 'unavailable', version };
-    }
-    return { status: 'available', update: { version, url, sha256, size } };
+function verifiedUpdate(version, size, sha256) {
+    if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(sha256) ||
+        !Number.isSafeInteger(size) || size <= 0 || size > maxDownloadBytes) return null;
+    return { version, url: assetUrl(version), sha256: sha256.toLowerCase(), size };
 }
 
 function findPortableUpdate(release, currentVersion) {
-    return inspectPortableRelease(release, currentVersion).update ?? null;
+    if (release?.draft || release?.prerelease || !Array.isArray(release?.assets) ||
+        typeof release.tag_name !== 'string' || !release.tag_name.startsWith('v')) return null;
+    const version = release.tag_name.slice(1);
+    if (!versionPattern.test(version) || !versionPattern.test(currentVersion) || !isNewer(version, currentVersion)) return null;
+    const url = assetUrl(version);
+    const asset = release.assets.find((item) => item?.name === assetName(version) && item.state === 'uploaded');
+    if (asset?.browser_download_url !== url) return null;
+    return verifiedUpdate(version, asset.size, /^sha256:([a-f0-9]{64})$/i.exec(asset.digest)?.[1]);
+}
+
+async function readManifest(response) {
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of response.body) {
+        length += chunk.byteLength;
+        if (length > 4096) throw new Error('更新校验清单超出大小限制');
+        chunks.push(chunk);
+    }
+    try {
+        return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+        throw new Error('更新校验清单格式无效');
+    }
+}
+
+function versionFromReleaseRedirect(location) {
+    if (!location) return null;
+    const target = new URL(location, latestReleaseUrl).href;
+    const prefix = `${releasesPageUrl}/tag/v`;
+    const version = target.slice(prefix.length);
+    return target.startsWith(prefix) && versionPattern.test(version) ? version : null;
+}
+
+// 早期正式版只在 GitHub API 的发布记录中提供文件校验值。
+async function legacyUpdate(fetch, version, currentVersion, signal, legacyApi) {
+    if (Date.now() < legacyApi.retryAt) return null;
+    const api = await fetch(`https://api.github.com/repos/${repository}/releases/tags/v${version}`, {
+        credentials: 'omit', signal, redirect: 'error',
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'w-assistant' }
+    });
+    if (api.ok) {
+        const release = await api.json();
+        return release?.tag_name === `v${version}` ? findPortableUpdate(release, currentVersion) : null;
+    }
+    await api.body?.cancel();
+    if (api.status === 429 || api.status === 403) {
+        const now = Date.now();
+        const retrySeconds = Number(api.headers.get('retry-after')) || 0;
+        const resetSeconds = Number(api.headers.get('x-ratelimit-reset')) || 0;
+        legacyApi.retryAt = Math.max(now + 60000, now + retrySeconds * 1000, resetSeconds * 1000);
+        return null;
+    }
+    if (api.status === 404) return null;
+    throw new Error(`GitHub Release 查询失败（HTTP ${api.status}）`);
+}
+
+async function checkLatestVersion(fetch, currentVersion, signal, legacyApi) {
+    const options = { credentials: 'omit', signal };
+    const page = await fetch(latestReleaseUrl, { ...options, method: 'HEAD', redirect: 'manual' });
+    if (page.status === 404) return { status: 'unavailable' };
+    if (![301, 302, 303, 307, 308].includes(page.status)) {
+        throw new Error(`GitHub 正式发布页查询失败（HTTP ${page.status}）`);
+    }
+    const version = versionFromReleaseRedirect(page.headers.get('location'));
+    if (!version || !versionPattern.test(currentVersion)) return { status: 'unavailable' };
+    if (!isNewer(version, currentVersion)) return { status: 'up-to-date', version: currentVersion };
+
+    const manifestUrl = `${releasesPageUrl}/download/v${version}/portable-update.json`;
+    const response = await fetch(manifestUrl, options);
+    let update;
+    if (response.ok) {
+        const manifest = await readManifest(response);
+        if (manifest?.version === version) update = verifiedUpdate(version, manifest.size, manifest.sha256);
+    } else {
+        await response.body?.cancel();
+        if (response.status !== 404) throw new Error(`更新校验清单读取失败（HTTP ${response.status}）`);
+        update = await legacyUpdate(fetch, version, currentVersion, signal, legacyApi);
+    }
+    return update ? { status: 'available', update } : { status: 'unavailable', version };
 }
 
 async function discardStage({ directory, file }) {
@@ -138,6 +206,7 @@ function startPortableUpdate({ target, getVersion, confirmRestart, quit, fetch }
     const controller = new AbortController();
     const { signal } = controller;
     const deferredVersions = new Set();
+    const legacyApi = { retryAt: 0 };
     let checking = false;
 
     const check = async (manual = false) => {
@@ -146,18 +215,8 @@ function startPortableUpdate({ target, getVersion, confirmRestart, quit, fetch }
         checking = true;
         let staged;
         try {
-            const response = await fetch(latestReleaseUrl, {
-                headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'w-assistant' },
-                redirect: 'error',
-                credentials: 'omit',
-                signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
-            });
-            if (response.status === 404) return { status: 'unavailable' };
-            if (response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0')) {
-                throw new Error(`GitHub 暂时限制了查询频率（HTTP ${response.status}）`);
-            }
-            if (!response.ok) throw new Error(`GitHub Release 查询失败（HTTP ${response.status}）`);
-            const result = inspectPortableRelease(await response.json(), getVersion());
+            const result = await checkLatestVersion(fetch, getVersion(),
+                AbortSignal.any([signal, AbortSignal.timeout(15000)]), legacyApi);
             if (signal.aborted) return { status: 'stopped' };
             if (result.status !== 'available') return result;
             const { update } = result;
