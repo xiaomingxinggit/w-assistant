@@ -4,104 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>w-小助手后台</title>
+    <link rel="stylesheet" href="/theme.css">
     <style>
-        :root,
-        :root[data-theme="sun"],
-        [data-theme="sun"] {
-            --bg-base: #eef1f6;
-            --bg-ambient:
-                radial-gradient(circle at 14% 12%, rgba(0, 113, 227, 0.14), transparent 38%),
-                radial-gradient(circle at 86% 18%, rgba(52, 199, 89, 0.11), transparent 36%),
-                radial-gradient(circle at 52% 88%, rgba(255, 159, 10, 0.08), transparent 44%),
-                #eef1f6;
-            --glass-pill-bg: rgba(255, 255, 255, 0.68);
-            --glass-card-bg: rgba(255, 255, 255, 0.72);
-            --glass-subcard-bg: rgba(255, 255, 255, 0.88);
-            --glass-head-bg: rgba(248, 250, 253, 0.75);
-            --glass-rim: rgba(255, 255, 255, 0.82);
-            --border-color: rgba(15, 23, 42, 0.09);
-            --border-subtle: rgba(15, 23, 42, 0.05);
-            --text-main: #1d1d1f;
-            --text-muted: #6e6e73;
-            --gpm-color: #b45309;
-            --ratio-color: #15803d;
-            --cost-color: #0369a1;
-            --accent-blue: #0071e3;
-            --accent-blue-subtle: rgba(0, 113, 227, 0.10);
-            --row-hover: rgba(0, 0, 0, 0.025);
-            --row-expanded-bg: rgba(0, 113, 227, 0.05);
-            --subtable-wrap-bg: rgba(241, 244, 249, 0.62);
-            --subtable-head-bg: rgba(245, 247, 250, 0.9);
-            --cart-tag-bg: rgba(217, 119, 6, 0.10);
-            --cart-tag-border: rgba(217, 119, 6, 0.25);
-            --cart-tag-color: #b45309;
-            --pulse-bg: rgba(22, 163, 74, 0.10);
-            --pulse-border: rgba(22, 163, 74, 0.24);
-            --pulse-color: #15803d;
-            --btn-bg: rgba(255, 255, 255, 0.62);
-            --btn-border: rgba(15, 23, 42, 0.10);
-            --btn-color: #1d1d1f;
-            --seg-bg: rgba(15, 23, 42, 0.06);
-            --seg-thumb-bg: rgba(255, 255, 255, 0.96);
-            --seg-thumb-shadow: 0 2px 8px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-            --pill-shadow: 0 10px 32px rgba(15, 23, 42, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.85);
-            --card-shadow: 0 20px 50px rgba(15, 23, 42, 0.07), 0 2px 8px rgba(15, 23, 42, 0.03), inset 0 1px 1px rgba(255, 255, 255, 0.85);
-            --subtable-shadow: 0 6px 20px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-            --flash-bg: rgba(0, 113, 227, 0.12);
-            --toast-bg: rgba(29, 29, 31, 0.84);
-            --toast-text: #f5f5f7;
-            --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-            --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-        }
-
-        :root[data-theme="dark"],
-        [data-theme="dark"] {
-            --bg-base: #07090d;
-            --bg-ambient:
-                radial-gradient(circle at 16% 10%, rgba(10, 132, 255, 0.18), transparent 40%),
-                radial-gradient(circle at 84% 22%, rgba(48, 209, 88, 0.12), transparent 38%),
-                radial-gradient(circle at 50% 90%, rgba(191, 90, 242, 0.10), transparent 45%),
-                #07090d;
-            --glass-pill-bg: rgba(24, 26, 32, 0.72);
-            --glass-card-bg: rgba(22, 24, 30, 0.70);
-            --glass-subcard-bg: rgba(30, 32, 40, 0.88);
-            --glass-head-bg: rgba(34, 36, 44, 0.72);
-            --glass-rim: rgba(255, 255, 255, 0.22);
-            --border-color: rgba(255, 255, 255, 0.12);
-            --border-subtle: rgba(255, 255, 255, 0.06);
-            --text-main: #f5f5f7;
-            --text-muted: #a1a1a6;
-            --gpm-color: #fbbf24;
-            --ratio-color: #34d399;
-            --cost-color: #38bdf8;
-            --accent-blue: #0a84ff;
-            --accent-blue-subtle: rgba(10, 132, 255, 0.16);
-            --row-hover: rgba(255, 255, 255, 0.04);
-            --row-expanded-bg: rgba(10, 132, 255, 0.10);
-            --subtable-wrap-bg: rgba(12, 14, 18, 0.65);
-            --subtable-head-bg: rgba(38, 40, 48, 0.92);
-            --cart-tag-bg: rgba(245, 158, 11, 0.16);
-            --cart-tag-border: rgba(245, 158, 11, 0.32);
-            --cart-tag-color: #fbbf24;
-            --pulse-bg: rgba(48, 209, 88, 0.15);
-            --pulse-border: rgba(48, 209, 88, 0.30);
-            --pulse-color: #30d158;
-            --btn-bg: rgba(255, 255, 255, 0.08);
-            --btn-border: rgba(255, 255, 255, 0.14);
-            --btn-color: #f5f5f7;
-            --seg-bg: rgba(255, 255, 255, 0.08);
-            --seg-thumb-bg: rgba(58, 60, 70, 0.92);
-            --seg-thumb-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-            --pill-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 1px rgba(255, 255, 255, 0.22);
-            --card-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 1px rgba(255, 255, 255, 0.20);
-            --subtable-shadow: 0 10px 28px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-            --flash-bg: rgba(10, 132, 255, 0.22);
-            --toast-bg: rgba(34, 36, 44, 0.88);
-            --toast-text: #f5f5f7;
-            --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-            --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-        }
-
         * {
             box-sizing: border-box;
             margin: 0;
@@ -117,7 +21,7 @@
             background-image: var(--bg-ambient);
             background-attachment: fixed;
             color: var(--text-main);
-            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
+            font-family: var(--font-body);
             min-height: 100vh;
             display: flex;
             flex-direction: column;
@@ -796,6 +700,25 @@
             font-weight: 650;
         }
 
+        .performance-frame {
+            display: block;
+            width: 100%;
+            height: max(480px, calc(100dvh - 164px));
+            border: 0;
+            color-scheme: light;
+        }
+
+        :root[data-theme="dark"] .performance-frame {
+            color-scheme: dark;
+        }
+
+        @media (max-width: 640px) {
+            .performance-frame {
+                width: calc(100% + 24px);
+                margin-inline: -12px;
+            }
+        }
+
         .qianchuan-shell {
             background: var(--glass-card-bg);
             border: 1px solid var(--border-color);
@@ -1213,6 +1136,7 @@
         <div class="dashboard-tabs" role="tablist" aria-label="总控页面">
             <button type="button" id="liveTab" role="tab" aria-selected="true" aria-controls="livePanel">直播监控</button>
             <button type="button" id="qianchuanTab" role="tab" aria-selected="false" aria-controls="qianchuanPanel" tabindex="-1">乘方商品</button>
+            <button type="button" id="performanceTab" role="tab" aria-selected="false" aria-controls="performancePanel" tabindex="-1">业绩汇总</button>
         </div>
         <section id="livePanel" role="tabpanel" aria-labelledby="liveTab">
         <div class="table-card" id="tableCard">
@@ -1286,6 +1210,11 @@
                     </select>
                 </label>
             </div>
+        </section>
+
+        <section id="performancePanel" role="tabpanel" aria-labelledby="performanceTab" hidden>
+            <iframe id="performanceFrame" class="performance-frame" title="直播间月底业绩计算"
+                sandbox="allow-scripts allow-downloads" data-src="/performance/options/options.html"></iframe>
         </section>
 
         <div class="qc-modal-backdrop" id="qianchuanModal" hidden role="dialog" aria-modal="true" aria-labelledby="qianchuanModalTitle">
@@ -1897,8 +1826,9 @@
 
         function setupQianchuan() {
             const get = (id) => document.getElementById(id);
-            const tabs = [get('liveTab'), get('qianchuanTab')];
-            const panels = [get('livePanel'), get('qianchuanPanel')];
+            const tabs = [...document.querySelectorAll('.dashboard-tabs [role="tab"]')];
+            const panels = tabs.map((tab) => get(tab.getAttribute('aria-controls')));
+            const performanceFrame = get('performanceFrame');
             const liveActions = ['refreshNowBtn', 'activeCountLabel', 'toggleAllBtn'].map(get);
             const clearData = get('qianchuanClearData');
             const date = get('qianchuanDate');
@@ -1922,7 +1852,7 @@
             const modalTitle = get('qianchuanModalTitle');
             const modalBody = get('qianchuanModalBody');
             const modalClose = get('qianchuanModalClose');
-            const viewButtons = [...panels[1].querySelectorAll('[data-qianchuan-view]')];
+            const viewButtons = [...get('qianchuanPanel').querySelectorAll('[data-qianchuan-view]')];
             let pageSize = 30;
             let archiveIndex = [];
             let records = [];
@@ -3148,16 +3078,23 @@
                     entry.setAttribute('aria-hidden', String(inactive));
                     if (entry.tagName === 'BUTTON') entry.tabIndex = inactive ? -1 : 0;
                 }
-                clearData.hidden = index !== 1;
-                if (index === 1 && !loading) void load(true);
+                const tabId = tabs[index].id;
+                clearData.hidden = tabId !== 'qianchuanTab';
+                if (tabId === 'qianchuanTab' && !loading) void load(true);
+                if (tabId === 'performanceTab' && !performanceFrame.hasAttribute('src')) {
+                    performanceFrame.src = performanceFrame.dataset.src;
+                }
             }
 
+            performanceFrame.addEventListener('load', syncPerformanceTheme);
             for (const [index, tab] of tabs.entries()) {
                 tab.addEventListener('click', () => selectTab(index));
                 tab.addEventListener('keydown', (event) => {
                     if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
                     event.preventDefault();
-                    const position = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index;
+                    const offset = event.key === 'ArrowRight' ? 1 : -1;
+                    const position = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+                        (index + offset + tabs.length) % tabs.length;
                     selectTab(position);
                     tabs[position].focus();
                 });
@@ -3184,7 +3121,8 @@
             prev.addEventListener('click', () => { page--; render(); });
             next.addEventListener('click', () => { page++; render(); });
             pageSizeSelect.addEventListener('change', () => { pageSize = Number(pageSizeSelect.value) || 30; page = 1; render(); });
-            if (window.location.hash === '#qianchuan') selectTab(1);
+            const initialTab = tabs.findIndex((tab) => `#${tab.id.replace(/Tab$/, '')}` === window.location.hash);
+            if (initialTab !== -1) selectTab(initialTab);
         }
         window.addEventListener('DOMContentLoaded', setupQianchuan);
     </script>
@@ -3226,9 +3164,18 @@
             thumbRaf = requestAnimationFrame(stepThumbSpring);
         }
 
+        function syncPerformanceTheme() {
+            const frame = document.getElementById('performanceFrame');
+            if (!frame?.hasAttribute('src')) return;
+            const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+            // 沙箱内页面使用不透明源，消息只发送主题给指定窗口。
+            frame.contentWindow?.postMessage({ type: 'performance-theme', theme }, '*');
+        }
+
         function setTheme(theme) {
             const chosen = theme === 'dark' ? 'dark' : 'sun';
             document.documentElement.setAttribute('data-theme', chosen);
+            syncPerformanceTheme();
             try {
                 localStorage.setItem('douyin_monitoring_theme', chosen);
             } catch (e) {}

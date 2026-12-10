@@ -16,6 +16,7 @@ const { version: appVersion } = require('../../package.json');
 const { MetricsCalculator } = require('../calculator/engine');
 const { LocalStore } = require('../storage/store');
 const { handleQianchuanRequest } = require('./qianchuan');
+const { servePerformance } = require('../presentation/performance');
 
 class CollectorServer {
     constructor(options = {}) {
@@ -23,6 +24,7 @@ class CollectorServer {
         this.host = options.host || '127.0.0.1';
         this.calculator = options.calculator || new MetricsCalculator();
         this.store = options.store || new LocalStore(options.dataDir);
+        this.chromeExTestDir = options.chromeExTestDir ?? process.env.CHROME_EX_TEST_DIR;
         this.serverInstanceId = options.serverInstanceId || randomUUID();
         this.server = null;
         this.sseClients = new Set();
@@ -117,6 +119,10 @@ class CollectorServer {
             void handleQianchuanRequest(req, res, url, this.store.qianchuan);
             return;
         }
+        if (pathname.startsWith('/performance/')) {
+            void servePerformance(req, res, pathname, this.chromeExTestDir);
+            return;
+        }
 
         // 设置跨域头 (允许油猴脚本和本地前端任意访问)
         res.setHeader('Access-Control-Allow-Origin', '*');
@@ -144,6 +150,11 @@ class CollectorServer {
             this._handleSseSubscribe(req, res);
         } else if (req.method === 'GET' && pathname === '/api/export/csv') {
             this._handleExportCsv(req, res);
+        } else if (req.method === 'GET' && pathname === '/theme.css') {
+            fs.readFile(path.resolve(__dirname, '../presentation/renderer/theme.css'), (err, css) => {
+                if (err) return res.writeHead(404).end();
+                res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' }).end(css);
+            });
         } else if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
             this._serveDashboardHtml(req, res);
         } else {

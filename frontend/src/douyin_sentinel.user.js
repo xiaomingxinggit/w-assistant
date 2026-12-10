@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.20.20
-// @description  监控抖音电商罗盘大屏，采集千川推商品素材、关联商品及人群数据
+// @version      1.20.21
+// @description  监控抖音电商罗盘大屏，采集千川直播业绩、推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
 // @match        https://qianchuan.jinritemai.com/*
@@ -50,7 +50,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.20.20',
+        version: '1.20.21',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -2080,7 +2080,7 @@
     const jobKey = `${prefix}:job`;
     const settingsKey = `${prefix}:settings`;
     const cacheGenerationKey = `${prefix}:cache-generation`;
-    const archiveKinds = new Set(['materials', 'products', 'associations']);
+    const archiveKinds = new Set(['materials', 'products', 'associations', 'performance']);
     const materialPageSize = 100;
     const materialDetailLimit = 50;
     const defaultConcurrency = 10;
@@ -2123,6 +2123,7 @@
     let showStatus = () => {};
     let showToast = () => {};
     let renderArchive = () => {};
+    let livePerformanceAbort;
 
     function offsetDay(date, offset) {
         return new Date(Date.parse(`${date}T00:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
@@ -2136,6 +2137,7 @@
         const nextGeneration = crypto.randomUUID();
         GM_setValue(cacheGenerationKey, `${nextGeneration}:clearing`);
         try {
+            livePerformanceAbort?.abort();
             sessionStorage.removeItem(jobKey);
             records.length = 0;
             pendingPlanRequests.clear();
@@ -2258,7 +2260,7 @@
         if (!readJob()) renderArchive();
         await syncSnapshot(shop, endDate, 'associations', { collectedAt, items: [item] });
         if (queryInfo.cacheGeneration === cacheGeneration() && !readJob()) {
-            showStatus(item.complete ? '关联商品明细已同步' : `关联商品已同步 ${item.captured}/${total} 条`);
+            showStatus(item.complete ? '关联商品明细已同步' : `关联商品已同步 ${item.captured}/${total} 条`, false, 'products');
         }
     }
 
@@ -2301,7 +2303,7 @@
                 && queryInfo.shop === currentShop() && queryInfo.cacheGeneration === cacheGeneration()) {
                 void archiveAssociation(queryInfo, response).catch((error) => {
                     if (queryInfo.cacheGeneration === cacheGeneration() && !readJob()) {
-                        showStatus(`关联商品明细处理失败 ${error.message}`, true);
+                        showStatus(`关联商品明细处理失败 ${error.message}`, true, 'products');
                     }
                 });
             }
@@ -2335,6 +2337,163 @@
         const filter = body.Filters.Conditions.find((item) => item?.Field === 'advertiser_id');
         return (body.aavid == null || String(body.aavid) === advertiser)
             && (!filter || materialFilter(body, 'advertiser_id') === advertiser);
+    }
+
+    const liveStartFields = ['StartTime', 'startTime', 'start_time', 'startDate'];
+    const liveEndFields = ['EndTime', 'endTime', 'end_time', 'endDate'];
+    const liveCostFields = ['stat_cost_for_overall_roi2', 'stat_cost_for_roi2',
+        'approx_author_stat_cost_for_overall_roi2_fork', 'stat_cost'];
+    let lastLivePerformanceCapture;
+
+    function liveCapturePage() {
+        const page = new URL(window.location.href);
+        const path = page.pathname.replace(/\/$/, '');
+        const accounts = page.searchParams.getAll('aavid');
+        const plans = page.searchParams.getAll('adId');
+        if (page.origin !== origin || !['/overall-prom/detail', '/uni-prom/detail'].includes(path)
+            || accounts.length !== 1 || plans.length !== 1 || !/^\d+$/.test(accounts[0]) || !/^\d+$/.test(plans[0])) return null;
+        return { account: accounts[0], planId: plans[0], path };
+    }
+
+    function isCurrentLiveCapture(scope) {
+        const page = liveCapturePage();
+        return Boolean(page && scope && page.account === scope.account && page.planId === scope.planId
+            && (!scope.path || scope.path === page.path));
+    }
+
+    function livePerformanceTemplate(scope) {
+        const capture = lastLivePerformanceCapture;
+        if (capture && isCurrentLiveCapture(scope) && isCurrentLiveCapture(capture)) return capture;
+    }
+
+    function liveRequestCandidate(method, input) {
+        if (String(method).toUpperCase() !== 'POST') return;
+        try {
+            const url = new URL(input, window.location.href);
+            const sources = url.searchParams.getAll('reqFrom');
+            if (url.origin !== origin || url.pathname !== paths.material
+                || sources.length !== 1 || sources[0] !== 'compareTrend') return;
+            const scope = liveCapturePage();
+            if (!scope) return;
+            for (const [key, value] of [['aavid', scope.account], ['adId', scope.planId]]) {
+                const entries = url.searchParams.getAll(key);
+                if (entries.length && (entries.length !== 1 || entries[0] !== value)) return;
+            }
+            return { ...scope, sequence: ++querySequence };
+        } catch {}
+    }
+
+    function liveCalendarDay(value) {
+        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:$|[ T])/.test(value)) return '';
+        const day = value.slice(0, 10);
+        const parsed = new Date(day + 'T00:00:00Z');
+        return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day ? day : '';
+    }
+
+    function liveMetricValue(metric, percentage = false) {
+        if (typeof metric?.ValueStr !== 'string' && typeof metric?.ValueStr !== 'number') return;
+        const display = String(metric.ValueStr).trim();
+        const hasPercent = percentage && display.endsWith('%');
+        const text = (hasPercent ? display.slice(0, -1) : display).replace(/,/g, '').trim();
+        if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return;
+        const number = Number(text) / (hasPercent ? 100 : 1);
+        if (Number.isFinite(number) && (!percentage || number <= 1)) return number;
+    }
+
+    function liveHourlyMetrics(metrics) {
+        const cost = liveCostFields.map((key) => liveMetricValue(metrics?.[key])).find((value) => value !== undefined);
+        const gmv = liveMetricValue(metrics?.total_pay_order_gmv_include_coupon_for_roi2);
+        const refundMetric = metrics?.total_refund_order_gmv_for_roi2_1h_rate;
+        let refundRate1h = liveMetricValue(refundMetric, true);
+        if (refundRate1h === undefined && gmv === 0 && /^(?:[-—]|)$/.test(String(refundMetric?.ValueStr ?? 'missing').trim())) {
+            refundRate1h = 0;
+        }
+        if (cost !== undefined && gmv !== undefined && refundRate1h !== undefined) return { cost, gmv, refundRate1h };
+    }
+
+    function liveHourlyRows(result, date) {
+        const response = result.response;
+        const code = response?.code ?? response?.status_code ?? response?.BaseResp?.StatusCode ?? response?.data?.BaseResp?.StatusCode;
+        const stats = response?.data?.StatsData;
+        if (result.status !== 200 || (code != null && !['0', '200'].includes(String(code))) || !Array.isArray(stats?.Rows)) return;
+        if (stats.TotalCount != null && Number(stats.TotalCount) !== stats.Rows.length) return;
+        if (!stats.Rows.length) {
+            const total = Array.isArray(stats.Totals) ? stats.Totals[0] : stats.Totals;
+            const metrics = liveHourlyMetrics(total?.Metrics ?? total);
+            if (metrics?.cost === 0 && metrics.gmv === 0) return [];
+            return;
+        }
+        const rows = new Map();
+        for (const row of stats.Rows) {
+            const stamp = String(row?.Dimensions?.stat_time_hour?.ValueStr ?? '').trim();
+            const match = stamp.match(/^(?:(\d{4}-\d{2}-\d{2})[ T])?([01]?\d|2[0-3])(?::00(?::00)?)?$/);
+            const metrics = liveHourlyMetrics(row?.Metrics);
+            if (!match || (match[1] && match[1] !== date) || !metrics) return;
+            const time = match[2].padStart(2, '0') + ':00:00';
+            if (rows.has(time)) return;
+            rows.set(time, { date, time, ...metrics });
+        }
+        return [...rows.values()].sort((left, right) => left.time.localeCompare(right.time));
+    }
+
+    function rememberLivePerformance(candidate, rawBody, result, request) {
+        if (!isCurrentLiveCapture(candidate) || (lastLivePerformanceCapture?.sequence ?? 0) > candidate.sequence) return;
+        try {
+            const body = JSON.parse(rawBody);
+            const startKeys = liveStartFields.filter((key) => Object.hasOwn(body, key));
+            const endKeys = liveEndFields.filter((key) => Object.hasOwn(body, key));
+            const date = liveCalendarDay(body[startKeys[0]]);
+            if (!date || !endKeys.length || [...startKeys, ...endKeys].some((key) => liveCalendarDay(body[key]) !== date)
+                || (body.reqFrom != null && body.reqFrom !== 'compareTrend')
+                || (body.aavid != null && String(body.aavid) !== candidate.account)
+                || (body.adId != null && String(body.adId) !== candidate.planId)
+                || (body.PageParams?.Offset != null && Number(body.PageParams.Offset) !== 0)
+                || !liveHourlyRows(result, date)) return;
+            lastLivePerformanceCapture = { ...candidate, body, startKeys, endKeys, request };
+        } catch {}
+    }
+
+    async function collectLivePerformance(scope, startDate, endDate, { onProgress, signal } = {}) {
+        const capture = livePerformanceTemplate(scope);
+        if (!capture) throw new Error('请先在当前直播计划详情页查询单日统计');
+        if (liveCalendarDay(startDate) !== startDate || liveCalendarDay(endDate) !== endDate
+            || !startDate || !endDate || startDate > endDate || endDate > today()) throw new Error('直播业绩日期无效');
+        const dates = [];
+        for (let date = startDate; date <= endDate; date = offsetDay(date, 1)) {
+            if (dates.length === 32) throw new Error('一次最多采集 32 天直播业绩');
+            dates.push(date);
+        }
+        let completed = 0;
+        function verifyCapture() {
+            if (signal?.aborted) throw new Error('已停止直播业绩采集');
+            if (!isCurrentLiveCapture(capture)) throw new Error('千川直播计划已切换，请重新采集');
+        }
+        async function fetchDay(date) {
+            const body = { ...capture.body };
+            for (const key of capture.startKeys) body[key] = dateStart(date);
+            for (const key of capture.endKeys) body[key] = dateEnd(date);
+            const payload = JSON.stringify(body);
+            verifyCapture();
+            let result = await capture.request(payload, signal);
+            verifyCapture();
+            if (result.status === 0 || result.status >= 500) {
+                result = await capture.request(payload, signal);
+                verifyCapture();
+            }
+            const rows = liveHourlyRows(result, date);
+            if (!rows) throw new Error(date + ' 未返回有效的直播小时明细（HTTP ' + (result.status || '无响应') + '）');
+            completed++;
+            onProgress?.({ completed, total: dates.length });
+            return rows;
+        }
+        const rows = [];
+        for (let offset = 0; offset < dates.length; offset += 2) {
+            const batch = await Promise.allSettled(dates.slice(offset, offset + 2).map(fetchDay));
+            const failure = batch.find((entry) => entry.status === 'rejected');
+            if (failure) throw failure.reason;
+            for (const entry of batch) rows.push(...entry.value);
+        }
+        return rows;
     }
 
     function readXhrResponse(xhr) {
@@ -2378,8 +2537,9 @@
         xhr.open = function (method, url, ...args) {
             const result = open.call(this, method, url, ...args);
             if (!replayXhrs.has(this)) {
-                const jobId = replayTemplateJob(method, url);
-                requests.set(this, { method, url, jobId, headers: jobId ? [] : null });
+                const live = liveRequestCandidate(method, url);
+                const jobId = !live && replayTemplateJob(method, url);
+                requests.set(this, { method, url, jobId, live, headers: jobId || live ? [] : null });
             }
             return result;
         };
@@ -2393,7 +2553,41 @@
         }
         xhr.send = function (body) {
             const request = requests.get(this);
-            const info = request && !observedXhrs.has(this) && query(request.method, request.url, body);
+            if (!request || observedXhrs.has(this)) return send.apply(this, arguments);
+            if (request.live) {
+                const url = new URL(request.url, window.location.href).href;
+                const withCredentials = this.withCredentials;
+                const onLoadEnd = () => {
+                    observedXhrs.delete(this);
+                    rememberLivePerformance(request.live, body, { status: this.status, response: readXhrResponse(this) },
+                        (nextBody, signal) => new Promise((resolve) => {
+                            if (signal?.aborted) return resolve({ status: 0 });
+                            const replay = new pageWindow.XMLHttpRequest();
+                            replayXhrs.add(replay);
+                            replay.open('POST', url, true);
+                            replay.withCredentials = withCredentials;
+                            replay.timeout = replayTimeout;
+                            for (const [name, value] of request.headers) replay.setRequestHeader(name, value);
+                            const abort = () => replay.abort();
+                            signal?.addEventListener('abort', abort, { once: true });
+                            replay.addEventListener('loadend', () => {
+                                signal?.removeEventListener('abort', abort);
+                                resolve({ status: replay.status, response: readXhrResponse(replay) });
+                            }, { once: true });
+                            replay.send(nextBody);
+                        }));
+                };
+                observedXhrs.add(this);
+                this.addEventListener('loadend', onLoadEnd, { once: true });
+                try {
+                    return send.apply(this, arguments);
+                } catch (error) {
+                    this.removeEventListener('loadend', onLoadEnd);
+                    observedXhrs.delete(this);
+                    throw error;
+                }
+            }
+            const info = query(request.method, request.url, body);
             if (!info) return send.apply(this, arguments);
             if (request.jobId && isReplayTemplate(info, request.jobId)) {
                 const withCredentials = this.withCredentials;
@@ -2435,9 +2629,10 @@
             if (replayFetches.has(input)) return fetch.apply(this, arguments);
             const url = input?.url ?? input;
             const method = options?.method ?? input?.method;
-            const jobId = replayTemplateJob(method, url);
+            const live = liveRequestCandidate(method, url);
+            const jobId = !live && replayTemplateJob(method, url);
             let snapshot;
-            if (jobId) {
+            if (jobId || live) {
                 try { snapshot = new pageWindow.Request(input?.clone?.() ?? input, options); } catch {}
             }
             const pending = fetch.apply(this, arguments);
@@ -2445,6 +2640,16 @@
                 const receiver = this;
                 const result = readFetchResult(pending);
                 snapshot.clone().text().then(async (body) => {
+                    if (live) {
+                        rememberLivePerformance(live, body, await result, (nextBody, signal) => {
+                            const deadline = pageWindow.AbortSignal.timeout(replayTimeout);
+                            const activeSignal = signal ? pageWindow.AbortSignal.any([deadline, signal]) : deadline;
+                            return readFetchResult(fetch.call(receiver, snapshot.clone(), {
+                                body: nextBody, signal: activeSignal, redirect: 'error'
+                            }));
+                        });
+                        return;
+                    }
                     if (readJob()?.id !== jobId) return;
                     const info = query(method, url, body);
                     if (!info) return;
@@ -2463,7 +2668,7 @@
                     const { status, response } = await result;
                     record(info, status, response);
                 }).catch(() => {});
-            } else {
+            } else if (!live) {
                 const info = query(method, url, options?.body);
                 if (info) readFetchResult(pending).then(({ status, response }) => record(info, status, response));
             }
@@ -2531,12 +2736,178 @@
         return find('.qc-navigator-account .shop-name:not(.gray)')?.textContent.trim();
     }
 
+    function livePerformanceDisplayed(element) {
+        if (!element?.isConnected) return false;
+        for (let node = element; node; node = node.parentElement) {
+            const style = window.getComputedStyle(node);
+            if (node.hidden || node.getAttribute('aria-hidden') === 'true' || style.display === 'none'
+                || ['hidden', 'collapse'].includes(style.visibility) || Number.parseFloat(style.opacity) < 0.98) return false;
+        }
+        return true;
+    }
+
+    function livePerformanceShopName(shop, name) {
+        return shops.includes(shop) && (name === shop || (shop === 'chikoku女鞋旗舰店' && name === `${shop}-6`));
+    }
+
+    function livePerformanceAccount(shop, requireUrl = false) {
+        const header = find('.qc-navigator-account .account-info-box');
+        const name = header && find('.shop-name:not(.gray)', header);
+        const id = header && find('.shop-name.gray', header);
+        if (!livePerformanceDisplayed(name) || !livePerformanceDisplayed(id)
+            || !livePerformanceShopName(shop, name.textContent.trim())) return null;
+        const advertiser = (id.getAttribute('title') || id.textContent).trim().replace(/^ID\s*[：:]\s*/i, '');
+        const urlAccount = account();
+        if (!/^\d+$/.test(advertiser) || ((urlAccount || requireUrl) && urlAccount !== advertiser)) return null;
+        return advertiser;
+    }
+
+    function livePerformanceDetailScope(shop) {
+        const url = new URL(window.location.href);
+        if (url.origin !== origin || !['/overall-prom/detail', '/uni-prom/detail'].includes(url.pathname.replace(/\/$/, ''))) return null;
+        const advertiser = livePerformanceAccount(shop, true);
+        const planId = url.searchParams.get('adId');
+        if (!advertiser || !/^\d+$/.test(planId || '')) return null;
+        const titles = [...document.querySelectorAll('[class*="detailHeader-"] [class*="titleRow-"] [class^="title-"]')]
+            .filter(element => visible(element) && livePerformanceDisplayed(element));
+        if (titles.length !== 1 || !livePerformanceShopName(shop, titles[0].textContent.trim())) return null;
+        return { account: advertiser, planId };
+    }
+
+    function livePerformanceTabs() {
+        const candidates = [];
+        for (const live of document.querySelectorAll('[role="tab"]')) {
+            if (live.textContent.trim() !== '直播' || !visible(live) || !livePerformanceDisplayed(live)) continue;
+            const tablist = live.closest('[role="tablist"]');
+            if (!tablist) continue;
+            const products = [...tablist.querySelectorAll('[role="tab"]')].filter(tab => tab.closest('[role="tablist"]') === tablist
+                && tab.textContent.trim() === '商品' && visible(tab) && livePerformanceDisplayed(tab));
+            const panelId = live.getAttribute('aria-controls') ?? (/^rc-tabs-.*-tab-/.test(live.id) ? live.id.replace('-tab-', '-panel-') : '');
+            const panel = panelId && document.getElementById(panelId);
+            if (products.length === 1 && panel?.getAttribute('role') === 'tabpanel') candidates.push({ live, product: products[0], panel });
+        }
+        return candidates.length === 1 ? candidates[0] : null;
+    }
+
+    function livePerformanceTabSelected(tab) {
+        const selected = tab.getAttribute('aria-selected');
+        if (selected !== null) return selected === 'true';
+        return Boolean(tab.closest('.ant-tabs-tab-active, .rc-tabs-tab-active, .aurora-qc-tabs-tab-active'));
+    }
+
+    function livePerformanceTableScope({ panel }) {
+        if (!livePerformanceDisplayed(panel)) return null;
+        const headers = 'thead th, thead td, [role="columnheader"]';
+        const liveColumns = ['抖音号', '被投抖音号'];
+        const productColumns = ['商品', '商品信息', '商品名称', '商品ID', '商品名称/ID', '商品名称/商品ID'];
+        const hasColumn = (root, names) => [...root.querySelectorAll(headers)].some(cell => visible(cell)
+            && livePerformanceDisplayed(cell) && [cell, ...cell.querySelectorAll('span, div')].some(label => visible(label)
+                && livePerformanceDisplayed(label) && names.includes(label.textContent.trim())));
+        const bodies = [...document.querySelectorAll('table tbody')].filter(livePerformanceDisplayed);
+        const inPanel = bodies.some(body => panel.contains(body));
+        if (inPanel) return hasColumn(panel, liveColumns) && !hasColumn(panel, productColumns) ? panel : null;
+
+        // Current Aurora tables may render outside an empty controlled panel, with split header and body tables.
+        const scopes = new Set();
+        const widgets = '.qc-table-inner-ui-table, .ovui-table__container, [class*="aurora-qc-table"], [class*="aurora-table"], .ant-table-wrapper, .ant-table-container, .table-container';
+        for (const table of document.querySelectorAll('table')) {
+            if (!visible(table) || !livePerformanceDisplayed(table) || !hasColumn(table, liveColumns)) continue;
+            let scope = table;
+            while (scope && scope !== document.body && !bodies.some(body => scope.contains(body))) {
+                scope = scope.parentElement?.closest(widgets);
+            }
+            if (scope && scope !== document.body && !hasColumn(scope, productColumns)) scopes.add(scope);
+        }
+        return scopes.size === 1 ? scopes.values().next().value : null;
+    }
+
+    async function waitForLivePerformance(read, message, timeout = 12000) {
+        const until = Date.now() + timeout;
+        while (Date.now() < until) {
+            const result = read();
+            if (result) return result;
+            await new Promise(resolve => setTimeout(resolve, 150));
+        }
+        throw new Error(message);
+    }
+
+    async function openLivePerformanceDetail(shop, isActive = () => true) {
+        const onList = () => ['/overall-prom', '/uni-prom/overall'].includes(window.location.pathname.replace(/\/$/, ''));
+        if (!onList()) throw new Error('请先打开千川「乘方」投放管理列表');
+        const advertiser = await waitForLivePerformance(() => livePerformanceAccount(shop), `无法确认当前千川账户为 ${shop}`);
+        let clickedLive = false;
+        const title = await waitForLivePerformance(() => {
+            if (!isActive()) throw new Error('采集已停止');
+            if (!onList() || livePerformanceAccount(shop) !== advertiser) throw new Error('千川页面或账户已切换');
+            const tabs = livePerformanceTabs();
+            if (!tabs) return null;
+            const liveSelected = livePerformanceTabSelected(tabs.live);
+            const productSelected = livePerformanceTabSelected(tabs.product);
+            if (!liveSelected && productSelected && !clickedLive && !tabs.live.disabled && tabs.live.getAttribute('aria-disabled') !== 'true') {
+                clickedLive = true;
+                tabs.live.click();
+            }
+            if (!liveSelected || productSelected) return null;
+            const scope = livePerformanceTableScope(tabs);
+            if (!scope) return null;
+            const spinners = '.aurora-spin-spinning, .ant-spin-spinning, [class*="spin-spinning"]';
+            if ([tabs.panel, scope].some(root => [...root.querySelectorAll(spinners)].some(livePerformanceDisplayed))) return null;
+            const matches = [...scope.querySelectorAll('tbody tr')].filter(row => visible(row) && livePerformanceDisplayed(row))
+                .map(row => ['.oc-promotion-live-adinfo-pointer', 'a, button, [role="button"], .aurora-qc-typography-content', 'span, div']
+                    .map(selector => [...row.querySelectorAll(selector)].filter(element => visible(element) && livePerformanceDisplayed(element)
+                        && livePerformanceShopName(shop, element.textContent.trim())))
+                    .find(elements => elements.length)?.at(-1)).filter(Boolean);
+            if (matches.length > 1) throw new Error(`直播计划列表中存在多个 ${shop}，请手动打开对应详情`);
+            return matches[0];
+        }, `未确认「直播」列表中 ${shop} 的投放计划`);
+        if (isActive()) title.click();
+    }
+
+    async function triggerLivePerformanceTemplate(shop, isActive = () => true) {
+        const scope = livePerformanceDetailScope(shop);
+        if (!scope) throw new Error(`未确认 ${shop} 的直播计划详情`);
+        const verify = () => {
+            if (!isActive()) throw new Error('采集已停止');
+            const current = livePerformanceDetailScope(shop);
+            if (current?.account !== scope.account || current?.planId !== scope.planId) throw new Error('千川直播计划已切换');
+        };
+        const yesterdayShortcut = () => {
+            const panels = '.ovui-range-picker__popper--show, .aurora-qc-picker-dropdown';
+            for (const panel of document.querySelectorAll(panels)) {
+                if (!visible(panel) || !livePerformanceDisplayed(panel)) continue;
+                const selector = '.oc-range-picker-shortcut .ovui-shortcut, button, [role="button"], span, div';
+                const matches = [...panel.querySelectorAll(selector)].filter(element => visible(element) && livePerformanceDisplayed(element)
+                    && element.textContent.trim() === '昨天' && !element.disabled && element.getAttribute('aria-disabled') !== 'true');
+                const shortcut = matches.find(element => element.matches('.ovui-shortcut, button, [role="button"]')) ?? matches.at(-1);
+                if (shortcut) return shortcut;
+            }
+            return null;
+        };
+        if (!yesterdayShortcut()) {
+            const control = await waitForLivePerformance(() => {
+                verify();
+                return [...document.querySelectorAll('.aurora-qc-picker-range input[date-range="start"], input[placeholder="请选择开始日期"]')]
+                    .find(input => visible(input) && livePerformanceDisplayed(input) && !input.disabled)
+                    ?? [...document.querySelectorAll('#app-container .oc-promotion-tool-bar .oc-space.oc-space-horizontal')]
+                        .find(element => visible(element) && livePerformanceDisplayed(element) && /\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(element.textContent));
+            }, '未找到直播计划的日期控件');
+            verify();
+            control.click();
+        }
+        const shortcut = await waitForLivePerformance(() => {
+            verify();
+            return yesterdayShortcut();
+        }, '千川日期控件未显示「昨天」');
+        verify();
+        shortcut.click();
+    }
+
     function collectionPhase(job) {
         return job.phase ?? job.type;
     }
 
     async function switchShop(job, shop) {
-        const previousAccount = job.type === 'batch' || job.type === 'materials' ? account() : null;
+        const previousAccount = job.type === 'products' ? null : account();
         const menu = await waitFor(job, () => find('.qc-navigator-account [data-auto-id="popover-hover-slot"]'), '千川账户菜单');
         menu.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
         const switchButton = await waitFor(job, () => exact('.checkout-account', '切换'), '切换账户按钮');
@@ -2544,7 +2915,7 @@
         const target = await waitFor(job, () => exact('.qc-ui-navigator-account-item .account-name', shop), shop);
         target.click();
         await waitFor(job, () => {
-            const selected = account();
+            const selected = job.type === 'performance' ? livePerformanceAccount(shop.replace(/-6$/, '')) : account();
             return currentShop() === shop && selected && selected !== previousAccount;
         }, shop, 30000);
     }
@@ -3401,8 +3772,109 @@
         job.prepared = '';
     }
 
+    async function collectShopPerformance(job, shop) {
+        const accountName = shop === 'chikoku女鞋旗舰店' ? `${shop}-6` : shop;
+        const isActive = () => readJob()?.id === job.id;
+        await waitFor(job, currentShop, '千川账户');
+        if (currentShop() !== accountName) await switchShop(job, accountName);
+        const advertiser = await waitFor(job, () => livePerformanceAccount(shop), '当前千川账户 ID');
+        const verifyLiveShop = () => {
+            if (!isActive()) throw new Error('采集已停止');
+            if (currentShop() !== accountName || livePerformanceAccount(shop) !== advertiser) throw new Error('千川账户已切换，请重新采集');
+        };
+        verifyLiveShop();
+
+        const entry = `${shop}:${advertiser}`;
+        const detailRoute = () => /^\/(?:overall-prom|uni-prom)\/detail\/?$/.test(location.pathname);
+        const listRoute = () => /^\/(?:overall-prom|uni-prom\/overall)\/?$/.test(location.pathname);
+        if (job.prepared !== entry || !detailRoute()) {
+            if (!listRoute()) {
+                const menu = await waitFor(job, () => exact(
+                    '[data-e2e*="navigatormenu_overall"], #navigator-menu [id^="firstTitle_"], [class*="navigator-first"], header a', '乘方'
+                ), '乘方导航');
+                menu.click();
+                await waitFor(job, listRoute, '乘方投放管理');
+            }
+            verifyLiveShop();
+            job.prepared = entry;
+            writeJob(job);
+            await openLivePerformanceDetail(shop, isActive);
+        }
+
+        const scope = await waitFor(job, () => livePerformanceDetailScope(shop), '直播计划详情');
+        if (scope.account !== advertiser) throw new Error('直播计划不属于当前千川账户');
+        if (!livePerformanceTemplate(scope)) await triggerLivePerformanceTemplate(shop, isActive);
+        await waitFor(job, () => livePerformanceTemplate(scope), '直播小时统计请求');
+
+        const controller = new AbortController();
+        livePerformanceAbort = controller;
+        try {
+            const range = jobRange(job);
+            const rows = await collectLivePerformance(scope, range.startDate, range.endDate, {
+                signal: controller.signal,
+                onProgress: ({ completed, total }) => {
+                    if (readJob()?.id !== job.id) controller.abort();
+                    else showStatus(`${shop} 直播业绩 ${completed}/${total} 天`);
+                }
+            });
+            verifyLiveShop();
+            if (livePerformanceDetailScope(shop)?.planId !== scope.planId) throw new Error('直播计划已切换，请重试');
+            return { ...range, rows, collectedAt: new Date().toISOString() };
+        } finally {
+            if (livePerformanceAbort === controller) livePerformanceAbort = undefined;
+        }
+    }
+
+    async function runLivePerformance(job) {
+        while (readJob()?.id === job.id && job.shopIndex < job.shops.length) {
+            const shop = job.shops[job.shopIndex];
+            showStatus(`${shop} ${job.shopIndex + 1}/${job.shops.length} 直播业绩`);
+            try {
+                const report = await collectShopPerformance(job, shop);
+                if (readJob()?.id !== job.id) return;
+                GM_setValue(archiveKey('performance', shop, job.date, job.performancePeriod), report);
+            } catch (error) {
+                if (readJob()?.id !== job.id) return;
+                job.paused = true;
+                job.prepared = '';
+                job.error = `${shop} ${error.message}`;
+                writeJob(job);
+                showStatus(`直播业绩已暂停 ${job.error}`, true);
+                return;
+            }
+            job.shopIndex++;
+            job.prepared = '';
+            writeJob(job);
+            renderArchive();
+        }
+        if (readJob()?.id !== job.id) return;
+        sessionStorage.removeItem(jobKey);
+        showStatus('直播业绩采集完成，可按店铺导出明细', false, 'performance');
+        showToast('直播业绩采集完成');
+    }
+
+    function livePerformanceCsv(rows) {
+        const lines = ['日期,时段,消耗,GMV,1小时内退款率'];
+        for (const { date, time, cost, gmv, refundRate1h } of rows) {
+            const refund = refundRate1h == null ? '' : `${Number((Number(refundRate1h) * 100).toFixed(4))}%`;
+            lines.push([date, time, cost, gmv, refund].join(','));
+        }
+        return '\uFEFF' + lines.join('\r\n');
+    }
+
+    function livePerformanceMonthRange(month, currentDay) {
+        if (typeof month !== 'string' || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) return null;
+        const startDate = `${month}-01`;
+        if (startDate > currentDay) return null;
+        const next = new Date(`${startDate}T00:00:00Z`);
+        next.setUTCMonth(next.getUTCMonth() + 1);
+        const nextStart = next.toISOString().slice(0, 10);
+        return { startDate, endDate: nextStart <= currentDay ? nextStart : currentDay };
+    }
+
     async function run(job) {
         if (job.paused) return;
+        if (job.type === 'performance') return runLivePerformance(job);
         const batch = job.type === 'batch';
         const order = job.phaseOrder || ['materials', 'products'];
         const date = job.date;
@@ -3500,7 +3972,7 @@
         }
         sessionStorage.removeItem(jobKey);
         const doneMsg = job.errors.length ? job.errors.join('；') : '三家店铺采集并同步完成';
-        showStatus(doneMsg, job.errors.length > 0);
+        showStatus(doneMsg, job.errors.length > 0, 'products');
         if (!job.errors.length) showToast('三家店铺采集完成，已自动同步到后台！');
     }
 
@@ -3536,11 +4008,21 @@
                 header button{border:0;background:rgba(15,23,42,0.05);box-shadow:none;font-size:16px;line-height:1;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;color:#6e6e73;padding:0}
                 header button:hover:not(:disabled){background:rgba(15,23,42,0.10);color:#1d1d1f;box-shadow:none}
                 main{padding:14px;display:grid;gap:12px}
+                .collection-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin:12px 14px 0;padding:3px;border:1px solid rgba(15,23,42,0.07);border-radius:999px;background:rgba(15,23,42,0.06)}
+                .collection-tabs button{width:auto;height:auto;min-width:0;min-height:36px;line-height:1.3;padding:6px 10px;border:0;border-radius:999px;background:transparent;box-shadow:none;color:#6e6e73;font-size:13px;font-weight:500;touch-action:manipulation;transition:transform .17s cubic-bezier(0.22,1,0.36,1),opacity .15s ease}
+                .collection-tabs button:not([aria-selected="true"]):hover:not(:disabled){background:rgba(255,255,255,0.55);color:#1d1d1f;box-shadow:none}
+                .collection-tabs button[aria-selected="true"],.collection-tabs button[aria-selected="true"]:hover:not(:disabled){background:rgba(255,255,255,0.96);color:#0071e3;font-weight:600;box-shadow:0 2px 6px rgba(15,23,42,0.10),inset 0 1px 0 rgba(255,255,255,0.95)}
+                .collection-tabs button:focus-visible{outline-offset:1px}
+                .collection-tabs button:active:not(:disabled){transform:scale(.97)}
+                .collection-panel{min-width:0;display:grid;gap:12px}
+                .collection-feedback{display:grid;gap:8px}
+                .feedback-slot:not(:has(.job-actions:not([hidden]),.progress-card:not([hidden]),.status:not(:empty))){display:none}
                 fieldset{margin:0;padding:0;border:0;min-width:0;display:grid;gap:10px}
                 .card-group{background:rgba(255,255,255,0.58);border:1px solid rgba(255,255,255,0.86);border-radius:14px;padding:11px 12px;box-shadow:0 4px 18px rgba(15,23,42,0.04),inset 0 1px 0 rgba(255,255,255,0.92)}
                 .grid-archive{display:grid;grid-template-columns:1fr 1fr;gap:8px}
                 .grid-range{display:grid;grid-template-columns:1fr 1fr 72px;gap:8px}
-                .shortcut-bar{display:grid;grid-template-columns:1fr;gap:3px;padding:3px;border-radius:999px;background:rgba(15,23,42,0.06);border:1px solid rgba(15,23,42,0.07)}
+                .grid-range[data-view="performance"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+                .shortcut-bar{display:grid;grid-template-columns:1fr;padding:3px;border-radius:999px;background:rgba(15,23,42,0.06);border:1px solid rgba(15,23,42,0.07)}
                 .shortcut-btn{border:0;background:transparent;box-shadow:none;padding:5px 4px;font-size:12px;font-weight:500;border-radius:999px;color:#6e6e73}
                 .shortcut-btn:hover:not(:disabled){background:rgba(255,255,255,0.55);color:#1d1d1f;box-shadow:none}
                 .shortcut-btn[aria-pressed="true"]{background:rgba(255,255,255,0.96);color:#0071e3;font-weight:600;box-shadow:0 2px 6px rgba(15,23,42,0.10),inset 0 1px 0 rgba(255,255,255,0.95)}
@@ -3549,9 +4031,46 @@
                 input,select{width:100%;min-width:0;border:1px solid rgba(15,23,42,0.09);border-radius:10px;background:rgba(255,255,255,0.78);padding:7px 10px;color:#1d1d1f;font-size:13px;font-variant-numeric:tabular-nums;box-shadow:inset 0 1px 2px rgba(15,23,42,0.03);transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease}
                 input:focus,select:focus{outline:none;background:#fff;border-color:rgba(0,113,227,0.65);box-shadow:0 0 0 3.5px rgba(0,113,227,0.14)}
                 input:disabled,select:disabled{background:rgba(255,255,255,0.45);color:#6e6e73}
-                .actions{display:grid;grid-template-columns:1fr 1.35fr;gap:9px}
-                .actions #batch{grid-column:1/-1}
+                .actions{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
                 .actions button{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:9px 12px}
+                .live-card{padding:12px;border:1px solid rgba(255,255,255,.86);border-radius:15px;background:rgba(255,255,255,.62);box-shadow:0 4px 18px rgba(15,23,42,.05),inset 0 1px 0 rgba(255,255,255,.92)}
+                .live-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+                .live-card-head h2{margin:0;font-size:13px;font-weight:650;line-height:1.4}
+                .live-control{display:grid;gap:10px}
+                .live-control-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+                .live-control-actions input,.live-control-actions button{min-height:36px}
+                .live-control-actions button{white-space:nowrap}
+                .live-switch{display:inline-grid;position:relative;flex:none;width:40px;height:24px;cursor:pointer;touch-action:manipulation}
+                .live-switch input{position:absolute;inset:0;z-index:1;appearance:none;width:100%;height:100%;margin:0;padding:0;opacity:0;cursor:pointer}
+                .live-switch span{display:block;border:1px solid rgba(15,23,42,.10);border-radius:999px;background:rgba(118,118,128,.24);box-shadow:inset 0 1px 2px rgba(15,23,42,.08)}
+                .live-switch span::before{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(15,23,42,.18);transition:transform .2s cubic-bezier(0.22,1,0.36,1)}
+                .live-switch input:checked + span{background:#16824b;border-color:#16824b}
+                .live-switch input:checked + span::before{transform:translateX(16px)}
+                .live-switch input:focus-visible + span{outline:2px solid #0071e3;outline-offset:2px}
+                .live-switch input:disabled + span{opacity:.52;cursor:not-allowed}
+                .live-range{padding-top:8px;border-top:1px solid rgba(15,23,42,.08)}
+                .live-summary{display:flex;align-items:center;gap:8px;min-height:25px;color:#1d1d1f;font-size:12px;font-weight:600;cursor:pointer;list-style:none}
+                .live-summary::-webkit-details-marker{display:none}
+                .live-summary::after{content:"";flex:none;width:6px;height:6px;margin:0 3px 0 2px;border:solid #63636b;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .18s cubic-bezier(0.22,1,0.36,1)}
+                details[open] > .live-summary::after{transform:translateY(-1px) rotate(45deg)}
+                .live-range-label{flex:1;min-width:0;overflow:hidden;color:#6e6e73;font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;text-align:right;text-overflow:ellipsis;white-space:nowrap}
+                .live-range .grid-range{margin-top:8px}
+                .live-vault{display:grid;gap:9px}
+                .live-vault-count{font-variant-numeric:tabular-nums}
+                .live-file-list{display:grid;gap:6px}
+                .live-file-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid rgba(15,23,42,.08);border-radius:10px;background:rgba(15,23,42,.035)}
+                .live-file-row[data-ready="true"]{background:rgba(22,163,74,.055);border-color:rgba(22,163,74,.18)}
+                .live-file-meta{display:grid;gap:1px;min-width:0}
+                .live-file-name{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+                .live-file-detail{color:#6e6e73;font-size:11.5px;overflow-wrap:anywhere}
+                .live-file-actions,.live-vault-footer{display:flex;justify-content:flex-end;flex:none;gap:5px}
+                .live-log-drawer .live-summary{font-size:13px}
+                .live-log-drawer .badge{margin-left:auto}
+                .live-log-list{max-height:150px;margin:8px 0 0;padding:8px 9px;overflow:auto;border-radius:9px;background:rgba(15,23,42,.055);color:#3a3a3c;list-style:none;font:11.5px/1.55 ui-monospace,Consolas,"Microsoft YaHei",monospace;overflow-wrap:anywhere}
+                .live-log-list:empty{display:none}
+                .live-log-list li + li{margin-top:4px}
+                .live-log-list [data-level="error"]{color:#b91c1c}
+                .live-log-list [data-level="warn"]{color:#92400e}
                 .job-actions{display:grid;grid-template-columns:1fr 1fr;gap:9px}
                 .job-actions[hidden]{display:none!important}
                 .job-actions #resume[hidden] + #stop{grid-column:1/-1}
@@ -3608,16 +4127,27 @@
                 .qc-toast{position:fixed;top:22px;left:50%;transform:translateX(-50%) translateY(-8px);z-index:2147483647;display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:999px;background:rgba(255,255,255,0.88);backdrop-filter:blur(22px) saturate(180%);-webkit-backdrop-filter:blur(22px) saturate(180%);border:1px solid rgba(22,163,74,0.28);box-shadow:0 16px 40px rgba(15,23,42,0.16),inset 0 1px 0 rgba(255,255,255,0.95);color:#15803d;font-size:13px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .22s ease,transform .22s cubic-bezier(0.22,1,0.36,1)}
                 .qc-toast[data-visible="true"]{opacity:1;transform:translateX(-50%) translateY(0)}
                 .qc-toast-dot{width:8px;height:8px;border-radius:50%;background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,0.18)}
+                @media (pointer:coarse){
+                    .collection-tabs button{min-height:44px}
+                }
                 @media (max-width:360px){
-                    .grid-archive,.grid-range,.actions{grid-template-columns:1fr}
+                    .grid-archive,.grid-range,.grid-range[data-view="performance"],.live-control-actions{grid-template-columns:1fr}
+                }
+                @media (prefers-reduced-motion:reduce){
+                    .collection-tabs button,.live-switch span::before,.live-summary::after{transition:none}
+                    .collection-tabs button:active:not(:disabled){transform:none}
                 }
             </style>
-            <section class="wrap" aria-label="千川商品统计" hidden>
+            <section class="wrap" aria-label="千川采集" hidden>
                 <header>
-                    <div class="header-title"><span class="header-dot" aria-hidden="true"></span><strong>千川商品统计</strong></div>
+                    <div class="header-title"><span class="header-dot" aria-hidden="true"></span><strong>千川采集</strong></div>
                     <button type="button" id="close" aria-label="收起面板">×</button>
                 </header>
-                <main>
+                <div class="collection-tabs" role="tablist" aria-label="千川采集功能">
+                    <button type="button" id="productTab" role="tab" aria-controls="productPanel" aria-selected="true">商品统计</button>
+                    <button type="button" id="liveTab" role="tab" aria-controls="livePanel" aria-selected="false" tabindex="-1">直播业绩</button>
+                </div>
+                <main id="productPanel" class="collection-panel" role="tabpanel" aria-labelledby="productTab">
                     <fieldset>
                         <div class="card-group" style="display:grid;gap:9px">
                             <div class="grid-archive">
@@ -3630,19 +4160,70 @@
                                     </select>
                                 </label>
                             </div>
-                            <div class="grid-range">
+                            <div id="collectionRange" class="grid-range" data-view="products">
                                 <label class="field"><span class="field-label">开始日期</span><input id="startDate" type="date" required></label>
                                 <label class="field"><span class="field-label">结束日期</span><input id="endDate" type="date" required></label>
-                                <label class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="${defaultConcurrency}" required></label>
+                                <label id="concurrencyField" class="field"><span class="field-label">并发数</span><input id="concurrency" type="number" min="1" max="10" value="${defaultConcurrency}" required></label>
                             </div>
                             <div class="shortcut-bar" role="group" aria-label="快捷时间范围">
-                                <button type="button" class="shortcut-btn" aria-pressed="true">近3天</button>
+                                <button type="button" id="recentDays" class="shortcut-btn" aria-pressed="true">近3天</button>
                             </div>
                         </div>
                         <div class="actions">
                             <button type="button" class="primary" id="batch">一键采集三店</button>
                         </div>
                     </fieldset>
+                    <div id="productFeedback" class="feedback-slot"></div>
+                    <section class="results-section" aria-label="归档结果">
+                        <div class="results-head">
+                            <span class="results-title">店铺归档</span>
+                            <div class="results-actions">
+                                <button type="button" id="sync" class="export-btn">同步到后台</button>
+                                <button type="button" id="export" class="export-btn">导出本日归档</button>
+                                <button type="button" id="clearCache" class="export-btn">清除缓存</button>
+                            </div>
+                        </div>
+                        <div class="results"></div>
+                    </section>
+                </main>
+                <main id="livePanel" class="collection-panel" role="tabpanel" aria-labelledby="liveTab" hidden>
+                    <section class="live-card live-control" aria-labelledby="liveControlTitle">
+                        <div class="live-card-head">
+                            <h2 id="liveControlTitle">自动化总控</h2>
+                            <label class="live-switch">
+                                <input type="checkbox" role="switch" id="liveEnabled" aria-label="启用自动化总控">
+                                <span aria-hidden="true"></span>
+                            </label>
+                        </div>
+                        <div class="live-control-actions">
+                            <label class="field"><span class="field-label">业绩月份</span><input type="month" id="liveMonth" required></label>
+                            <button type="button" class="primary" id="performance" disabled>启动抓取</button>
+                        </div>
+                        <details class="live-range" id="liveRangeOptions">
+                            <summary class="live-summary">日期范围<span class="live-range-label" id="liveRangeLabel"></span></summary>
+                            <div class="grid-range" data-view="performance">
+                                <label class="field"><span class="field-label">开始日期</span><input id="liveStartDate" type="date" required></label>
+                                <label class="field"><span class="field-label">结束日期</span><input id="liveEndDate" type="date" required></label>
+                            </div>
+                        </details>
+                        <div id="liveFeedback" class="feedback-slot"></div>
+                    </section>
+                    <section class="live-card live-vault" aria-labelledby="liveVaultTitle">
+                        <div class="live-card-head">
+                            <h2 id="liveVaultTitle">文件暂存与结果</h2>
+                            <span class="badge live-vault-count" id="liveArchiveCount">0 / 3</span>
+                        </div>
+                        <div class="live-file-list" id="liveResults"></div>
+                        <div class="live-vault-footer">
+                            <button type="button" class="export-btn" id="liveClearCache">清除缓存</button>
+                        </div>
+                    </section>
+                    <details id="liveLogDrawer" class="live-card live-log-drawer">
+                        <summary class="live-summary">运行日志<span class="badge" id="liveLogCount">0</span></summary>
+                        <ol class="live-log-list" id="liveLog"></ol>
+                    </details>
+                </main>
+                <div id="collectionFeedback" class="collection-feedback">
                     <div class="job-actions" id="jobActions" hidden>
                         <button type="button" class="primary" id="resume" hidden>继续任务</button>
                         <button type="button" id="stop" class="stop-btn" hidden>停止采集</button>
@@ -3661,18 +4242,7 @@
                         <div class="progress-shops" id="progressShops"></div>
                     </section>
                     <p class="status" role="status"></p>
-                    <section class="results-section" aria-label="归档结果">
-                        <div class="results-head">
-                            <span class="results-title">店铺归档</span>
-                            <div class="results-actions">
-                                <button type="button" id="sync" class="export-btn">同步到后台</button>
-                                <button type="button" id="export" class="export-btn">导出本日归档</button>
-                                <button type="button" id="clearCache" class="export-btn">清除缓存</button>
-                            </div>
-                        </div>
-                        <div class="results"></div>
-                    </section>
-                </main>
+                </div>
             </section>
             <button type="button" class="toggle" aria-expanded="false">w-小助手 千川</button>
             <div class="qc-toast" id="qcToast" role="status" aria-live="polite"><span class="qc-toast-dot"></span><span id="qcToastText"></span></div>
@@ -3690,6 +4260,10 @@
         const concurrency = get('concurrency');
         const audienceScope = get('audienceScope');
         const shortcut = root.querySelector('.shortcut-btn');
+        const liveEnabled = get('liveEnabled');
+        const liveMonth = get('liveMonth');
+        const liveStart = get('liveStartDate');
+        const liveEnd = get('liveEndDate');
         let syncing = false;
         let lastJobSnapshot = null;
         let lastProgressDetail = '';
@@ -3698,7 +4272,7 @@
         const savedConcurrency = Number(stored.concurrency);
         const legacyDefault = savedConcurrency === 5 && stored.concurrencyDefault == null;
         let preferredConcurrency = legacyDefault ? defaultConcurrency : (savedConcurrency || defaultConcurrency);
-        let wasRunning = Boolean(resumed);
+        let wasProductRunning = Boolean(resumed && resumed.type !== 'performance');
 
         function presetRange() {
             const anchor = archiveDate.value || today();
@@ -3717,16 +4291,59 @@
             syncShortcutHighlight();
         }
 
+        const viewKey = `${prefix}:selected-view`;
+        const liveMonthKey = `${prefix}:performance-month`;
+        const liveLogKey = `${prefix}:performance-log`;
+        const jobView = (job) => job.type === 'performance' ? 'performance' : 'products';
+        const views = {
+            products: { tab: get('productTab'), panel: get('productPanel'), feedback: get('productFeedback') },
+            performance: { tab: get('liveTab'), panel: get('livePanel'), feedback: get('liveFeedback') }
+        };
+        const statusByView = {};
+        let liveLogs = [];
+        try {
+            const logs = JSON.parse(sessionStorage.getItem(liveLogKey) || '[]');
+            if (Array.isArray(logs)) liveLogs = logs.slice(-30);
+        } catch {}
+        let view = resumed ? jobView(resumed) : GM_getValue(viewKey, 'products');
+        if (!Object.hasOwn(views, view)) view = 'products';
+
+        function renderLiveRange() {
+            get('liveRangeLabel').textContent = liveStart.value && liveEnd.value
+                ? `${liveStart.value} 至 ${liveEnd.value}` : '选择日期';
+        }
+
+        function applyLiveRange(range) {
+            liveStart.value = range?.startDate || '';
+            liveEnd.value = range?.endDate || '';
+            renderLiveRange();
+        }
+
         const todayStr = today();
+        const resumedLive = resumed?.type === 'performance';
+        const productJob = resumedLive ? null : resumed;
         archiveDate.max = todayStr;
-        archiveDate.value = resumed?.date || todayStr;
+        archiveDate.value = productJob?.date || todayStr;
         startDate.max = endDate.max = archiveDate.value;
         const [defaultStart, defaultEnd] = presetRange();
-        startDate.value = resumed ? (resumed.startDate || archiveDate.value) : defaultStart;
-        endDate.value = resumed?.endDate || defaultEnd;
-        concurrency.value = resumed ? (resumed.concurrency || 1) : preferredConcurrency;
-        audienceScope.value = resumed && resumed.audienceScope !== 'groups' ? 'full' : 'groups';
+        startDate.value = productJob ? (productJob.startDate || archiveDate.value) : defaultStart;
+        endDate.value = productJob?.endDate || defaultEnd;
+        concurrency.value = productJob ? (productJob.concurrency || 1) : preferredConcurrency;
+        audienceScope.value = productJob && productJob.audienceScope !== 'groups' ? 'full' : 'groups';
         syncShortcutHighlight();
+
+        const currentMonth = todayStr.slice(0, 7);
+        const resumedRange = resumedLive ? jobRange(resumed) : null;
+        const preferredMonth = resumedRange?.startDate?.slice(0, 7) || GM_getValue(liveMonthKey, currentMonth);
+        liveMonth.max = currentMonth;
+        liveMonth.value = livePerformanceMonthRange(preferredMonth, todayStr) ? preferredMonth : currentMonth;
+        liveStart.max = liveEnd.max = todayStr;
+        const defaultLiveRange = livePerformanceMonthRange(liveMonth.value, todayStr);
+        applyLiveRange(resumedRange || defaultLiveRange);
+        if (resumedRange && (resumedRange.startDate !== defaultLiveRange.startDate || resumedRange.endDate !== defaultLiveRange.endDate)) {
+            get('liveRangeOptions').open = true;
+        }
+        liveEnabled.checked = resumedLive;
 
         function configuration() {
             return {
@@ -3764,7 +4381,71 @@
             return element;
         }
 
+        function renderLiveVault() {
+            const vault = get('liveResults');
+            const reports = new Map();
+            const keyPrefix = `["${prefix}","performance",`;
+            const exactRange = report => report.startDate === liveStart.value && report.endDate === liveEnd.value;
+            if (liveMonth.value) {
+                for (const key of GM_listValues()) {
+                    if (!key.startsWith(keyPrefix)) continue;
+                    let shop;
+                    try { [, , shop] = JSON.parse(key); } catch { continue; }
+                    if (!shops.includes(shop)) continue;
+                    const report = GM_getValue(key, null);
+                    if (!Array.isArray(report?.rows) || typeof report.startDate !== 'string'
+                        || report.startDate.slice(0, 7) !== liveMonth.value) continue;
+                    const previous = reports.get(shop);
+                    if (!previous || (exactRange(report) && !exactRange(previous))
+                        || (exactRange(report) === exactRange(previous) && (report.collectedAt || '') > (previous.collectedAt || ''))) {
+                        reports.set(shop, report);
+                    }
+                }
+            }
+            get('liveArchiveCount').textContent = `${reports.size} / ${shops.length}`;
+            vault.replaceChildren();
+            for (const shop of shops) {
+                const report = reports.get(shop);
+                const row = textNode('article', '', vault);
+                row.className = 'live-file-row';
+                if (report) row.setAttribute('data-ready', 'true');
+                const meta = textNode('div', '', row);
+                meta.className = 'live-file-meta';
+                const name = textNode('h3', shop, meta);
+                name.className = 'live-file-name';
+                const detail = report ? `${report.rows.length} 条小时明细 ${report.startDate} 至 ${report.endDate}` : '未生成明细';
+                textNode('p', detail, meta).className = 'live-file-detail';
+                const actions = textNode('div', '', row);
+                actions.className = 'live-file-actions';
+                const button = textNode('button', '下载明细', actions);
+                button.type = 'button';
+                button.className = 'export-btn';
+                button.setAttribute('aria-label', `下载明细 ${shop}`);
+                button.disabled = !report;
+                if (!report) continue;
+                button.onclick = () => {
+                    const download = document.createElement('a');
+                    const csv = new Blob([livePerformanceCsv(report.rows)], { type: 'text/csv;charset=utf-8' });
+                    download.href = URL.createObjectURL(csv);
+                    download.download = `${shop}_${report.startDate}_至_${report.endDate}.csv`;
+                    download.click();
+                    setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+                };
+            }
+        }
+
+        function renderLiveLog() {
+            const log = get('liveLog');
+            log.replaceChildren();
+            for (const { message, error } of liveLogs) {
+                const line = textNode('li', message, log);
+                if (error) line.setAttribute('data-level', 'error');
+            }
+            get('liveLogCount').textContent = `${liveLogs.length} 条`;
+        }
+
         renderArchive = () => {
+            if (view === 'performance') return renderLiveVault();
             const reports = selectedArchives();
             results.replaceChildren();
             get('export').disabled = !reports.some((report) => report.materials || report.ranking || report.associations);
@@ -3774,9 +4455,10 @@
                 const head = textNode('div', '', article);
                 head.className = 'article-head';
                 textNode('h3', shop, head);
-                const badge = textNode('span', materials || ranking || associations ? '已归档' : '暂无归档', head);
+                const hasArchive = Boolean(materials || ranking || associations);
+                const badge = textNode('span', hasArchive ? '已归档' : '暂无归档', head);
                 badge.className = 'badge';
-                if (materials || ranking || associations) badge.setAttribute('data-active', '');
+                if (hasArchive) badge.setAttribute('data-active', '');
                 if (materials) {
                     const period = materials.startDate ? ` ${materials.startDate} 至 ${materials.endDate}` : '';
                     const count = materials.rowCount ?? (materials.rows ?? materials.items ?? []).length;
@@ -3815,10 +4497,6 @@
             const trackEl = get('progressTrack');
             const fillEl = get('progressFill');
             const shopsEl = get('progressShops');
-            if (active) {
-                lastJobSnapshot = { ...active, shops: [...(active.shops || shops)] };
-                if (message) lastProgressDetail = message;
-            }
             const job = active || lastJobSnapshot;
             const completed = !active && Boolean(lastJobSnapshot) && !isError && /完成/.test(message);
             if (!job || (!active && !completed)) {
@@ -3829,7 +4507,8 @@
             const list = job.shops?.length ? job.shops : shops;
             const totalShops = list.length;
             const batch = job.type === 'batch';
-            const typeLabel = batch ? '一键采集三店' : job.type === 'materials' ? '采集所选素材' : '查询并归档消耗';
+            const typeLabel = job.type === 'performance' ? '采集直播业绩' : batch ? '一键采集三店' :
+                job.type === 'materials' ? '采集所选素材' : '查询并归档消耗';
             const state = completed ? 'done' : job.paused ? 'paused' : 'running';
             const doneShops = completed ? totalShops : Math.min(job.shopIndex || 0, totalShops);
 
@@ -3844,7 +4523,15 @@
             if (!completed) {
                 const order = job.phaseOrder || ['materials', 'products'];
                 const isSecond = batch && job.phase === order[1];
-                if (batch) {
+                if (job.type === 'performance') {
+                    const liveMatch = lastProgressDetail.match(/直播业绩\s+(\d+)\/(\d+)\s+天/);
+                    if (liveMatch && Number(liveMatch[2]) > 0) {
+                        sub = Number(liveMatch[1]) / Number(liveMatch[2]);
+                        detailText = `${liveMatch[1]}/${liveMatch[2]} 天`;
+                    } else {
+                        detailText = '定位直播计划';
+                    }
+                } else if (batch) {
                     if (job.phase === 'products') {
                         const base = isSecond ? 0.45 : 0.05;
                         const span = 0.40;
@@ -3930,25 +4617,83 @@
             toastTimer = setTimeout(() => { toast.dataset.visible = 'false'; }, 4500);
         };
 
-        showStatus = (message, error = false) => {
-            const statusMessage = message.replaceAll('\u00B7', ' ');
-            status.textContent = statusMessage;
-            status.toggleAttribute('data-error', error);
-            const active = readJob();
-            const running = Boolean(active);
-            if (wasRunning && !running) {
+        function renderViewStatus(active = readJob()) {
+            const activeView = active ? jobView(active) : null;
+            const otherJob = active && activeView !== view;
+            const { message = '', error = false } = statusByView[view] || {};
+            status.textContent = otherJob ? `${views[activeView].tab.textContent}${active.paused ? '任务已暂停' : '正在采集'}` : message;
+            status.toggleAttribute('data-error', otherJob ? Boolean(active.paused) : error);
+            const busy = syncing || Boolean(active);
+            const productRunning = activeView === 'products';
+            if (wasProductRunning && !productRunning) {
                 audienceScope.value = 'groups';
                 concurrency.value = preferredConcurrency;
             }
-            wasRunning = running;
-            controls.disabled = syncing || running;
+            wasProductRunning = productRunning;
+            controls.disabled = busy;
+            liveEnabled.disabled = busy;
+            liveMonth.disabled = liveStart.disabled = liveEnd.disabled = busy;
+            get('performance').disabled = busy || !liveEnabled.checked;
             get('sync').disabled = controls.disabled || get('export').disabled;
             get('clearCache').disabled = syncing;
-            get('stop').hidden = !running;
+            get('liveClearCache').disabled = syncing;
+            get('stop').hidden = !active;
             get('resume').hidden = !active?.paused;
-            get('jobActions').hidden = !running;
-            renderProgress(active, statusMessage, error);
+            get('jobActions').hidden = !active;
+            if (!otherJob && (active || (lastJobSnapshot && jobView(lastJobSnapshot) === view))) {
+                renderProgress(active, message, error);
+            } else {
+                get('progressCard').hidden = true;
+            }
+            get('collectionFeedback').hidden = !active && !status.textContent && get('progressCard').hidden;
+        }
+
+        showStatus = (message, error = false, targetView) => {
+            const active = readJob();
+            const statusMessage = message.replaceAll('\u00B7', ' ');
+            const owner = targetView || (active ? jobView(active) : view);
+            statusByView[owner] = { message: statusMessage, error };
+            const lastLog = liveLogs.at(-1);
+            if (owner === 'performance' && statusMessage && lastLog?.message !== statusMessage) {
+                liveLogs = [...liveLogs.slice(-29), { message: statusMessage, error }];
+                sessionStorage.setItem(liveLogKey, JSON.stringify(liveLogs));
+                if (view === 'performance') renderLiveLog();
+            }
+            if (active) {
+                lastJobSnapshot = { ...active, shops: [...(active.shops || shops)] };
+                if (statusMessage) lastProgressDetail = statusMessage;
+            }
+            renderViewStatus(active);
         };
+
+        function selectView(nextView, remember = false) {
+            view = nextView;
+            const feedback = get('collectionFeedback');
+            const slot = views[view].feedback;
+            if (feedback.parentElement !== slot) slot.append(feedback);
+            for (const [name, { tab, panel: tabPanel }] of Object.entries(views)) {
+                const active = name === view;
+                tab.setAttribute('aria-selected', String(active));
+                tab.tabIndex = active ? 0 : -1;
+                tabPanel.hidden = !active;
+            }
+            if (view === 'performance') renderLiveLog();
+            if (remember) GM_setValue(viewKey, view);
+            renderArchive();
+            renderViewStatus();
+        }
+
+        for (const [name, { tab }] of Object.entries(views)) {
+            tab.onclick = () => selectView(name, true);
+            tab.onkeydown = (event) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                event.preventDefault();
+                const next = event.key === 'Home' ? 'products' : event.key === 'End' ? 'performance' :
+                    name === 'products' ? 'performance' : 'products';
+                selectView(next, true);
+                views[next].tab.focus();
+            };
+        }
 
         async function resume(job) {
             setOpen(true);
@@ -3957,32 +4702,51 @@
             } catch (error) {
                 if (readJob()?.id !== job.id) return;
                 sessionStorage.removeItem(jobKey);
-                showStatus(`${job.shops[job.shopIndex] || ''} ${error.message}`, true);
+                showStatus(`${job.shops[job.shopIndex] || ''} ${error.message}`, true, jobView(job));
                 pruneOldArchives();
         renderArchive();
             }
         }
 
         function start(type) {
-            if (syncing || readJob() || !archiveDate.reportValidity() || !startDate.reportValidity() || !endDate.reportValidity() || !concurrency.reportValidity()) return;
-            if (startDate.value > endDate.value) {
+            if (syncing || readJob()) return;
+            const isLive = type === 'performance';
+            const fromDate = isLive ? liveStart.value : startDate.value;
+            const toDate = isLive ? liveEnd.value : endDate.value;
+            if (isLive) {
+                if (!liveEnabled.checked || !liveMonth.reportValidity()) return;
+                const days = (Date.parse(toDate) - Date.parse(fromDate)) / 86400000 + 1;
+                if (!fromDate || !toDate || liveCalendarDay(fromDate) !== fromDate || liveCalendarDay(toDate) !== toDate ||
+                    !Number.isInteger(days) || days < 1 || days > 32 || toDate > today()) {
+                    get('liveRangeOptions').open = true;
+                    showStatus('请选择截至今天的有效日期，最多 32 天', true, 'performance');
+                    return;
+                }
+                ensureCapture();
+                liveLogs = [];
+                sessionStorage.removeItem(liveLogKey);
+                renderLiveLog();
+            } else if (!archiveDate.reportValidity() || !startDate.reportValidity() || !endDate.reportValidity() || !concurrency.reportValidity()) return;
+            if (fromDate > toDate) {
                 showStatus('开始日期不能晚于结束日期', true);
                 startDate.focus();
                 return;
             }
             pruneOldArchives();
             const settings = configuration();
-            saveConfiguration(settings);
-            const current = currentShop();
+            if (!isLive) saveConfiguration(settings);
+            const selectedShop = currentShop();
+            const current = isLive && selectedShop === 'chikoku女鞋旗舰店-6'
+                ? 'chikoku女鞋旗舰店' : selectedShop;
             const order = shops.includes(current) ? [current, ...shops.filter((shop) => shop !== current)] : shops;
-            const archiveDay = archiveDate.value || today();
+            const archiveDay = isLive ? fromDate : archiveDate.value || today();
             const phaseOrder = location.pathname.startsWith(productPage)
                 ? ['products', 'materials']
                 : ['materials', 'products'];
             const job = {
                 id: crypto.randomUUID(), type, cacheGeneration: cacheGeneration(),
-                startDate: startDate.value, endDate: endDate.value, date: archiveDay,
-                audienceScope: audienceScope.value === 'full' ? 'full' : 'groups',
+                startDate: fromDate, endDate: toDate, date: archiveDay,
+                ...(isLive ? { performancePeriod: toDate } : { audienceScope: audienceScope.value === 'full' ? 'full' : 'groups' }),
                 phaseOrder,
                 ...settings, shops: order, shopIndex: 0, prepared: '', errors: []
             };
@@ -3991,7 +4755,7 @@
             lastProgressDetail = '';
             writeJob(job);
             pruneOldArchives();
-        renderArchive();
+            renderArchive();
             void resume(job);
         }
 
@@ -4009,6 +4773,25 @@
         }
 
         get('batch').onclick = () => start('batch');
+        get('performance').onclick = () => start('performance');
+        liveEnabled.onchange = () => renderViewStatus();
+        liveMonth.onchange = () => {
+            const range = livePerformanceMonthRange(liveMonth.value, today());
+            applyLiveRange(range);
+            if (range) GM_setValue(liveMonthKey, liveMonth.value);
+            delete statusByView.performance;
+            if (lastJobSnapshot?.type === 'performance' && !readJob()) lastJobSnapshot = null;
+            renderArchive();
+            renderViewStatus();
+        };
+        liveStart.onchange = liveEnd.onchange = () => {
+            if (liveCalendarDay(liveStart.value) && liveStart.value <= today()) {
+                liveMonth.value = liveStart.value.slice(0, 7);
+                GM_setValue(liveMonthKey, liveMonth.value);
+            }
+            renderLiveRange();
+            renderArchive();
+        };
         get('resume').onclick = () => {
             const job = readJob();
             if (!job?.paused) return;
@@ -4016,20 +4799,29 @@
             job.paused = false;
             job.error = '';
             writeJob(job);
+            selectView(jobView(job));
             void resume(job);
         };
         get('stop').onclick = () => {
+            const job = readJob();
+            if (!job) return;
             lastJobSnapshot = null;
             lastProgressDetail = '';
+            livePerformanceAbort?.abort();
             sessionStorage.removeItem(jobKey);
-            showStatus('已停止采集');
+            showStatus('已停止采集', false, jobView(job));
         };
 
         function resetCacheView(message, error = false) {
             lastJobSnapshot = null;
             lastProgressDetail = '';
+            delete statusByView.products;
+            delete statusByView.performance;
+            liveLogs = [];
+            sessionStorage.removeItem(liveLogKey);
+            renderLiveLog();
             pruneOldArchives();
-        renderArchive();
+            renderArchive();
             showStatus(message, error);
         }
 
@@ -4045,6 +4837,7 @@
         }
 
         get('clearCache').onclick = confirmClearCache;
+        get('liveClearCache').onclick = confirmClearCache;
         if (typeof GM_addValueChangeListener === 'function') {
             GM_addValueChangeListener(cacheGenerationKey, (_key, _before, generation, remote) => {
                 if (remote && typeof generation === 'string' && !generation.endsWith(':clearing') && !readJob()) {
@@ -4061,7 +4854,7 @@
             const reports = selectedArchives();
             const errors = [];
             syncing = true;
-            showStatus('正在同步本日归档');
+            showStatus('正在同步本日归档', false, 'products');
             try {
                 for (const { shop, materials, ranking, associations } of reports) {
                     const snapshots = [
@@ -4084,7 +4877,7 @@
             } finally {
                 syncing = false;
                 if (generation === cacheGeneration()) {
-                    showStatus(errors.length ? errors.join('；') : '后台同步完成', errors.length > 0);
+                    showStatus(errors.length ? errors.join('；') : '后台同步完成', errors.length > 0, 'products');
                 } else {
                     resetCacheView('千川本地缓存已更新');
                 }
@@ -4165,14 +4958,14 @@
         };
         get('close').onclick = () => { setOpen(false); toggle.focus(); };
         if (typeof GM_registerMenuCommand === 'function') {
-            GM_registerMenuCommand('打开千川商品统计', () => setOpen(true));
+            GM_registerMenuCommand('打开千川采集', () => setOpen(true));
             GM_registerMenuCommand('清除千川缓存', () => {
                 setOpen(true);
                 confirmClearCache();
             });
         }
         pruneOldArchives();
-        renderArchive();
+        selectView(view);
         if (resumed?.paused) {
             setOpen(true);
             showStatus(`任务已暂停 ${resumed.error}`, true);
@@ -4181,7 +4974,15 @@
         }
     }
 
-    if ([materialPage, productPage].includes(location.pathname)) installCapture();
+    let captureInstalled = false;
+    function ensureCapture() {
+        if (captureInstalled) return;
+        captureInstalled = true;
+        installCapture();
+    }
+
+    if ([materialPage, productPage, '/uni-prom/overall', '/uni-prom/detail', '/overall-prom/detail']
+        .includes(location.pathname.replace(/\/$/, '')) || readJob()?.type === 'performance') ensureCapture();
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountPanel, { once: true });
     else mountPanel();
     setTimeout(mountPanel, 1000);

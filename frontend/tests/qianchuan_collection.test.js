@@ -5,7 +5,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const source = readFileSync(path.resolve(__dirname, '../src/douyin_sentinel.user.js'), 'utf8');
-const entry = "    if ([materialPage, productPage].includes(location.pathname)) installCapture();";
+const entry = '    let captureInstalled = false;';
+assert.ok(source.includes(entry), 'Qianchuan startup entry for test instrumentation');
 const instrumented = source.replace(entry, `
     if (globalThis.queueStubs) {
         collectMaterials = queueStubs.collectMaterials;
@@ -14,9 +15,14 @@ const instrumented = source.replace(entry, `
     }
     if (globalThis.observeStatus) showStatus = globalThis.observeStatus;
     if (globalThis.jobAtMount) writeJob(globalThis.jobAtMount);
+    if (globalThis.performanceStubs) {
+        collectShopPerformance = performanceStubs.collectShopPerformance;
+        showStatus = performanceStubs.showStatus;
+    }
     globalThis.qianchuan = {
         archiveKey, buildPage, planFilter,
         paths, collectMaterials, collectProducts, archiveAssociation,
+        livePerformanceTemplate, collectLivePerformance, livePerformanceCsv, openLivePerformanceDetail,
         query, record, records, readJob, writeJob, run, clearQianchuanCache, page: window
     };
     ${entry}`);
@@ -28,9 +34,9 @@ const date = '2026-12-05';
 const keyword = '测试抖音号';
 const job = { id: 'test', type: 'products', date };
 
-function setup(dom = {}, globals = {}, initialJob = job) {
+function setup(dom = {}, globals = {}, initialJob = job, pathname = '/overall-prom', query = `aavid=${account}`) {
     const storage = new Map();
-    const location = new URL(`${origin}/overall-prom?aavid=${account}`);
+    const location = new URL(`${origin}${pathname}?${query}`);
     const { window: windowOverrides, ...otherGlobals } = globals;
     const context = {
         URL, URLSearchParams, Request, AbortSignal, location,
@@ -52,6 +58,92 @@ function setup(dom = {}, globals = {}, initialJob = job) {
 }
 
 const plain = (data) => JSON.parse(JSON.stringify(data));
+
+test('live statistics use a verified native detail request and replay only the selected days', async () => {
+    const planId = '779001';
+    const scope = { account, planId };
+    const requests = [];
+    const originalDay = '2026-06-04';
+    const firstDay = '2026-06-05';
+    const lastDay = '2026-06-06';
+    const body = day => ({ StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59`, reqFrom: 'compareTrend' });
+    const response = day => ({ status_code: 0, data: { StatsData: { TotalCount: 1, Rows: [{
+        Dimensions: { stat_time_hour: { ValueStr: `${day} 09:00:00` } },
+        Metrics: {
+            stat_cost_for_overall_roi2: { ValueStr: '1,002.50' }, stat_cost_for_roi2: { ValueStr: '9.00' },
+            total_pay_order_gmv_include_coupon_for_roi2: { ValueStr: '2000.00' },
+            total_refund_order_gmv_for_roi2_1h_rate: { ValueStr: '5.00%' }
+        }
+    }] } } });
+    const qc = setup({}, { window: {
+        async fetch(input, options) {
+            const payload = JSON.parse(options?.body ?? await input.clone().text());
+            requests.push(payload);
+            return new Response(JSON.stringify(response(payload.StartTime.slice(0, 10))));
+        }
+    } }, null, '/uni-prom/detail', `aavid=${account}&adId=${planId}`);
+    const endpoint = `${origin}${qc.paths.material}`;
+    const capture = (requestFrom, advertiser) => qc.page.fetch(new Request(
+        `${endpoint}?reqFrom=${requestFrom}&aavid=${advertiser}&adId=${planId}`,
+        { method: 'POST', body: JSON.stringify(body(originalDay)) }
+    ));
+
+    await capture('roi2_material_list', account);
+    await capture('compareTrend', '99999');
+    assert.equal(qc.livePerformanceTemplate(scope), undefined);
+    await capture('compareTrend', account);
+    for (let i = 0; i < 30 && !qc.livePerformanceTemplate(scope); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(qc.livePerformanceTemplate(scope));
+    assert.equal(requests.length, 3);
+
+    const progress = [];
+    const rows = plain(await qc.collectLivePerformance(scope, firstDay, lastDay, { onProgress: value => progress.push(plain(value)) }));
+    assert.deepEqual(requests.slice(3), [body(firstDay), body(lastDay)]);
+    assert.deepEqual(rows, [firstDay, lastDay].map(day => ({
+        date: day, time: '09:00:00', cost: 1002.5, gmv: 2000, refundRate1h: 0.05
+    })));
+    assert.deepEqual(progress, [{ completed: 1, total: 2 }, { completed: 2, total: 2 }]);
+    assert.equal(qc.livePerformanceCsv(rows), '\uFEFF日期,时段,消耗,GMV,1小时内退款率\r\n' +
+        `${firstDay},09:00:00,1002.5,2000,5%\r\n${lastDay},09:00:00,1002.5,2000,5%`);
+    qc.page.location.searchParams.set('adId', '779002');
+    await assert.rejects(qc.collectLivePerformance(scope, firstDay, lastDay), /当前直播计划/);
+    assert.equal(requests.length, 5);
+});
+
+test('a paused live job preserves earlier stores and resumes without running the product queue', async () => {
+    const stores = [shop, 'chikoku官方旗舰店', 'chikoku女鞋旗舰店'];
+    const visited = [];
+    const archives = new Map();
+    let secondStoreUnavailable = true;
+    const qc = setup({}, {
+        GM_getValue: (key, fallback) => archives.get(key) ?? fallback,
+        GM_setValue: (key, value) => archives.set(key, value),
+        performanceStubs: {
+            async collectShopPerformance(_job, store) {
+                visited.push(store);
+                if (store === stores[1] && secondStoreUnavailable) throw new Error('直播计划正在加载');
+                return { startDate: date, endDate: date, rows: [{ date, time: '09:00:00', cost: 10, gmv: 200 }] };
+            },
+            showStatus() {}
+        }
+    }, { id: 'live-job', type: 'performance', date, shops: stores, shopIndex: 0 });
+
+    await qc.run(qc.readJob());
+    const paused = qc.readJob();
+    assert.equal(paused.paused, true);
+    assert.equal(paused.shopIndex, 1);
+    assert.deepEqual(visited, stores.slice(0, 2));
+    assert.equal(archives.has(qc.archiveKey('performance', stores[0], date)), true);
+
+    secondStoreUnavailable = false;
+    qc.writeJob({ ...paused, paused: false });
+    await qc.run(qc.readJob());
+    assert.deepEqual(visited, [stores[0], stores[1], stores[1], stores[2]]);
+    assert.equal(qc.readJob(), null);
+    assert.equal(stores.every(store => archives.has(qc.archiveKey('performance', store, date))), true);
+});
 
 test('keeps archive keys distinct by reporting date and Douyin query', () => {
     const qc = setup();
@@ -188,7 +280,24 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
     const timers = [];
     const panelNode = () => ({
         style: {}, validity: { valid: true }, reportValidity: () => true,
-        append() {}, replaceChildren() {}, setAttribute() {}, toggleAttribute() {}
+        children: [],
+        append(...elements) {
+            for (const element of elements) {
+                if (element.parentElement) {
+                    element.parentElement.children = element.parentElement.children.filter(child => child !== element);
+                }
+                element.parentElement = this;
+                this.children.push(element);
+            }
+        },
+        replaceChildren(...elements) {
+            for (const child of this.children) child.parentElement = null;
+            this.children = [];
+            this.append(...elements);
+        },
+        setAttribute(name, value) { this[name] = value; },
+        toggleAttribute() {},
+        focus() { this.focused = true; }
     });
     function pointerTarget() {
         const listeners = new Map();
@@ -221,7 +330,7 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
     const selectors = {
         '.wrap': panel,
         '.toggle': toggle,
-        '.results': { append() {}, replaceChildren() {} },
+        '.results': panelNode(),
         '.shortcut-btn': shortcut,
         '.status': panelNode(),
         fieldset: panelNode(),
@@ -231,7 +340,12 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
         querySelector: (selector) => selectors[selector] ?? null,
         querySelectorAll: () => [],
         getElementById(id) {
-            if (!nodes.has(id)) nodes.set(id, panelNode());
+            if (!nodes.has(id)) {
+                const node = panelNode();
+                if (id === 'productTab') node.textContent = '商品统计';
+                if (id === 'liveTab') node.textContent = '直播业绩';
+                nodes.set(id, node);
+            }
             return nodes.get(id);
         }
     };
@@ -250,12 +364,133 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
         window: { innerWidth: 1200, innerHeight: 900, addEventListener() {} },
         GM_getValue: (key, fallback) => positions.get(key) ?? fallback,
         GM_setValue: (key, value) => positions.set(key, plain(value)),
+        GM_listValues: () => [...positions.keys()],
         setTimeout(callback, delay) {
             if (delay === 0 || delay === 100) timers.push(callback);
         }
     }, null);
-    return { nodes, host, panel, toggle, header, positions, timers, shortcut, markup: root.innerHTML, qc };
+    return {
+        nodes, host, panel, toggle, header, positions, timers, shortcut, markup: root.innerHTML, qc,
+        results: selectors['.results'], status: selectors['.status']
+    };
 }
+
+function mountedText(element) {
+    return [element.textContent, ...element.children.map(mountedText)].filter(Boolean).join(' ');
+}
+
+test('the Qianchuan tabs switch actions and keep product and live archives separate', () => {
+    const key = kind => JSON.stringify(['xiaozhushou:qianchuan:v1', kind, shop, date, '']);
+    const { nodes, results, positions } = mountQianchuanPanel(new Map([
+        [key('materials'), { rows: [{ id: 'm' }] }],
+        [key('performance'), { startDate: date, endDate: date, rows: [{ date, time: '09:00:00', cost: 10, gmv: 200 }] }]
+    ]));
+    const productTab = nodes.get('productTab');
+    const liveTab = nodes.get('liveTab');
+    assert.equal(productTab['aria-selected'], 'true');
+    assert.equal(nodes.get('productPanel').hidden, false);
+    assert.equal(nodes.get('livePanel').hidden, true);
+    assert.match(mountedText(results), /已采集素材 1 条/);
+    assert.doesNotMatch(mountedText(results), /直播小时明细/);
+
+    liveTab.onclick();
+    assert.equal(liveTab['aria-selected'], 'true');
+    assert.equal(productTab.tabIndex, -1);
+    assert.equal(nodes.get('livePanel').hidden, false);
+    assert.equal(nodes.get('productPanel').hidden, true);
+    assert.equal(nodes.get('collectionFeedback').parentElement, nodes.get('liveFeedback'));
+    assert.equal(nodes.get('performance').disabled, true);
+    assert.match(mountedText(nodes.get('liveResults')), /1 条小时明细/);
+    assert.match(mountedText(nodes.get('liveResults')), /下载明细/);
+    assert.doesNotMatch(mountedText(nodes.get('liveResults')), /已采集素材/);
+    assert.equal(positions.get('xiaozhushou:qianchuan:v1:selected-view'), 'performance');
+
+    liveTab.onkeydown({ key: 'ArrowLeft', preventDefault() {} });
+    assert.equal(productTab['aria-selected'], 'true');
+    assert.equal(productTab.focused, true);
+    assert.equal(nodes.get('productPanel').hidden, false);
+    assert.equal(nodes.get('livePanel').hidden, true);
+    assert.equal(nodes.get('archiveDate').value, date);
+});
+
+test('a paused live job opens the live tab and its controls remain reachable across tabs', () => {
+    const preferences = new Map([['xiaozhushou:qianchuan:v1:selected-view', 'products']]);
+    const { nodes, status } = mountQianchuanPanel(preferences, {
+        ...job, type: 'performance', date, startDate: '2026-12-01', endDate: '2026-12-02',
+        paused: true, shopIndex: 0, shops: [shop], error: '等待计划详情'
+    });
+    assert.equal(nodes.get('liveTab')['aria-selected'], 'true');
+    assert.equal(nodes.get('liveStartDate').value, '2026-12-01');
+    assert.equal(nodes.get('liveEndDate').value, '2026-12-02');
+    assert.equal(nodes.get('liveEnabled').checked, true);
+    assert.equal(nodes.get('liveRangeOptions').open, true);
+    assert.equal(nodes.get('resume').hidden, false);
+    assert.equal(nodes.get('progressCard').hidden, false);
+    assert.match(status.textContent, /等待计划详情/);
+    assert.match(mountedText(nodes.get('liveLog')), /等待计划详情/);
+
+    nodes.get('productTab').onclick();
+    assert.equal(nodes.get('stop').hidden, false);
+    assert.equal(nodes.get('resume').hidden, false);
+    assert.equal(nodes.get('progressCard').hidden, true);
+    assert.equal(status.textContent, '直播业绩任务已暂停');
+
+    nodes.get('stop').onclick();
+    assert.equal(nodes.get('stop').hidden, true);
+    nodes.get('liveTab').onclick();
+    assert.equal(status.textContent, '已停止采集');
+});
+
+test('live controls plan a ChromeExTest monthly range and pick matching legacy archives without changing product dates', () => {
+    const prefix = 'xiaozhushou:qianchuan:v1';
+    const reportKey = (storedDay, period = '') => JSON.stringify([prefix, 'performance', shop, storedDay, period]);
+    const { nodes } = mountQianchuanPanel(new Map([
+        [reportKey('2026-12-05'), { startDate: '2026-11-01', endDate: '2026-12-01', rows: [{}], collectedAt: '2026-12-04T00:00:00Z' }],
+        [reportKey('2026-11-01', '2026-11-02'), { startDate: '2026-11-01', endDate: '2026-11-02', rows: [{}, {}], collectedAt: '2026-12-05T00:00:00Z' }]
+    ]));
+    const month = nodes.get('liveMonth');
+    const liveStart = nodes.get('liveStartDate');
+    const liveEnd = nodes.get('liveEndDate');
+    nodes.get('liveTab').onclick();
+    assert.equal(month.value, '2026-12');
+    assert.equal(liveStart.value, '2026-12-01');
+    assert.equal(liveEnd.value, date);
+    assert.equal(nodes.get('liveArchiveCount').textContent, '0 / 3');
+
+    month.value = '2026-11';
+    month.onchange();
+    assert.equal(liveStart.value, '2026-11-01');
+    assert.equal(liveEnd.value, '2026-12-01');
+    assert.equal(nodes.get('liveArchiveCount').textContent, '1 / 3');
+    assert.match(mountedText(nodes.get('liveResults')), /1 条小时明细 2026-11-01 至 2026-12-01/);
+
+    liveEnd.value = '2026-11-02';
+    liveEnd.onchange();
+    assert.match(mountedText(nodes.get('liveResults')), /2 条小时明细 2026-11-01 至 2026-11-02/);
+    const toggle = nodes.get('liveEnabled');
+    toggle.checked = true;
+    toggle.onchange();
+    assert.equal(nodes.get('performance').disabled, false);
+    assert.equal(nodes.get('startDate').value, '2026-12-03');
+    assert.equal(nodes.get('endDate').value, date);
+
+    month.value = '2027-01';
+    month.onchange();
+    assert.equal(liveStart.value, '');
+    assert.equal(liveEnd.value, '');
+    assert.equal(nodes.get('liveArchiveCount').textContent, '0 / 3');
+});
+
+test('restores a paused job with its saved collection range', () => {
+    const { nodes, shortcut } = mountQianchuanPanel(new Map(), {
+        ...job, date: '2026-12-04', startDate: '2026-12-01', endDate: '2026-12-02',
+        paused: true, shops: [shop]
+    });
+    assert.equal(nodes.get('archiveDate').value, '2026-12-04');
+    assert.equal(nodes.get('startDate').value, '2026-12-01');
+    assert.equal(nodes.get('endDate').value, '2026-12-02');
+    assert.equal(shortcut.attributes.get('aria-pressed'), 'false');
+});
 
 test('defaults to the three days ending on the archive date and can restore that range', () => {
     const { nodes, shortcut, markup } = mountQianchuanPanel();

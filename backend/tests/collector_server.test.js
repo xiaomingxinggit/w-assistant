@@ -221,3 +221,46 @@ test('CollectorServer serves the dashboard version, receives events and heartbea
     assert.ok(csvRes.body.includes('test_room_101'));
     assert.ok(csvRes.body.includes('8888.88'));
 });
+
+test('performance workspace serves selected local assets and explains a missing checkout', async (t) => {
+    const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'performance-workspace-'));
+    const chromeExTestDir = path.join(fixtureDir, 'ChromeExTest');
+    const server = new CollectorServer({ port: 0, dataDir: path.join(fixtureDir, 'data'), chromeExTestDir });
+    const { port } = await new Promise((resolve, reject) => {
+        server.start((err, info) => err ? reject(err) : resolve(info));
+    });
+    t.after(() => new Promise(resolve => server.stop(() => {
+        fs.rmSync(fixtureDir, { recursive: true, force: true });
+        resolve();
+    })));
+
+    const request = (pathname, options) => makeRequest({ hostname: '127.0.0.1', port, path: pathname, ...options });
+    const appPath = '/performance/options/options.html';
+    const missing = await request(appPath);
+    assert.equal(missing.status, 503);
+    assert.match(missing.body, /业绩汇总暂不可用/);
+
+    fs.mkdirSync(path.join(chromeExTestDir, 'options'), { recursive: true });
+    fs.writeFileSync(path.join(chromeExTestDir, 'options/options.html'),
+        '<html><head></head><body>千川自动化<script src="options.js"></script></body></html>');
+    fs.writeFileSync(path.join(chromeExTestDir, 'options/console.js'),
+        'const statusCopy = "暂存 \u00b7 未生成";');
+    fs.writeFileSync(path.join(chromeExTestDir, 'manifest.json'), '{}');
+
+    const page = await request(appPath);
+    assert.equal(page.status, 200);
+    assert.match(page.body, /业绩计算/);
+    assert.match(page.body, /src="\/performance\/embed\.js"/);
+    assert.doesNotMatch(page.body, /src="options\.js"/);
+    assert.match(page.headers['content-security-policy'], /frame-ancestors 'self'; sandbox allow-scripts allow-downloads/);
+    assert.match(page.headers['content-security-policy'], /style-src [^;]+\/theme\.css/);
+    assert.match(page.body, /href="\/theme\.css"/);
+    assert.match((await request('/')).body, /href="\/theme\.css"/);
+    assert.match((await request('/theme.css')).body, /--glass-card-bg:/);
+    assert.match((await request('/performance/performance.css')).body, /var\(--glass-card-bg\)/);
+    const script = await request('/performance/options/console.js');
+    assert.match(script.headers['content-type'], /javascript/);
+    assert.match(script.body, /暂存 未生成/);
+    assert.equal((await request('/performance/manifest.json')).status, 404);
+    assert.equal((await request(appPath, { headers: { Host: 'external.example' } })).status, 403);
+});
