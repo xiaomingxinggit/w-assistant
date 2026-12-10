@@ -6,6 +6,7 @@
     <title>w-小助手后台</title>
     <link rel="stylesheet" href="/theme.css">
     <link rel="stylesheet" href="/performance/workspace.css">
+    <link rel="stylesheet" href="/settings.css">
     <style>
         * {
             box-sizing: border-box;
@@ -1106,6 +1107,12 @@
             </button>
             <div class="room-counter" id="activeCountLabel">当前监控: 0 个直播间</div>
             <button class="toggle-all-btn" id="toggleAllBtn" onclick="toggleAllRooms()">全部展开商品 ▼</button>
+            <button class="refresh-now-btn settings-entry" id="openSettings" type="button" aria-haspopup="dialog" aria-controls="settingsDialog" aria-keyshortcuts="Control+,">
+                <svg class="refresh-now-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4" stroke-width="3"/>
+                </svg>
+                <span>系统设置</span>
+            </button>
         </div>
     </header>
 
@@ -1210,6 +1217,72 @@
             </div>
         </div>
     </main>
+
+    <dialog class="app-settings" id="settingsDialog" aria-labelledby="settingsTitle">
+        <div class="settings-header">
+            <h2 id="settingsTitle">系统设置</h2>
+            <button class="settings-close" id="closeSettings" type="button" aria-label="关闭系统设置" autofocus>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+        </div>
+        <div class="settings-layout">
+            <nav class="settings-sidebar" aria-label="设置分类">
+                <span class="settings-category" aria-current="page">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13.5 14 10m-6 5.3-1.1 1.1a3.2 3.2 0 0 1-4.5-4.5l4-4a3.2 3.2 0 0 1 4.5 0m2 8.2a3.2 3.2 0 0 0 4.5 0l4-4a3.2 3.2 0 1 0-4.5-4.5l-1.1 1.1"/></svg>
+                    飞书
+                </span>
+            </nav>
+            <form class="settings-form" id="feishuSettingsForm" novalidate>
+                <div class="settings-content">
+                    <fieldset class="settings-fields" id="feishuSettingsFields" disabled>
+                        <section class="settings-card" aria-labelledby="feishuCredentialsTitle">
+                            <div class="settings-card-heading">
+                                <h3 id="feishuCredentialsTitle">应用凭证</h3>
+                                <a href="https://open.feishu.cn/app" target="_blank" rel="noopener noreferrer">飞书开放平台</a>
+                            </div>
+                            <div class="settings-field">
+                                <label for="feishuAppId">App ID</label>
+                                <input id="feishuAppId" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="cli_…">
+                            </div>
+                            <div class="settings-field">
+                                <label for="feishuAppSecret">App Secret</label>
+                                <div class="settings-input-row">
+                                    <input id="feishuAppSecret" type="password" autocomplete="new-password" placeholder="输入 App Secret">
+                                    <button class="settings-quiet settings-clear" id="feishuClearSecret" type="button" hidden>清除</button>
+                                </div>
+                            </div>
+                        </section>
+                        <section class="settings-card" aria-labelledby="feishuResourceTitle">
+                            <h3 id="feishuResourceTitle">文档与多维表格</h3>
+                            <div class="settings-field">
+                                <label for="feishuDocumentUrl">资源链接</label>
+                                <input id="feishuDocumentUrl" type="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="粘贴飞书链接" aria-describedby="feishuDocumentHelp">
+                                <p id="feishuDocumentHelp" class="settings-help" hidden></p>
+                            </div>
+                            <details class="settings-advanced" id="feishuAdvanced">
+                                <summary>高级设置</summary>
+                                <div class="settings-advanced-grid">
+                                    <div class="settings-field">
+                                        <label for="feishuAppToken">App Token</label>
+                                        <input id="feishuAppToken" type="text" autocapitalize="none" autocomplete="off" spellcheck="false">
+                                    </div>
+                                    <div class="settings-field">
+                                        <label for="feishuTableId">Table ID</label>
+                                        <input id="feishuTableId" type="text" autocapitalize="none" autocomplete="off" spellcheck="false">
+                                    </div>
+                                </div>
+                            </details>
+                        </section>
+                    </fieldset>
+                </div>
+                <footer class="settings-footer">
+                    <p class="settings-status" id="feishuSettingsStatus" role="status"></p>
+                    <button class="settings-quiet" id="retryFeishuSettings" type="button" hidden>重试</button>
+                    <button class="settings-save" id="saveFeishuSettings" type="submit" disabled>保存</button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
 
     <script>
         const qianchuanViews = {
@@ -3658,5 +3731,6 @@
             connectSse();
         });
     </script>
+    <script src="/settings.js" defer></script>
 </body>
 </html>

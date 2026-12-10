@@ -15,8 +15,15 @@ const { randomUUID } = require('crypto');
 const { version: appVersion } = require('../../package.json');
 const { MetricsCalculator } = require('../calculator/engine');
 const { LocalStore } = require('../storage/store');
+const { FeishuSettings } = require('../storage/settings');
 const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qianchuan');
+const { handleFeishuSettings } = require('./settings');
 const { servePerformance } = require('../presentation/performance');
+const dashboardAssetTypes = new Map([
+    ['/theme.css', 'text/css'],
+    ['/settings.css', 'text/css'],
+    ['/settings.js', 'text/javascript']
+]);
 
 class CollectorServer {
     constructor(options = {}) {
@@ -24,6 +31,7 @@ class CollectorServer {
         this.host = options.host || '127.0.0.1';
         this.calculator = options.calculator || new MetricsCalculator();
         this.store = options.store || new LocalStore(options.dataDir);
+        this.settings = new FeishuSettings(options.settingsDir);
         this.serverInstanceId = options.serverInstanceId || randomUUID();
         this.server = null;
         this.sseClients = new Set();
@@ -115,6 +123,10 @@ class CollectorServer {
     _handleRequest(req, res) {
         const url = new URL(req.url, 'http://127.0.0.1');
         const pathname = url.pathname;
+        if (pathname === '/api/settings/feishu') {
+            void handleFeishuSettings(req, res, this.settings);
+            return;
+        }
         if (pathname === '/api/qianchuan/snapshots') {
             void handleQianchuanRequest(req, res, url, this.store.qianchuan);
             return;
@@ -154,10 +166,14 @@ class CollectorServer {
             this._handleSseSubscribe(req, res);
         } else if (req.method === 'GET' && pathname === '/api/export/csv') {
             this._handleExportCsv(req, res);
-        } else if (req.method === 'GET' && pathname === '/theme.css') {
-            fs.readFile(path.resolve(__dirname, '../presentation/renderer/theme.css'), (err, css) => {
+        } else if (req.method === 'GET' && dashboardAssetTypes.has(pathname)) {
+            fs.readFile(path.join(__dirname, '../presentation/renderer', pathname.slice(1)), (err, source) => {
                 if (err) return res.writeHead(404).end();
-                res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' }).end(css);
+                res.writeHead(200, {
+                    'Content-Type': dashboardAssetTypes.get(pathname) + '; charset=utf-8',
+                    'X-Content-Type-Options': 'nosniff',
+                    'Cache-Control': 'no-cache'
+                }).end(source);
             });
         } else if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
             this._serveDashboardHtml(req, res);

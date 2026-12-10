@@ -47,6 +47,13 @@ test('CollectorServer serves the dashboard version, receives events and heartbea
     assert.match(dashboardRes.headers['content-type'], /^text\/html/);
     const versionLabel = dashboardRes.body.match(/<span class="app-version"[^>]*>([^<]+)<\/span>/);
     assert.equal(versionLabel?.[1], `v${appVersion}`);
+    assert.match(dashboardRes.body, /<dialog\b[^>]*id="settingsDialog"/);
+    for (const [asset, type] of [['settings.js', 'text/javascript'], ['settings.css', 'text/css']]) {
+        assert.ok(dashboardRes.body.includes(`"/${asset}"`));
+        const resource = await makeRequest({ hostname: '127.0.0.1', port: testPort, path: '/' + asset });
+        assert.equal(resource.status, 200);
+        assert.equal(resource.headers['content-type'].split(';')[0], type);
+    }
 
     // 1. 测试发送心跳 (注册一个房间)
     const hbRes = await makeRequest({

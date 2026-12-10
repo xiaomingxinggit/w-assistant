@@ -99,6 +99,10 @@ node --test backend/tests/*.test.js
 
 ---
 
+## 系统设置
+
+桌面端和本机网页版共用当前操作系统用户的飞书设置。Windows 设置文件位于 `%APPDATA%\w-assistant\settings\feishu.json`，App Secret 通过 Windows DPAPI 绑定到当前用户加密保存。网页版只读取密钥是否已设置。保存配置时不会向飞书发送请求。
+
 ## Windows 打包与分发说明
 
 安装依赖后，在 `backend` 目录运行以下命令。
