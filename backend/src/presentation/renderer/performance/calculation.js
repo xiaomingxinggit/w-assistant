@@ -130,6 +130,51 @@
         return match ? Number(match[1]) : undefined;
     }
 
+    function syncedDetailRange(snapshot) {
+        const { startDate, endDate, rows } = snapshot?.data ?? {};
+        if (!stores.includes(snapshot?.shop) || !startDate || !endDate || civilDate(startDate) !== startDate
+            || civilDate(endDate) !== endDate || startDate > endDate || !Array.isArray(rows)) return;
+        return { startDate, endDate, rows };
+    }
+
+    function groupSyncedDetails(snapshots) {
+        const groups = new Map();
+        for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+            const range = syncedDetailRange(snapshot);
+            if (!range) continue;
+            const collectedAt = Date.parse(snapshot.collectedAt);
+            if (!Number.isFinite(collectedAt)) continue;
+
+            const { startDate, endDate } = range;
+            const key = `${startDate}/${endDate}`;
+            const group = groups.get(key) ?? { key, startDate, endDate, byStore: {} };
+            const current = group.byStore[snapshot.shop];
+            const currentTime = Date.parse(current?.collectedAt);
+            if (!current || collectedAt > currentTime || (collectedAt === currentTime && snapshot.date > current.date)) {
+                group.byStore[snapshot.shop] = snapshot;
+            }
+            groups.set(key, group);
+        }
+        return [...groups.values()].sort((a, b) => b.endDate.localeCompare(a.endDate) || b.startDate.localeCompare(a.startDate));
+    }
+
+    function syncedDetailFile(snapshot) {
+        const range = syncedDetailRange(snapshot);
+        if (!range) throw new Error('同步的千川小时明细缺少有效统计区间。');
+        const { startDate, endDate, rows } = range;
+        const lines = ['日期,时段,消耗,GMV,1小时内退款率'];
+        for (const row of rows) {
+            const { date, time, cost, gmv, refundRate1h } = row ?? {};
+            if (!date || civilDate(date) !== date || date < startDate || date > endDate
+                || typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):00:00$/.test(time)
+                || ![cost, gmv, refundRate1h].every(Number.isFinite)) {
+                throw new Error('同步的千川小时明细包含无法读取的行。');
+            }
+            lines.push([date, time, cost, gmv, refundRate1h].join(','));
+        }
+        return new File(['\uFEFF' + lines.join('\r\n')], `${snapshot.shop}_${startDate}_${endDate}.csv`, { type: 'text/csv;charset=utf-8' });
+    }
+
     async function readHourly(file, { requireCost = true } = {}) {
         const workbook = await readWorkbook(file);
         const { rows, sheetName, firstColumn } = readGrid(workbook);
@@ -278,5 +323,7 @@
         return { totalFile: workbookFile('直播间业绩汇总.xlsx', totalRows), storeFiles };
     }
 
-    window.performanceCalc = Object.freeze({ stores, readWorkbook, readSchedule, readHourly, shiftValue, createReports });
+    window.performanceCalc = Object.freeze({
+        stores, readWorkbook, readSchedule, readHourly, shiftValue, createReports, groupSyncedDetails, syncedDetailFile
+    });
 })();

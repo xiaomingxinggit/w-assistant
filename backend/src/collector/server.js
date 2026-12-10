@@ -15,7 +15,7 @@ const { randomUUID } = require('crypto');
 const { version: appVersion } = require('../../package.json');
 const { MetricsCalculator } = require('../calculator/engine');
 const { LocalStore } = require('../storage/store');
-const { handleQianchuanRequest } = require('./qianchuan');
+const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qianchuan');
 const { servePerformance } = require('../presentation/performance');
 
 class CollectorServer {
@@ -88,6 +88,7 @@ class CollectorServer {
 
         const finalize = () => {
             this.store?.qianchuan?.close?.();
+            this.store?.livePerformance?.close?.();
             if (callback) callback();
         };
 
@@ -116,6 +117,10 @@ class CollectorServer {
         const pathname = url.pathname;
         if (pathname === '/api/qianchuan/snapshots') {
             void handleQianchuanRequest(req, res, url, this.store.qianchuan);
+            return;
+        }
+        if (pathname === '/api/qianchuan/live-performance') {
+            void handleLivePerformanceRequest(req, res, url, this.store.livePerformance);
             return;
         }
         if (pathname === '/performance' || pathname.startsWith('/performance/')) {

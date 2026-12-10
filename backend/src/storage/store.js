@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { QianchuanSnapshots } = require('./qianchuan');
+const { LivePerformanceSnapshots } = require('./live-performance');
 
 class LocalStore {
     constructor(dataDir) {
@@ -18,6 +19,7 @@ class LocalStore {
         this.eventsLogFile = path.join(this.dataDir, 'stream_events.jsonl');
         this.snapshotsFile = path.join(this.dataDir, 'room_snapshots.json');
         this.qianchuan = new QianchuanSnapshots(this.dataDir);
+        this.livePerformance = new LivePerformanceSnapshots(this.dataDir);
     }
 
     clearLiveCache() {

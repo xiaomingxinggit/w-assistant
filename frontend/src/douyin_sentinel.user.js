@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.20.21
+// @version      1.20.23
 // @description  监控抖音电商罗盘大屏，采集千川直播业绩、推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
@@ -50,7 +50,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.20.21',
+        version: '1.20.23',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -2080,7 +2080,7 @@
     const jobKey = `${prefix}:job`;
     const settingsKey = `${prefix}:settings`;
     const cacheGenerationKey = `${prefix}:cache-generation`;
-    const archiveKinds = new Set(['materials', 'products', 'associations', 'performance']);
+    const archiveKinds = new Set(['materials', 'products', 'associations', 'performance', 'performance-sync']);
     const materialPageSize = 100;
     const materialDetailLimit = 50;
     const defaultConcurrency = 10;
@@ -2141,17 +2141,18 @@
             sessionStorage.removeItem(jobKey);
             records.length = 0;
             pendingPlanRequests.clear();
-            const keys = GM_listValues().filter((key) => {
-                if (!key.startsWith(`["${prefix}",`)) return false;
+            let removed = 0;
+            for (const key of GM_listValues()) {
+                if (!key.startsWith(`["${prefix}",`)) continue;
+                let kind;
                 try {
-                    const [scope, type] = JSON.parse(key);
-                    return scope === prefix && archiveKinds.has(type);
-                } catch {
-                    return false;
-                }
-            });
-            for (const key of keys) GM_deleteValue(key);
-            return keys.length;
+                    [, kind] = JSON.parse(key);
+                } catch { continue; }
+                if (!archiveKinds.has(kind)) continue;
+                GM_deleteValue(key);
+                if (kind !== 'performance-sync') removed++;
+            }
+            return removed;
         } finally {
             GM_setValue(cacheGenerationKey, nextGeneration);
         }
@@ -2189,31 +2190,103 @@
         return businessData(total?.Metrics ?? total ?? {});
     }
 
-    async function syncSnapshot(shop, date, kind, archive) {
-        const backend = new URL(GM_getValue('backend_url', 'http://127.0.0.1:28888'));
+    const qianchuanBackendSetting = () => GM_getValue('backend_url', 'http://127.0.0.1:28888');
+
+    async function postQianchuanJson(path, payload, backendSetting = qianchuanBackendSetting()) {
+        const backend = new URL(backendSetting);
         if (!['http:', 'https:'].includes(backend.protocol) || !['127.0.0.1', 'localhost'].includes(backend.hostname)
             || backend.username || backend.password) throw new Error('后台地址需要使用本机地址');
-        const { collectedAt, ...data } = archive;
-        const archiveData = kind === 'materials' && Array.isArray(data.rows) ? data : businessData(data);
-        const body = JSON.stringify({ shop, date, kind, collectedAt, data: archiveData });
-        await new Promise((resolve, reject) => {
+        return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
                 method: 'POST',
-                url: new URL('/api/qianchuan/snapshots', backend).href,
+                url: new URL(path, backend).href,
                 headers: { 'Content-Type': 'application/json' },
-                data: body,
+                data: JSON.stringify(payload),
                 anonymous: true,
                 redirect: 'error',
                 timeout: 8000,
-                onload: ({ status }) => {
-                    if (status >= 200 && status < 300) resolve();
-                    else reject(new Error(`后台同步失败（HTTP ${status}）`));
+                onload: (response) => {
+                    if (response.status >= 200 && response.status < 300) resolve(response);
+                    else reject(new Error(`后台同步失败（HTTP ${response.status}）`));
                 },
                 onerror: () => reject(new Error('后台连接失败')),
                 ontimeout: () => reject(new Error('后台同步超时')),
                 onabort: () => reject(new Error('后台同步中止'))
             });
         });
+    }
+
+    async function syncSnapshot(shop, date, kind, archive) {
+        const { collectedAt, ...data } = archive;
+        const archiveData = kind === 'materials' && Array.isArray(data.rows) ? data : businessData(data);
+        await postQianchuanJson('/api/qianchuan/snapshots', { shop, date, kind, collectedAt, data: archiveData });
+    }
+
+    const livePerformanceUploads = new Map();
+    const livePerformanceRevision = (report) => report.archiveRevision
+        ?? JSON.stringify([report.collectedAt, report.startDate, report.endDate]);
+
+    function livePerformanceSyncKey(key, report) {
+        const [, , shop, date] = JSON.parse(key);
+        return archiveKey('performance-sync', shop, date, JSON.stringify([key, livePerformanceRevision(report)]));
+    }
+
+    function livePerformanceSyncState(key, report) {
+        const state = report && GM_getValue(livePerformanceSyncKey(key, report), null);
+        if (!state || state.generation !== cacheGeneration() || state.backend !== qianchuanBackendSetting()) return {};
+        return { syncedAt: state.syncedAt, syncError: state.syncError };
+    }
+
+    async function syncLivePerformanceArchive(key, shop, archiveDate, report) {
+        const [scope, kind, storedShop, storedDate] = JSON.parse(key);
+        if (scope !== prefix || kind !== 'performance' || storedShop !== shop || storedDate !== archiveDate) {
+            throw new Error('直播业绩归档与店铺或日期不匹配');
+        }
+        const generation = cacheGeneration();
+        const backend = qianchuanBackendSetting();
+        const revision = livePerformanceRevision(report);
+        function currentReport() {
+            if (cacheGeneration() !== generation || generation.endsWith(':clearing') || backend !== qianchuanBackendSetting()) return null;
+            const current = GM_getValue(key, null);
+            return current && livePerformanceRevision(current) === revision ? current : null;
+        }
+        const current = currentReport();
+        if (!current) return 'superseded';
+
+        // Keep late upload callbacks from overwriting a newly collected report in another tab.
+        const stateKey = livePerformanceSyncKey(key, current);
+        const requestKey = JSON.stringify([stateKey, generation, backend]);
+        if (livePerformanceUploads.has(requestKey)) return livePerformanceUploads.get(requestKey);
+        const upload = (async () => {
+            const { collectedAt, startDate, endDate, rows } = current;
+            try {
+                if (!Number.isFinite(Date.parse(collectedAt)) || !Array.isArray(rows)) throw new Error('直播业绩归档缺少采集时间或明细');
+                const details = rows.map(({ date, time, cost, gmv, refundRate1h }) => ({ date, time, cost, gmv, refundRate1h }));
+                const response = await postQianchuanJson('/api/qianchuan/live-performance', {
+                    shop, date: archiveDate, collectedAt, data: { startDate, endDate, rows: details }
+                }, backend);
+                if (!currentReport()) return 'superseded';
+                let result;
+                try { result = JSON.parse(response.responseText); } catch {}
+                if (result?.status === 'ok' && result.outcome === 'stale') {
+                    GM_setValue(stateKey, { generation, backend, syncError: '后台已有较新的直播业绩' });
+                    return 'superseded';
+                }
+                if (result?.status !== 'ok' || !['accepted', 'up-to-date'].includes(result.outcome)
+                    || Date.parse(result.collectedAt) !== Date.parse(collectedAt)) {
+                    throw new Error('后台未确认直播业绩已保存');
+                }
+                GM_setValue(stateKey, { generation, backend, syncedAt: new Date().toISOString() });
+                return 'synced';
+            } catch (error) {
+                if (!currentReport()) return 'superseded';
+                GM_setValue(stateKey, { generation, backend, syncError: error.message });
+                throw error;
+            }
+        })();
+        livePerformanceUploads.set(requestKey, upload);
+        try { return await upload; }
+        finally { livePerformanceUploads.delete(requestKey); }
     }
 
     function materialFilter(body, field) {
@@ -2344,6 +2417,7 @@
     const liveCostFields = ['stat_cost_for_overall_roi2', 'stat_cost_for_roi2',
         'approx_author_stat_cost_for_overall_roi2_fork', 'stat_cost'];
     let lastLivePerformanceCapture;
+    const pendingLiveCaptures = new Set();
 
     function liveCapturePage() {
         const page = new URL(window.location.href);
@@ -2436,8 +2510,8 @@
         return [...rows.values()].sort((left, right) => left.time.localeCompare(right.time));
     }
 
-    function rememberLivePerformance(candidate, rawBody, result, request) {
-        if (!isCurrentLiveCapture(candidate) || (lastLivePerformanceCapture?.sequence ?? 0) > candidate.sequence) return;
+    function beginLivePerformanceCapture(candidate, rawBody) {
+        if (!isCurrentLiveCapture(candidate)) return;
         try {
             const body = JSON.parse(rawBody);
             const startKeys = liveStartFields.filter((key) => Object.hasOwn(body, key));
@@ -2447,10 +2521,23 @@
                 || (body.reqFrom != null && body.reqFrom !== 'compareTrend')
                 || (body.aavid != null && String(body.aavid) !== candidate.account)
                 || (body.adId != null && String(body.adId) !== candidate.planId)
-                || (body.PageParams?.Offset != null && Number(body.PageParams.Offset) !== 0)
-                || !liveHourlyRows(result, date)) return;
-            lastLivePerformanceCapture = { ...candidate, body, startKeys, endKeys, request };
+                || (body.PageParams?.Offset != null && Number(body.PageParams.Offset) !== 0)) return;
+            const now = Date.now();
+            for (const pending of pendingLiveCaptures) {
+                if (pending.expiresAt <= now) pendingLiveCaptures.delete(pending);
+            }
+            const capture = { ...candidate, body, startKeys, endKeys, date, expiresAt: now + replayTimeout };
+            pendingLiveCaptures.add(capture);
+            return capture;
         } catch {}
+    }
+
+    function rememberLivePerformance(capture, result, request) {
+        pendingLiveCaptures.delete(capture);
+        if (isCurrentLiveCapture(capture) && (lastLivePerformanceCapture?.sequence ?? 0) <= capture.sequence
+            && liveHourlyRows(result, capture.date)) {
+            lastLivePerformanceCapture = { ...capture, request };
+        }
     }
 
     async function collectLivePerformance(scope, startDate, endDate, { onProgress, signal } = {}) {
@@ -2557,9 +2644,10 @@
             if (request.live) {
                 const url = new URL(request.url, window.location.href).href;
                 const withCredentials = this.withCredentials;
+                const capture = beginLivePerformanceCapture(request.live, body);
                 const onLoadEnd = () => {
                     observedXhrs.delete(this);
-                    rememberLivePerformance(request.live, body, { status: this.status, response: readXhrResponse(this) },
+                    rememberLivePerformance(capture, { status: this.status, response: readXhrResponse(this) },
                         (nextBody, signal) => new Promise((resolve) => {
                             if (signal?.aborted) return resolve({ status: 0 });
                             const replay = new pageWindow.XMLHttpRequest();
@@ -2582,6 +2670,7 @@
                 try {
                     return send.apply(this, arguments);
                 } catch (error) {
+                    pendingLiveCaptures.delete(capture);
                     this.removeEventListener('loadend', onLoadEnd);
                     observedXhrs.delete(this);
                     throw error;
@@ -2641,7 +2730,8 @@
                 const result = readFetchResult(pending);
                 snapshot.clone().text().then(async (body) => {
                     if (live) {
-                        rememberLivePerformance(live, body, await result, (nextBody, signal) => {
+                        const capture = beginLivePerformanceCapture(live, body);
+                        rememberLivePerformance(capture, await result, (nextBody, signal) => {
                             const deadline = pageWindow.AbortSignal.timeout(replayTimeout);
                             const activeSignal = signal ? pageWindow.AbortSignal.any([deadline, signal]) : deadline;
                             return readFetchResult(fetch.call(receiver, snapshot.clone(), {
@@ -2863,43 +2953,75 @@
         if (isActive()) title.click();
     }
 
-    async function triggerLivePerformanceTemplate(shop, isActive = () => true) {
-        const scope = livePerformanceDetailScope(shop);
-        if (!scope) throw new Error(`未确认 ${shop} 的直播计划详情`);
-        const verify = () => {
-            if (!isActive()) throw new Error('采集已停止');
-            const current = livePerformanceDetailScope(shop);
-            if (current?.account !== scope.account || current?.planId !== scope.planId) throw new Error('千川直播计划已切换');
-        };
-        const yesterdayShortcut = () => {
+    async function triggerLivePerformanceTemplate(preferredDay, verify, hasRequest) {
+        const findShortcut = () => {
             const panels = '.ovui-range-picker__popper--show, .aurora-qc-picker-dropdown';
             for (const panel of document.querySelectorAll(panels)) {
                 if (!visible(panel) || !livePerformanceDisplayed(panel)) continue;
                 const selector = '.oc-range-picker-shortcut .ovui-shortcut, button, [role="button"], span, div';
-                const matches = [...panel.querySelectorAll(selector)].filter(element => visible(element) && livePerformanceDisplayed(element)
-                    && element.textContent.trim() === '昨天' && !element.disabled && element.getAttribute('aria-disabled') !== 'true');
+                const choices = [...panel.querySelectorAll(selector)].filter(element => ['昨天', '今天'].includes(element.textContent.trim())
+                    && visible(element) && livePerformanceDisplayed(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true');
+                const day = choices.some(element => element.textContent.trim() === preferredDay) ? preferredDay : '昨天';
+                const matches = choices.filter(element => element.textContent.trim() === day);
                 const shortcut = matches.find(element => element.matches('.ovui-shortcut, button, [role="button"]')) ?? matches.at(-1);
                 if (shortcut) return shortcut;
             }
             return null;
         };
-        if (!yesterdayShortcut()) {
+        if (!findShortcut()) {
             const control = await waitForLivePerformance(() => {
                 verify();
+                if (hasRequest()) return true;
                 return [...document.querySelectorAll('.aurora-qc-picker-range input[date-range="start"], input[placeholder="请选择开始日期"]')]
                     .find(input => visible(input) && livePerformanceDisplayed(input) && !input.disabled)
                     ?? [...document.querySelectorAll('#app-container .oc-promotion-tool-bar .oc-space.oc-space-horizontal')]
                         .find(element => visible(element) && livePerformanceDisplayed(element) && /\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(element.textContent));
             }, '未找到直播计划的日期控件');
             verify();
+            if (control === true || hasRequest()) return;
             control.click();
         }
         const shortcut = await waitForLivePerformance(() => {
             verify();
-            return yesterdayShortcut();
-        }, '千川日期控件未显示「昨天」');
+            return hasRequest() || findShortcut();
+        }, '千川日期控件未显示单日快捷项');
         verify();
-        shortcut.click();
+        if (shortcut !== true && !hasRequest()) shortcut.click();
+    }
+
+    async function ensureLivePerformanceTemplate(job, shop, scope) {
+        const started = Date.now();
+        const maxRetries = 3;
+        const verify = () => {
+            if (readJob()?.id !== job.id) throw new Error('采集已停止');
+            const current = livePerformanceDetailScope(shop);
+            if (current?.account !== scope.account || current?.planId !== scope.planId) throw new Error('千川直播计划已切换');
+        };
+        const pendingRequest = () => [...pendingLiveCaptures].find(request =>
+            request.expiresAt > started && request.account === scope.account && request.planId === scope.planId && isCurrentLiveCapture(request));
+        const hasRequest = () => Boolean(livePerformanceTemplate(scope) || pendingRequest());
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            verify();
+            if (livePerformanceTemplate(scope)) return;
+            if (!pendingRequest()) {
+                if (attempt) showStatus(`${shop} 直播小时统计请求重试 ${attempt}/${maxRetries}`);
+                installXhrCapture();
+                // 部分日期控件在重复选择同一天时不会刷新趋势。
+                await triggerLivePerformanceTemplate(attempt % 2 ? '今天' : '昨天', verify, hasRequest);
+            }
+            const deadline = Date.now() + 3000;
+            for (;;) {
+                verify();
+                if (livePerformanceTemplate(scope)) return;
+                const pending = pendingRequest();
+                const now = Date.now();
+                if (pending && now >= pending.expiresAt) throw new Error('等待直播小时统计响应超时');
+                if (!pending && now >= deadline) break;
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+        }
+        throw new Error(`等待直播小时统计请求超时，已重试 ${maxRetries} 次`);
     }
 
     function collectionPhase(job) {
@@ -3803,8 +3925,7 @@
 
         const scope = await waitFor(job, () => livePerformanceDetailScope(shop), '直播计划详情');
         if (scope.account !== advertiser) throw new Error('直播计划不属于当前千川账户');
-        if (!livePerformanceTemplate(scope)) await triggerLivePerformanceTemplate(shop, isActive);
-        await waitFor(job, () => livePerformanceTemplate(scope), '直播小时统计请求');
+        await ensureLivePerformanceTemplate(job, shop, scope);
 
         const controller = new AbortController();
         livePerformanceAbort = controller;
@@ -3829,10 +3950,19 @@
         while (readJob()?.id === job.id && job.shopIndex < job.shops.length) {
             const shop = job.shops[job.shopIndex];
             showStatus(`${shop} ${job.shopIndex + 1}/${job.shops.length} 直播业绩`);
+            const key = archiveKey('performance', shop, job.date, job.performancePeriod);
+            let report;
             try {
-                const report = await collectShopPerformance(job, shop);
+                const collected = await collectShopPerformance(job, shop);
                 if (readJob()?.id !== job.id) return;
-                GM_setValue(archiveKey('performance', shop, job.date, job.performancePeriod), report);
+                const previous = GM_getValue(key, null);
+                if (Date.parse(previous?.collectedAt) > Date.parse(collected.collectedAt)) {
+                    report = previous;
+                } else {
+                    report = { ...collected, archiveRevision: crypto.randomUUID() };
+                    GM_setValue(key, report);
+                    if (previous) GM_deleteValue(livePerformanceSyncKey(key, previous));
+                }
             } catch (error) {
                 if (readJob()?.id !== job.id) return;
                 job.paused = true;
@@ -3842,6 +3972,14 @@
                 showStatus(`直播业绩已暂停 ${job.error}`, true);
                 return;
             }
+            renderArchive();
+            try {
+                const result = await syncLivePerformanceArchive(key, shop, job.date, report);
+                if (result !== 'synced' && livePerformanceSyncState(key, report).syncError) job.liveSyncPending = true;
+            } catch {
+                job.liveSyncPending = true;
+            }
+            if (readJob()?.id !== job.id) return;
             job.shopIndex++;
             job.prepared = '';
             writeJob(job);
@@ -3849,8 +3987,9 @@
         }
         if (readJob()?.id !== job.id) return;
         sessionStorage.removeItem(jobKey);
-        showStatus('直播业绩采集完成，可按店铺导出明细', false, 'performance');
-        showToast('直播业绩采集完成');
+        const message = job.liveSyncPending ? '直播业绩采集完成，请查看回传状态' : '直播业绩采集完成，可按店铺导出明细';
+        showStatus(message, false, 'performance');
+        showToast(message);
     }
 
     function livePerformanceCsv(rows) {
@@ -4063,6 +4202,9 @@
                 .live-file-meta{display:grid;gap:1px;min-width:0}
                 .live-file-name{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
                 .live-file-detail{color:#6e6e73;font-size:11.5px;overflow-wrap:anywhere}
+                .live-sync-state{margin-left:5px;font-weight:600}
+                .live-sync-state[data-state="synced"]{color:#15803d}
+                .live-sync-state[data-state="error"]{color:#b91c1c}
                 .live-file-actions,.live-vault-footer{display:flex;justify-content:flex-end;flex:none;gap:5px}
                 .live-log-drawer .live-summary{font-size:13px}
                 .live-log-drawer .badge{margin-left:auto}
@@ -4211,7 +4353,10 @@
                     <section class="live-card live-vault" aria-labelledby="liveVaultTitle">
                         <div class="live-card-head">
                             <h2 id="liveVaultTitle">文件暂存与结果</h2>
-                            <span class="badge live-vault-count" id="liveArchiveCount">0 / 3</span>
+                            <div class="results-actions">
+                                <span class="badge live-vault-count" id="liveArchiveCount">0 / 3</span>
+                                <button type="button" id="liveSync" class="export-btn" title="同步当前显示的店铺明细" disabled>同步到后台</button>
+                            </div>
                         </div>
                         <div class="live-file-list" id="liveResults"></div>
                         <div class="live-vault-footer">
@@ -4265,6 +4410,7 @@
         const liveStart = get('liveStartDate');
         const liveEnd = get('liveEndDate');
         let syncing = false;
+        let liveReports = new Map();
         let lastJobSnapshot = null;
         let lastProgressDetail = '';
         const stored = GM_getValue(settingsKey, {});
@@ -4389,23 +4535,26 @@
             if (liveMonth.value) {
                 for (const key of GM_listValues()) {
                     if (!key.startsWith(keyPrefix)) continue;
-                    let shop;
-                    try { [, , shop] = JSON.parse(key); } catch { continue; }
+                    let shop, archiveDay;
+                    try { [, , shop, archiveDay] = JSON.parse(key); } catch { continue; }
                     if (!shops.includes(shop)) continue;
                     const report = GM_getValue(key, null);
                     if (!Array.isArray(report?.rows) || typeof report.startDate !== 'string'
                         || report.startDate.slice(0, 7) !== liveMonth.value) continue;
-                    const previous = reports.get(shop);
+                    const previous = reports.get(shop)?.report;
                     if (!previous || (exactRange(report) && !exactRange(previous))
                         || (exactRange(report) === exactRange(previous) && (report.collectedAt || '') > (previous.collectedAt || ''))) {
-                        reports.set(shop, report);
+                        reports.set(shop, { key, shop, archiveDay, report });
                     }
                 }
             }
+            liveReports = reports;
             get('liveArchiveCount').textContent = `${reports.size} / ${shops.length}`;
+            updateLiveSyncButton();
             vault.replaceChildren();
             for (const shop of shops) {
-                const report = reports.get(shop);
+                const entry = reports.get(shop);
+                const report = entry?.report;
                 const row = textNode('article', '', vault);
                 row.className = 'live-file-row';
                 if (report) row.setAttribute('data-ready', 'true');
@@ -4414,7 +4563,15 @@
                 const name = textNode('h3', shop, meta);
                 name.className = 'live-file-name';
                 const detail = report ? `${report.rows.length} 条小时明细 ${report.startDate} 至 ${report.endDate}` : '未生成明细';
-                textNode('p', detail, meta).className = 'live-file-detail';
+                const detailLine = textNode('p', detail, meta);
+                detailLine.className = 'live-file-detail';
+                if (report) {
+                    const { syncedAt, syncError } = livePerformanceSyncState(entry.key, report);
+                    const label = textNode('span', syncError ? '同步失败' : syncedAt ? '已同步' : '待同步', detailLine);
+                    label.className = 'live-sync-state';
+                    label.dataset.state = syncError ? 'error' : syncedAt ? 'synced' : 'pending';
+                    if (syncError) label.title = syncError;
+                }
                 const actions = textNode('div', '', row);
                 actions.className = 'live-file-actions';
                 const button = textNode('button', '下载明细', actions);
@@ -4617,6 +4774,10 @@
             toastTimer = setTimeout(() => { toast.dataset.visible = 'false'; }, 4500);
         };
 
+        function updateLiveSyncButton(active = readJob()) {
+            get('liveSync').disabled = syncing || Boolean(active && !active.paused) || !liveReports.size;
+        }
+
         function renderViewStatus(active = readJob()) {
             const activeView = active ? jobView(active) : null;
             const otherJob = active && activeView !== view;
@@ -4635,10 +4796,12 @@
             liveMonth.disabled = liveStart.disabled = liveEnd.disabled = busy;
             get('performance').disabled = busy || !liveEnabled.checked;
             get('sync').disabled = controls.disabled || get('export').disabled;
+            updateLiveSyncButton(active);
             get('clearCache').disabled = syncing;
             get('liveClearCache').disabled = syncing;
             get('stop').hidden = !active;
             get('resume').hidden = !active?.paused;
+            get('resume').disabled = syncing;
             get('jobActions').hidden = !active;
             if (!otherJob && (active || (lastJobSnapshot && jobView(lastJobSnapshot) === view))) {
                 renderProgress(active, message, error);
@@ -4794,7 +4957,7 @@
         };
         get('resume').onclick = () => {
             const job = readJob();
-            if (!job?.paused) return;
+            if (syncing || !job?.paused) return;
             lastProgressDetail = '';
             job.paused = false;
             job.error = '';
@@ -4846,6 +5009,39 @@
                 }
             });
         }
+
+        get('liveSync').onclick = async () => {
+            const active = readJob();
+            if (syncing || (active && !active.paused) || !liveReports.size) return;
+            const entries = [...liveReports.values()];
+            const generation = cacheGeneration();
+            const errors = [];
+            let sent = 0;
+            syncing = true;
+            get('liveSync').textContent = '同步中…';
+            showStatus('正在同步直播小时明细', false, 'performance');
+            try {
+                for (const { key, shop, archiveDay, report } of entries) {
+                    if (generation !== cacheGeneration()) return;
+                    try {
+                        const result = await syncLivePerformanceArchive(key, shop, archiveDay, report);
+                        if (result === 'synced') sent++;
+                        else errors.push(`${shop} 归档版本已更新`);
+                    } catch (error) {
+                        errors.push(`${shop} ${error.message}`);
+                    }
+                }
+            } finally {
+                syncing = false;
+                get('liveSync').textContent = '同步到后台';
+                if (generation === cacheGeneration()) {
+                    renderArchive();
+                    showStatus([`直播业绩已同步 ${sent}/${entries.length} 家店铺`, ...errors].join('，'), errors.length > 0, 'performance');
+                } else {
+                    resetCacheView('千川本地缓存已更新');
+                }
+            }
+        };
 
         get('sync').onclick = async () => {
             if (syncing || readJob()) return;

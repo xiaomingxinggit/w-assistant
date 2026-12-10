@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { resolveObjectURL } = require('node:buffer');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -23,6 +24,7 @@ const instrumented = source.replace(entry, `
         archiveKey, buildPage, planFilter,
         paths, collectMaterials, collectProducts, archiveAssociation,
         livePerformanceTemplate, collectLivePerformance, livePerformanceCsv, openLivePerformanceDetail,
+        livePerformanceSyncState, syncLivePerformanceArchive,
         query, record, records, readJob, writeJob, run, clearQianchuanCache, page: window
     };
     ${entry}`);
@@ -39,7 +41,7 @@ function setup(dom = {}, globals = {}, initialJob = job, pathname = '/overall-pr
     const location = new URL(`${origin}${pathname}?${query}`);
     const { window: windowOverrides, ...otherGlobals } = globals;
     const context = {
-        URL, URLSearchParams, Request, AbortSignal, location,
+        URL, URLSearchParams, Request, AbortSignal, crypto, location,
         window: { location, Request, AbortSignal, XMLHttpRequest: class {}, fetch: () => Promise.resolve(), ...windowOverrides },
         sessionStorage: {
             getItem: (key) => storage.get(key),
@@ -58,6 +60,211 @@ function setup(dom = {}, globals = {}, initialJob = job, pathname = '/overall-pr
 }
 
 const plain = (data) => JSON.parse(JSON.stringify(data));
+
+function liveTemplateRetryFixture({ responseOn, responseAfter = 1000, stopAfter, showToday = true, otherPlanOn, planChangeAfter } = {}) {
+    const planId = '779001';
+    const otherPlan = '779002';
+    const yesterdayDay = '2026-12-07';
+    const todayDay = '2026-12-08';
+    const validDay = '2026-12-05';
+    const epoch = Date.parse('2026-12-08T00:00:00Z');
+    const storage = new Map();
+    const archives = new Map();
+    const triggers = [];
+    const shortcuts = [];
+    const requests = [];
+    const messages = [];
+    const scheduled = [];
+    let time = 0;
+    let calendarOpen = false;
+    function schedule(delay, callback) {
+        scheduled.push({ at: time + delay, callback });
+        scheduled.sort((a, b) => a.at - b.at);
+    }
+    const qianchuanJob = {
+        id: 'live-template-test', type: 'performance', shops: [shop], shopIndex: 0,
+        prepared: `${shop}:${account}`, date: validDay, startDate: validDay, endDate: validDay
+    };
+    class LiveXhr extends EventTarget {
+        open() {}
+        setRequestHeader() {}
+        send(body) {
+            const day = JSON.parse(body).StartTime.slice(0, 10);
+            requests.push(day);
+            const complete = () => {
+                this.status = 200;
+                this.responseType = 'json';
+                this.response = { status_code: 0, data: { StatsData: { TotalCount: 1, Rows: [{
+                    Dimensions: { stat_time_hour: { ValueStr: `${day} 09:00:00` } },
+                    Metrics: {
+                        stat_cost_for_overall_roi2: { ValueStr: '3.00' },
+                        total_pay_order_gmv_include_coupon_for_roi2: { ValueStr: '20.00' },
+                        total_refund_order_gmv_for_roi2_1h_rate: { ValueStr: '0.00%' }
+                    }
+                }] } } };
+                this.dispatchEvent(new Event('loadend'));
+            };
+            if (day !== validDay) schedule(responseAfter, complete);
+            else complete();
+        }
+    }
+    const visibleNode = (label, attributes = {}) => element(label, {
+        isConnected: true, getAttribute: (key) => attributes[key] ?? null
+    });
+    const name = visibleNode(shop);
+    const id = visibleNode(`ID: ${account}`, { title: `ID: ${account}` });
+    const header = {
+        ...visibleNode(''),
+        querySelectorAll: (selector) => selector === '.shop-name.gray' ? [id] : [name]
+    };
+    const calendar = { ...visibleNode(''), click: () => { calendarOpen = true; } };
+    const dates = [['昨天', yesterdayDay], ...(showToday ? [['今天', todayDay]] : [])];
+    const buttons = dates.map(([label, nativeDay]) => ({
+        ...visibleNode(label), matches: () => true,
+        click() {
+            calendarOpen = false;
+            triggers.push(time);
+            shortcuts.push(label);
+            if (triggers.length !== responseOn && triggers.length !== otherPlanOn) return;
+            const request = new LiveXhr();
+            const requestedPlan = triggers.length === otherPlanOn ? otherPlan : planId;
+            request.open('POST', `${origin}/ad/api/data/v1/common/statQuery?reqFrom=compareTrend&aavid=${account}&adId=${requestedPlan}`);
+            request.send(JSON.stringify({ StartTime: `${nativeDay} 00:00:00`, EndTime: `${nativeDay} 23:59:59` }));
+        }
+    }));
+    const dropdown = { ...visibleNode(''), querySelectorAll: () => buttons };
+    const qc = setup({
+        querySelectorAll(selector) {
+            if (selector === '.qc-navigator-account .shop-name:not(.gray)') return [name];
+            if (selector === '.qc-navigator-account .account-info-box') return [header];
+            if (selector.includes('detailHeader-')) return [visibleNode(shop)];
+            if (selector.includes('picker-dropdown')) return calendarOpen ? [dropdown] : [];
+            if (selector.includes('date-range="start"')) return [calendar];
+            return [];
+        }
+    }, {
+        AbortController,
+        Date: class extends Date {
+            constructor(...args) { super(...(args.length ? args : [epoch + time])); }
+            static now() { return epoch + time; }
+        },
+        setTimeout(callback, delay) {
+            if (callback.name === 'mountPanel') return;
+            queueMicrotask(() => {
+                const end = time + delay;
+                while (scheduled[0]?.at <= end) {
+                    const next = scheduled.shift();
+                    time = next.at;
+                    next.callback();
+                }
+                time = end;
+                callback();
+            });
+        },
+        sessionStorage: {
+            getItem: (key) => storage.get(key) ?? null,
+            setItem: (key, value) => storage.set(key, value),
+            removeItem: (key) => storage.delete(key)
+        },
+        GM_getValue: (key, fallback) => archives.get(key) ?? fallback,
+        GM_setValue: (key, value) => archives.set(key, plain(value)),
+        GM_xmlhttpRequest(options) { acceptLiveUpload(options); },
+        observeStatus: (message) => messages.push(message),
+        window: {
+            XMLHttpRequest: LiveXhr,
+            getComputedStyle: () => ({ opacity: '1', display: 'block', visibility: 'visible' })
+        }
+    }, qianchuanJob, '/overall-prom/detail', `aavid=${account}&adId=${planId}`);
+    if (stopAfter !== undefined) schedule(stopAfter, () => storage.clear());
+    if (planChangeAfter !== undefined) schedule(planChangeAfter, () => qc.page.location.searchParams.set('adId', otherPlan));
+    return {
+        qc, triggers, shortcuts, requests, messages, yesterdayDay, todayDay, validDay,
+        get reportCount() { return [...archives.keys()].filter(key => JSON.parse(key)[1] === 'performance').length; },
+        run: () => qc.run(qc.readJob()), elapsed: () => time
+    };
+}
+
+test('live statistics use an initial response within three seconds without retrying', async () => {
+    const fixture = liveTemplateRetryFixture({ responseOn: 1, responseAfter: 2900 });
+    await fixture.run();
+    assert.deepEqual(fixture.triggers, [0]);
+    assert.deepEqual(fixture.shortcuts, ['昨天']);
+    assert.deepEqual(fixture.requests, [fixture.yesterdayDay, fixture.validDay]);
+    assert.equal(fixture.qc.readJob(), null);
+    assert.equal(fixture.reportCount, 1);
+});
+
+test('live statistics pause only after the first click and all three capture retries time out', async () => {
+    const fixture = liveTemplateRetryFixture();
+    await fixture.run();
+    assert.deepEqual(fixture.triggers, [0, 3000, 6000, 9000]);
+    assert.deepEqual(fixture.shortcuts, ['昨天', '今天', '昨天', '今天']);
+    assert.equal(fixture.elapsed(), 12000);
+    assert.equal(fixture.qc.readJob()?.paused, true);
+    assert.match(fixture.qc.readJob().error, /直播小时统计请求.*超时/);
+    assert.deepEqual(fixture.requests, []);
+    assert.equal(fixture.reportCount, 0);
+});
+
+test('live statistics stop triggering once a retry receives the requested template', async () => {
+    const fixture = liveTemplateRetryFixture({ responseOn: 2 });
+    await fixture.run();
+    assert.deepEqual(fixture.triggers, [0, 3000]);
+    assert.deepEqual(fixture.shortcuts, ['昨天', '今天']);
+    assert.deepEqual(fixture.requests, [fixture.todayDay, fixture.validDay]);
+    assert.equal(fixture.qc.readJob(), null);
+    assert.equal(fixture.reportCount, 1);
+});
+
+test('an observed live statistics request gets time to finish without repeating the calendar click', async () => {
+    const fixture = liveTemplateRetryFixture({ responseOn: 1, responseAfter: 5000 });
+    await fixture.run();
+    assert.deepEqual(fixture.triggers, [0]);
+    assert.equal(fixture.elapsed(), 5000);
+    assert.deepEqual(fixture.requests, [fixture.yesterdayDay, fixture.validDay]);
+    assert.equal(fixture.qc.readJob(), null);
+    assert.equal(fixture.reportCount, 1);
+});
+
+test('live statistics fall back to yesterday when today is unavailable on retry', async () => {
+    const fixture = liveTemplateRetryFixture({ responseOn: 2, showToday: false });
+    await fixture.run();
+    assert.deepEqual(fixture.triggers, [0, 3000]);
+    assert.deepEqual(fixture.shortcuts, ['昨天', '昨天']);
+    assert.equal(fixture.reportCount, 1);
+});
+
+test('stopping while waiting for live statistics prevents another calendar click', async () => {
+    for (const responseOn of [undefined, 1]) {
+        const fixture = liveTemplateRetryFixture({ responseOn, responseAfter: 5000, stopAfter: 1500 });
+        await fixture.run();
+        assert.deepEqual(fixture.triggers, [0]);
+        assert.deepEqual(fixture.requests, responseOn ? [fixture.yesterdayDay] : []);
+        assert.equal(fixture.qc.readJob(), null);
+        assert.equal(fixture.reportCount, 0);
+        assert.doesNotMatch(fixture.messages.join('\n'), /已暂停/);
+    }
+});
+
+test('an unrelated plan request does not defer the next live statistics retry', async () => {
+    const fixture = liveTemplateRetryFixture({ responseOn: 2, responseAfter: 5000, otherPlanOn: 1 });
+    await fixture.run();
+    assert.deepEqual(fixture.triggers, [0, 3000]);
+    assert.deepEqual(fixture.requests, [fixture.yesterdayDay, fixture.todayDay, fixture.validDay]);
+    assert.equal(fixture.qc.readJob(), null);
+    assert.equal(fixture.reportCount, 1);
+});
+
+test('changing the current plan while waiting for live statistics stops the attempts immediately', async () => {
+    const fixture = liveTemplateRetryFixture({ responseOn: 1, responseAfter: 5000, planChangeAfter: 1500 });
+    await fixture.run();
+    assert.deepEqual(fixture.triggers, [0]);
+    assert.equal(fixture.elapsed(), 1500);
+    assert.deepEqual(fixture.requests, [fixture.yesterdayDay]);
+    assert.equal(fixture.qc.readJob()?.paused, true);
+    assert.match(fixture.qc.readJob().error, /直播计划已切换/);
+    assert.equal(fixture.reportCount, 0);
+});
 
 test('live statistics use a verified native detail request and replay only the selected days', async () => {
     const planId = '779001';
@@ -112,19 +319,41 @@ test('live statistics use a verified native detail request and replay only the s
     assert.equal(requests.length, 5);
 });
 
-test('a paused live job preserves earlier stores and resumes without running the product queue', async () => {
+function acceptLiveUpload(options, outcome = 'accepted', collectedAt = JSON.parse(options.data).collectedAt) {
+    options.onload({ status: 200, responseText: JSON.stringify({ status: 'ok', outcome, collectedAt }) });
+}
+
+const sampleLiveReport = {
+    startDate: '2026-12-01', endDate: date, collectedAt: '2026-12-06T01:00:00.000Z',
+    rows: [{ date, time: '09:00:00', cost: 10, gmv: 200, refundRate1h: 0.05 }]
+};
+
+test('an upload failure keeps local live rows and continues collection on the next store', async () => {
     const stores = [shop, 'chikoku官方旗舰店', 'chikoku女鞋旗舰店'];
     const visited = [];
     const archives = new Map();
+    const uploads = [];
     let secondStoreUnavailable = true;
     const qc = setup({}, {
         GM_getValue: (key, fallback) => archives.get(key) ?? fallback,
         GM_setValue: (key, value) => archives.set(key, value),
+        GM_xmlhttpRequest(options) {
+            const payload = JSON.parse(options.data);
+            const key = qc.archiveKey('performance', payload.shop, date);
+            assert.ok(archives.has(key), 'report must be archived before uploading');
+            assert.equal(options.url, 'http://127.0.0.1:28888/api/qianchuan/live-performance');
+            assert.equal(options.method, 'POST');
+            assert.equal(options.anonymous, true);
+            assert.equal(options.timeout, 8000);
+            uploads.push(payload);
+            if (payload.shop === stores[0]) options.onload({ status: 503 });
+            else acceptLiveUpload(options);
+        },
         performanceStubs: {
             async collectShopPerformance(_job, store) {
                 visited.push(store);
                 if (store === stores[1] && secondStoreUnavailable) throw new Error('直播计划正在加载');
-                return { startDate: date, endDate: date, rows: [{ date, time: '09:00:00', cost: 10, gmv: 200 }] };
+                return sampleLiveReport;
             },
             showStatus() {}
         }
@@ -135,7 +364,11 @@ test('a paused live job preserves earlier stores and resumes without running the
     assert.equal(paused.paused, true);
     assert.equal(paused.shopIndex, 1);
     assert.deepEqual(visited, stores.slice(0, 2));
-    assert.equal(archives.has(qc.archiveKey('performance', stores[0], date)), true);
+    const firstKey = qc.archiveKey('performance', stores[0], date);
+    const firstReport = archives.get(firstKey);
+    assert.deepEqual(firstReport.rows, sampleLiveReport.rows);
+    assert.match(qc.livePerformanceSyncState(firstKey, firstReport).syncError, /503/);
+    assert.equal(qc.livePerformanceSyncState(firstKey, firstReport).syncedAt, undefined);
 
     secondStoreUnavailable = false;
     qc.writeJob({ ...paused, paused: false });
@@ -143,6 +376,77 @@ test('a paused live job preserves earlier stores and resumes without running the
     assert.deepEqual(visited, [stores[0], stores[1], stores[1], stores[2]]);
     assert.equal(qc.readJob(), null);
     assert.equal(stores.every(store => archives.has(qc.archiveKey('performance', store, date))), true);
+    const { startDate, endDate, collectedAt, rows } = sampleLiveReport;
+    assert.deepEqual(uploads, stores.map(store => ({ shop: store, date, collectedAt, data: { startDate, endDate, rows } })));
+    for (const store of stores.slice(1)) {
+        const key = qc.archiveKey('performance', store, date);
+        assert.ok(qc.livePerformanceSyncState(key, archives.get(key)).syncedAt);
+    }
+});
+
+function liveUploadFixture() {
+    const values = new Map();
+    const requests = [];
+    const globals = {
+        GM_getValue: (key, fallback) => values.get(key) ?? fallback,
+        GM_setValue: (key, value) => values.set(key, plain(value)),
+        GM_listValues: () => [...values.keys()],
+        GM_deleteValue: (key) => values.delete(key),
+        GM_xmlhttpRequest: (options) => requests.push(options)
+    };
+    const qc = setup({}, globals, null);
+    const key = qc.archiveKey('performance', shop, date);
+    const report = { ...sampleLiveReport, archiveRevision: 'first-report' };
+    values.set(key, report);
+    return { qc, key, report, values, requests, openTab: () => setup({}, globals, null) };
+}
+
+test('a live upload requires an explicit acknowledgement and can resend an already synced report', async () => {
+    const { qc, key, report, values, requests } = liveUploadFixture();
+    const synchronize = () => qc.syncLivePerformanceArchive(key, shop, date, report);
+    const rejected = synchronize();
+    requests.shift().onload({ status: 200, responseText: '<html>index</html>' });
+    await assert.rejects(rejected, /未确认/);
+    assert.match(qc.livePerformanceSyncState(key, report).syncError, /未确认/);
+
+    const firstUpload = synchronize();
+    const sameUpload = synchronize();
+    assert.equal(requests.length, 1);
+    acceptLiveUpload(requests.shift(), 'up-to-date');
+    assert.deepEqual(await Promise.all([firstUpload, sameUpload]), ['synced', 'synced']);
+    assert.ok(qc.livePerformanceSyncState(key, report).syncedAt);
+
+    values.set('backend_url', 'http://localhost:39999');
+    assert.equal(qc.livePerformanceSyncState(key, report).syncedAt, undefined);
+    const sentAgain = synchronize();
+    assert.equal(requests[0].url, 'http://localhost:39999/api/qianchuan/live-performance');
+    acceptLiveUpload(requests.shift(), 'stale', '2026-12-06T02:00:00.000Z');
+    assert.equal(await sentAgain, 'superseded');
+    assert.equal(qc.livePerformanceSyncState(key, report).syncedAt, undefined);
+    assert.match(qc.livePerformanceSyncState(key, report).syncError, /较新/);
+    assert.deepEqual(values.get(key).rows, sampleLiveReport.rows);
+});
+
+test('late live upload callbacks leave newer reports and cleared caches intact', async () => {
+    const { qc, key, report, values, requests, openTab } = liveUploadFixture();
+    const originalUpload = qc.syncLivePerformanceArchive(key, shop, date, report);
+    const replacement = { ...report, archiveRevision: 'second-report', collectedAt: '2026-12-06T02:00:00.000Z', rows: [] };
+    values.set(key, replacement);
+    const newUpload = qc.syncLivePerformanceArchive(key, shop, date, replacement);
+    acceptLiveUpload(requests.pop());
+    assert.equal(await newUpload, 'synced');
+    acceptLiveUpload(requests.shift());
+    assert.equal(await originalUpload, 'superseded');
+    assert.equal(qc.livePerformanceSyncState(key, report).syncedAt, undefined);
+    assert.ok(qc.livePerformanceSyncState(key, replacement).syncedAt);
+    assert.deepEqual(values.get(key), replacement);
+
+    const lateUpload = qc.syncLivePerformanceArchive(key, shop, date, replacement);
+    assert.equal(openTab().clearQianchuanCache(), 1);
+    requests.shift().ontimeout();
+    assert.equal(await lateUpload, 'superseded');
+    assert.equal(values.has(key), false);
+    assert.equal([...values.keys()].some(candidate => candidate.includes('performance-sync')), false);
 });
 
 test('keeps archive keys distinct by reporting date and Douyin query', () => {
@@ -275,11 +579,11 @@ function element(textContent = '', properties = {}) {
     return { textContent, getClientRects: () => [1], ...properties };
 }
 
-function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
+function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser = {}) {
     const nodes = new Map();
     const timers = [];
     const panelNode = () => ({
-        style: {}, validity: { valid: true }, reportValidity: () => true,
+        style: {}, dataset: {}, validity: { valid: true }, reportValidity: () => true,
         children: [],
         append(...elements) {
             for (const element of elements) {
@@ -354,9 +658,15 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
         readyState: 'complete',
         body: { append() {} },
         querySelectorAll: () => [],
-        createElement: (tag) => tag === 'div' && !host.id ? host : panelNode()
+        createElement(tag) {
+            if (tag === 'div' && !host.id) return host;
+            const node = panelNode();
+            if (tag === 'a') node.click = () => browser.onDownload?.(node);
+            return node;
+        }
     }, {
         jobAtMount,
+        Blob,
         crypto: { randomUUID: () => 'panel-job' },
         Date: class extends Date {
             constructor(...args) { super(...(args.length ? args : ['2026-12-04T16:30:00Z'])); }
@@ -365,6 +675,7 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
         GM_getValue: (key, fallback) => positions.get(key) ?? fallback,
         GM_setValue: (key, value) => positions.set(key, plain(value)),
         GM_listValues: () => [...positions.keys()],
+        GM_xmlhttpRequest: browser.request,
         setTimeout(callback, delay) {
             if (delay === 0 || delay === 100) timers.push(callback);
         }
@@ -377,6 +688,14 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null) {
 
 function mountedText(element) {
     return [element.textContent, ...element.children.map(mountedText)].filter(Boolean).join(' ');
+}
+
+function confirmLiveUpload(request, outcome = 'accepted') {
+    const { collectedAt } = JSON.parse(request.data);
+    request.onload({
+        status: 200,
+        responseText: JSON.stringify({ status: 'ok', outcome, collectedAt, saved: outcome === 'accepted' })
+    });
 }
 
 test('the Qianchuan tabs switch actions and keep product and live archives separate', () => {
@@ -479,6 +798,130 @@ test('live controls plan a ChromeExTest monthly range and pick matching legacy a
     assert.equal(liveStart.value, '');
     assert.equal(liveEnd.value, '');
     assert.equal(nodes.get('liveArchiveCount').textContent, '0 / 3');
+});
+
+test('live sync sends the vault selection including a same-month fallback with its original archive date', async () => {
+    const otherShop = 'chikoku官方旗舰店';
+    const startDate = '2026-12-01';
+    const endDate = '2026-12-03';
+    const archiveKey = (store, archiveDate, period) => JSON.stringify([
+        'xiaozhushou:qianchuan:v1', 'performance', store, archiveDate, period
+    ]);
+    const archive = (end, collectedAt, gmv) => ({
+        startDate, endDate: end, collectedAt,
+        rows: [{ date: startDate, time: '09:00:00', cost: 10, gmv, refundRate1h: 0 }]
+    });
+    const expected = archive(endDate, '2026-12-03T08:00:00Z', 200);
+    const newerWrongRange = archive(date, '2026-12-05T08:00:00Z', 400);
+    const fallback = archive('2026-12-02', '2026-12-04T08:00:00Z', 100);
+    const { collectedAt, ...expectedData } = expected;
+    const { collectedAt: fallbackCollectedAt, ...fallbackData } = fallback;
+    const requests = [];
+    const { nodes, markup, qc } = mountQianchuanPanel(new Map([
+        [archiveKey(shop, '2026-12-04', 'exact'), expected],
+        [archiveKey(shop, date, 'newer'), newerWrongRange],
+        [archiveKey(otherShop, '2026-12-02', 'other-range'), fallback],
+        [JSON.stringify(['xiaozhushou:qianchuan:v1', 'materials', shop, date, '']), { rows: [{ id: 'm' }] }]
+    ]), null, {
+        request(options) {
+            requests.push(options);
+            confirmLiveUpload(options);
+        }
+    });
+
+    nodes.get('liveTab').onclick();
+    nodes.get('liveEndDate').value = endDate;
+    nodes.get('liveEndDate').onchange();
+    const sync = nodes.get('liveSync');
+    assert.match(markup, /id="liveSync"/);
+    assert.equal(Boolean(nodes.get('liveEnabled').checked), false);
+    assert.equal(sync.disabled, false);
+    assert.match(mountedText(nodes.get('liveResults')), /2026-12-01 至 2026-12-03/);
+    assert.match(mountedText(nodes.get('liveResults')), /2026-12-01 至 2026-12-02/);
+
+    await sync.onclick();
+
+    assert.ok(requests.every(({ method, url }) =>
+        method === 'POST' && url === 'http://127.0.0.1:28888/api/qianchuan/live-performance'));
+    const bodies = new Map(requests.map(({ data }) => {
+        const payload = JSON.parse(data);
+        return [payload.shop, payload];
+    }));
+    assert.equal(requests.length, 2);
+    assert.deepEqual(bodies.get(shop), { shop, date: '2026-12-04', collectedAt, data: expectedData });
+    assert.deepEqual(bodies.get(otherShop), {
+        shop: otherShop, date: '2026-12-02', collectedAt: fallbackCollectedAt, data: fallbackData
+    });
+    assert.equal(sync.disabled, false);
+    assert.match(mountedText(nodes.get('liveResults')), /已同步/);
+
+    qc.writeJob({ ...job, type: 'performance', startDate, endDate, shopIndex: 0, shops: [shop] });
+    nodes.get('productTab').onclick();
+    nodes.get('liveTab').onclick();
+    assert.equal(sync.disabled, true);
+});
+
+test('live sync can retry a paused vault upload without losing the CSV download', async (t) => {
+    const empty = mountQianchuanPanel();
+    empty.nodes.get('liveTab').onclick();
+    assert.equal(empty.nodes.get('liveSync').disabled, true);
+
+    const report = {
+        startDate: date, endDate: date, collectedAt: '2026-12-05T08:00:00Z',
+        rows: [{ date, time: '09:00:00', cost: 10, gmv: 200, refundRate1h: 0 }]
+    };
+    const key = JSON.stringify(['xiaozhushou:qianchuan:v1', 'performance', shop, date, '']);
+    const requests = [];
+    const downloads = [];
+    const { nodes, status, positions } = mountQianchuanPanel(new Map([[key, report]]), {
+        ...job, type: 'performance', startDate: date, endDate: date, paused: true, shops: [shop]
+    }, {
+        request: (options) => requests.push(options),
+        onDownload: (link) => {
+            downloads.push({ name: link.download, csv: resolveObjectURL(link.href).text() });
+            t.after(() => URL.revokeObjectURL(link.href));
+        }
+    });
+
+    const sync = nodes.get('liveSync');
+    assert.equal(sync.disabled, false);
+    assert.match(mountedText(nodes.get('liveResults')), /待同步/);
+    const first = sync.onclick();
+    await new Promise(setImmediate);
+    assert.equal(sync.disabled, true);
+    assert.equal(requests.length, 1);
+    await sync.onclick();
+    assert.equal(requests.length, 1);
+    requests[0].onload({ status: 503 });
+    await first;
+    assert.equal(sync.disabled, false);
+    assert.match(status.textContent, /HTTP 503/);
+    assert.match(mountedText(nodes.get('liveResults')), /同步失败/);
+
+    const download = nodes.get('liveResults').children.flatMap((row) => row.children.flatMap((part) => part.children))
+        .find((button) => button['aria-label'] === '下载明细 ' + shop);
+    assert.equal(download.disabled, false);
+    download.onclick();
+    assert.match(downloads[0].name, /\.csv$/);
+    assert.match(await downloads[0].csv, /2026-12-05,09:00:00,10,200,0%/);
+
+    const retry = sync.onclick();
+    await new Promise(setImmediate);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].data, requests[0].data);
+    confirmLiveUpload(requests[1]);
+    await retry;
+    assert.equal(sync.disabled, false);
+    assert.match(mountedText(nodes.get('liveResults')), /已同步/);
+
+    const resend = sync.onclick();
+    await new Promise(setImmediate);
+    assert.equal(requests.length, 3);
+    confirmLiveUpload(requests[2], 'up-to-date');
+    await resend;
+    assert.equal(sync.disabled, false);
+    assert.match(mountedText(nodes.get('liveResults')), /已同步/);
+    assert.deepEqual(plain(positions.get(key).rows), report.rows);
 });
 
 test('restores a paused job with its saved collection range', () => {

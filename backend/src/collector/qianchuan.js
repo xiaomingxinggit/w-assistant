@@ -1,5 +1,7 @@
 const archiveKinds = new Set(['materials', 'products', 'associations']);
 const maxSnapshotBytes = 32 * 1024 * 1024;
+const livePerformanceMaxDays = 32;
+const millisecondsPerDay = 86400000;
 const qianchuanOrigin = 'https://qianchuan.jinritemai.com';
 const privateField = /^(?:auth|authorization|(?:set)?cookies?|(?:request|response)?headers|credentials|sessionid|secureuid|secuid|verifyfp|fp|abogus|phone|phonenumber|email|adcreatorinfo|creatoruserid|apikey|accesskey|secretkey|proto|prototype|constructor|[a-z0-9]*(?:token|password|secret|signature))$/i;
 const link = /(?:https?:(?:\\?\/){2}|\/\/\w|https?%3a%2f%2f|data:(?:image|audio|video)\/)[^\s<>"']+/gi;
@@ -22,6 +24,34 @@ function isText(value) {
 function captureTime(value) {
     const timestamp = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Date.parse(value);
     return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : '';
+}
+
+function isLivePerformanceRange(startDate, endDate) {
+    return isDate(startDate) && isDate(endDate) && startDate <= endDate &&
+        Date.parse(endDate) - Date.parse(startDate) < livePerformanceMaxDays * millisecondsPerDay;
+}
+
+function parseLivePerformance(payload) {
+    const { shop, date, collectedAt, data } = payload || {};
+    const timestamp = captureTime(collectedAt);
+    const { startDate, endDate, rows } = data || {};
+    if (!isText(shop) || !isDate(date) || !timestamp || !isLivePerformanceRange(startDate, endDate)
+        || !Array.isArray(rows) || rows.length > livePerformanceMaxDays * 24) {
+        throw new Error('Invalid live performance snapshot');
+    }
+    const hours = new Set();
+    const hourlyRows = rows.map(row => {
+        const { date, time, cost, gmv, refundRate1h } = row || {};
+        const hour = `${date}|${time}`;
+        if (!isDate(date) || date < startDate || date > endDate || typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):00:00$/.test(time)
+            || hours.has(hour) || ![cost, gmv, refundRate1h].every(value => Number.isFinite(value) && value >= 0) || refundRate1h > 1) {
+            throw new Error('Invalid live performance row');
+        }
+        hours.add(hour);
+        return { date, time, cost, gmv, refundRate1h };
+    });
+    hourlyRows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+    return { shop, date, collectedAt: timestamp, data: { startDate, endDate, rows: hourlyRows } };
 }
 
 function cleanBusinessData(value, depth = 0) {
@@ -85,16 +115,31 @@ async function readJson(req) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function handleQianchuanRequest(req, res, url, store) {
+function isLocalQianchuanRequest(req) {
     const { host = '', origin } = req.headers;
     const allowedHost = /^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host);
     const localAddress = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-    const sameOrigin = origin === `http://${host}`;
     const script = req.method === 'POST' && (origin === qianchuanOrigin || /^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin || ''));
+    return allowedHost && localAddress && (origin === undefined || origin === `http://${host}` || script);
+}
+
+function isJsonSnapshotRequest(req, res) {
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+        writeJson(res, 415, { error: 'Qianchuan snapshots require application/json' });
+        return false;
+    }
+    if (Number(req.headers['content-length']) > maxSnapshotBytes) {
+        writeJson(res, 413, { error: 'Qianchuan snapshot is too large' });
+        return false;
+    }
+    return true;
+}
+
+async function handleQianchuanRequest(req, res, url, store) {
+    const { host = '', origin } = req.headers;
     const fetchSite = req.headers['sec-fetch-site'];
-    const dashboardClear = sameOrigin && (fetchSite === undefined || fetchSite === 'same-origin');
-    if (!allowedHost || !localAddress || (origin !== undefined && !sameOrigin && !script) ||
-        (req.method === 'DELETE' && !dashboardClear)) {
+    const dashboardClear = origin === `http://${host}` && (fetchSite === undefined || fetchSite === 'same-origin');
+    if (!isLocalQianchuanRequest(req) || (req.method === 'DELETE' && !dashboardClear)) {
         writeJson(res, 403, { error: 'Qianchuan data is available on the local collector only' });
         return;
     }
@@ -113,14 +158,7 @@ async function handleQianchuanRequest(req, res, url, store) {
             writeJson(res, 500, { error: 'Could not read Qianchuan snapshots' });
         }
     } else if (req.method === 'POST') {
-        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
-            writeJson(res, 415, { error: 'Qianchuan snapshots require application/json' });
-            return;
-        }
-        if (Number(req.headers['content-length']) > maxSnapshotBytes) {
-            writeJson(res, 413, { error: 'Qianchuan snapshot is too large' });
-            return;
-        }
+        if (!isJsonSnapshotRequest(req, res)) return;
         const clearRevision = store.clearRevision;
         let snapshot;
         try {
@@ -150,4 +188,45 @@ async function handleQianchuanRequest(req, res, url, store) {
     }
 }
 
-module.exports = { handleQianchuanRequest };
+async function handleLivePerformanceRequest(req, res, url, store) {
+    if (!isLocalQianchuanRequest(req)) {
+        writeJson(res, 403, { error: 'Qianchuan data is available on the local collector only' });
+        return;
+    }
+
+    res.setHeader('Allow', 'GET, POST');
+    if (req.method === 'GET') {
+        const date = url.searchParams.get('date');
+        const shop = url.searchParams.get('shop');
+        const startDate = url.searchParams.get('startDate');
+        const endDate = url.searchParams.get('endDate');
+        if ([date, startDate, endDate].some(value => value !== null && !isDate(value)) || (shop !== null && !isText(shop))
+            || (startDate && endDate && !isLivePerformanceRange(startDate, endDate))) {
+            writeJson(res, 400, { error: 'Invalid live performance filter' });
+            return;
+        }
+        try {
+            writeJson(res, 200, { snapshots: store.list({ date, shop, startDate, endDate }) });
+        } catch {
+            writeJson(res, 500, { error: 'Could not read live performance snapshots' });
+        }
+    } else if (req.method === 'POST') {
+        if (!isJsonSnapshotRequest(req, res)) return;
+        let snapshot;
+        try {
+            snapshot = parseLivePerformance(await readJson(req));
+        } catch (error) {
+            writeJson(res, error.status || 400, { error: error.status === 413 ? error.message : 'Invalid live performance snapshot' });
+            return;
+        }
+        try {
+            writeJson(res, 200, { status: 'ok', ...store.save(snapshot) });
+        } catch {
+            writeJson(res, 500, { error: 'Could not save live performance snapshot' });
+        }
+    } else {
+        writeJson(res, 405, { error: 'Method not allowed' });
+    }
+}
+
+module.exports = { handleQianchuanRequest, handleLivePerformanceRequest };

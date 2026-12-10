@@ -3,6 +3,8 @@
 /backend/data/room_snapshots.json
 /backend/data/qianchuan_snapshots/
 /backend/data/qianchuan_snapshots.db*
+/backend/data/qianchuan_live_performance/
+/backend/data/qianchuan_live_performance.db*
 /backend/node_modules/
 /backend/dist/
 /assets/

@@ -239,10 +239,13 @@ test('the dashboard renders the native performance tools and serves their local 
     assert.match(dashboard.body, /id="performanceTab"[^>]*>业绩汇总</);
     assert.equal(dashboard.status, 200);
     assert.doesNotMatch(dashboard.body, /<iframe\b|<!--PERFORMANCE_WORKSPACE-->/i);
-    for (const panel of ['wp-report', 'wp-duration', 'wp-compare', 'wp-parttime']) {
-        assert.ok(dashboard.body.includes(`aria-controls="${panel}"`));
+    const performanceTabs = Array.from(dashboard.body.matchAll(/<button\b[^>]*\brole="tab"[^>]*\baria-controls="(wp-[^"]+)"[^>]*>([^<]+)<\/button>/g),
+        ([, panel, label]) => [panel, label]);
+    assert.deepEqual(performanceTabs, [['wp-report', '业绩计算'], ['wp-parttime', '兼职计费']]);
+    for (const [panel] of performanceTabs) {
         assert.ok(dashboard.body.includes(`id="${panel}"`));
     }
+    assert.doesNotMatch(dashboard.body, /id="wp-(?:duration|compare)"/);
     for (const name of ['workspace.css', 'xlsx.js', 'exceljs.js', 'echarts.js', 'calculation.js', 'analysis.js', 'workspace.js']) {
         assert.ok(dashboard.body.includes(name));
         const asset = await request(appPath + name);

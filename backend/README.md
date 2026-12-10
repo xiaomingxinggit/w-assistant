@@ -22,7 +22,7 @@ backend/
 │   │   ├── preload.js          # Electron 预加载脚本
 │   │   └── renderer/           # 弹性自适应多房间作战大屏 (HTML/CSS/JS)
 │   │       ├── index.html      # 总控、直播罗盘与千川看板
-│   │       └── performance/    # 业绩工作区、排班与小时明细计算、对账分析
+│   │       └── performance/    # 业绩计算与兼职计费
 │   └── index.js                # 无图形界面独立运行服务入口
 ├── tests/                      # 自动化测试套件
 │   ├── calculator_engine.test.js # 计算引擎、多房间聚合、去重与超时测试
@@ -91,9 +91,11 @@ node --test backend/tests/*.test.js
 
 ### 业绩汇总
 
-在本机总控打开「业绩汇总」，选择 Excel 排班表和至少一家店的千川小时级明细，可生成直播间业绩 Excel，也可切换到工时分析或对账。小时级明细支持 Excel 和油猴导出的 CSV，文件由浏览器在本地处理。
+油猴采集的直播小时明细按店铺、归档日期和采集区间保存，自动回传和手动补传共用 `POST /api/qianchuan/live-performance`。在本机可通过 `GET /api/qianchuan/live-performance` 查询，支持按 `shop`、`date`、`startDate` 和 `endDate` 筛选。重复发送同一份归档只保留一份，旧数据不会覆盖新数据。
 
-总控直接渲染 `src/presentation/renderer/performance/view.html`，共用总控主题。排班计算、对账与工时分析在浏览器本地执行，打开页签时从本地服务加载 Excel 和图表库。
+打开本机总控「业绩汇总 → 业绩计算」时，页面自动读取最新统计区间的店铺明细。选择 Excel 排班表即可生成业绩表，也可按店铺手动导入 Excel 或 CSV。在「文件暂存与结果」点击店铺旁的「原始表」可下载该店用于计算的明细。
+
+「兼职计费」可沿用「业绩计算」的排班表，也可单独上传排班表，查看兼职班次、工时及匹配到的成交金额。两个页签都在浏览器本地处理文件。
 
 ---
 

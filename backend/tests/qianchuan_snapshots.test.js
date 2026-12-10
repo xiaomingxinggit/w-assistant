@@ -289,3 +289,109 @@ test('clearing Qianchuan rejects an upload already in flight and accepts the nex
         fs.rmSync(dataDir, { recursive: true, force: true });
     }
 });
+
+test('live performance keeps separate date ranges, updates the latest version and survives product clearing', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-monitor-qianchuan-performance-'));
+    const startDate = '2026-11-01';
+    const endDate = '2026-11-30';
+    const first = { date: startDate, time: '00:00:00', cost: 0, gmv: 0, refundRate1h: 0 };
+    const last = { date: endDate, time: '23:00:00', cost: 16.2, gmv: 123.4, refundRate1h: 0.35 };
+    const monthly = { shop, date: startDate, collectedAt: earlier, data: { startDate, endDate, rows: [first, last] } };
+    const lateSnapshot = { ...monthly, collectedAt: later, data: { ...monthly.data, rows: [first, { ...last, gmv: 456.7 }] } };
+    const shorter = { ...monthly, data: { startDate, endDate: '2026-11-07', rows: [] } };
+    const historical = { ...shorter, date: day };
+    const otherShop = { ...shorter, shop: '另一家店' };
+    const product = { shop, date: startDate, kind: 'products', collectedAt: later, data: { products: [] } };
+    let active;
+    try {
+        active = await start(dataDir);
+        const url = new URL('/api/qianchuan/live-performance', active.url);
+        const submit = async (snapshot, outcome, collectedAt) => {
+            const response = await post(url, snapshot);
+            assert.equal(response.status, 200);
+            assert.equal(response.headers.get('Cache-Control'), 'no-store');
+            assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+            assert.deepEqual(await response.json(), { status: 'ok', saved: outcome === 'accepted', outcome, collectedAt });
+        };
+        await submit({ ...monthly, data: { ...monthly.data, token: 'ignored', rows: [
+            { ...last, sourceUrl: 'https://example.com/private' }, first
+        ] } }, 'accepted', earlier);
+        await submit({ ...monthly, collectedAt: '2026-12-06T12:00:00+08:00' }, 'up-to-date', earlier);
+        await submit(lateSnapshot, 'accepted', later);
+        await submit(monthly, 'stale', later);
+        await submit({ ...monthly, collectedAt: later }, 'stale', later);
+        for (const entry of [shorter, otherShop, historical]) await submit(entry, 'accepted', earlier);
+
+        assert.deepEqual(await (await post(active.url, product)).json(), { status: 'ok', saved: true });
+        const { data: _, ...productMetadata } = product;
+        assert.deepEqual(await (await fetch(active.url)).json(), { snapshots: [productMetadata] });
+        assert.deepEqual(await (await fetch(`${active.url}?date=${startDate}`)).json(), { snapshots: [product] });
+        const cleared = await fetch(active.url, { method: 'DELETE', headers: { Origin: url.origin, 'Sec-Fetch-Site': 'same-origin' } });
+        assert.deepEqual(await cleared.json(), { status: 'ok', deleted: 1 });
+        assert.deepEqual(await (await fetch(active.url)).json(), { snapshots: [] });
+        await stop(active.server);
+
+        active = await start(dataDir);
+        const performanceUrl = new URL('/api/qianchuan/live-performance', active.url);
+        const list = async (filters = {}) => {
+            const url = new URL(performanceUrl);
+            url.search = new URLSearchParams(filters);
+            const response = await fetch(url);
+            assert.equal(response.status, 200);
+            assert.equal(response.headers.get('Allow'), 'GET, POST');
+            return (await response.json()).snapshots;
+        };
+        assert.equal((await list()).length, 4);
+        assert.deepEqual(await list({ date: startDate, shop, startDate, endDate }), [lateSnapshot]);
+        assert.deepEqual(await list({ shop, endDate: shorter.data.endDate }), [historical, shorter]);
+        assert.deepEqual(await list({ date: day }), [historical]);
+        assert.deepEqual(await list({ shop: otherShop.shop, startDate }), [otherShop]);
+        assert.deepEqual(await list({ shop, startDate: '2026-11-02' }), []);
+    } finally {
+        if (active?.server.server.listening) await stop(active.server);
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+});
+
+test('live performance rejects malformed ranges and rows, nonlocal callers and unsupported methods', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-monitor-qianchuan-performance-validation-'));
+    const active = await start(dataDir);
+    const url = new URL('/api/qianchuan/live-performance', active.url);
+    const row = { date: day, time: '13:00:00', cost: 5, gmv: 10, refundRate1h: 1 };
+    const data = { startDate: day, endDate: day, rows: [row] };
+    const valid = { shop, date: day, collectedAt: later, data };
+    try {
+        for (const invalid of [
+            { ...valid, date: '2026-11-31' },
+            { ...valid, collectedAt: 'today' },
+            { ...valid, data: { ...data, endDate: '2027-01-07' } },
+            { ...valid, data: { ...data, startDate: '2026-12-07' } },
+            { ...valid, data: { ...data, rows: [row, row] } },
+            ...[
+                { date: '2026-12-07' }, { time: '24:00:00' }, { time: '13:15:00' },
+                { cost: '5' }, { gmv: null }, { refundRate1h: 1.1 }, { refundRate1h: undefined }
+            ].map(change => ({ ...valid, data: { ...data, rows: [{ ...row, ...change }] } }))
+        ]) {
+            assert.equal((await post(url, invalid)).status, 400);
+        }
+        for (const filter of ['date=2026-12-00', 'shop=', 'startDate=2026-12-07&endDate=2026-12-06', 'endDate=invalid']) {
+            assert.equal((await fetch(new URL(`?${filter}`, url))).status, 400);
+        }
+        const outsider = { Origin: 'https://example.com' };
+        for (const req of [
+            fetch(url, { headers: outsider }),
+            fetch(url, { method: 'OPTIONS', headers: outsider }),
+            post(url, valid, outsider.Origin)
+        ]) {
+            const response = await req;
+            assert.equal(response.status, 403);
+            assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+        }
+        assert.equal((await fetch(url, { method: 'DELETE', headers: { Origin: url.origin } })).status, 405);
+        assert.equal((await fetch(url, { method: 'POST', body: JSON.stringify(valid) })).status, 415);
+        assert.deepEqual(await (await fetch(url)).json(), { snapshots: [] });
+    } finally {
+        await stop(active.server);
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+});

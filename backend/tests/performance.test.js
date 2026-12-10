@@ -22,6 +22,71 @@ function workbook(rows) {
     return book;
 }
 
+test('synced detail groups keep exact date ranges and choose the latest snapshot per store', () => {
+    const { calc } = loadPerformance();
+    const [shoes, official] = calc.stores;
+    const firstDate = '2026-12-01';
+    const secondDate = '2026-12-02';
+    const endDate = '2026-12-10';
+    const original = {
+        shop: shoes, date: firstDate, collectedAt: '2026-12-11T00:00:00.000Z',
+        data: { startDate: firstDate, endDate, rows: [] }
+    };
+    const newer = { ...original, collectedAt: '2026-12-11T01:00:00.000Z' };
+    const duplicateRangeDifferentArchiveDay = { ...newer, date: secondDate };
+    const otherStore = { ...original, shop: official };
+    const laterStart = { ...original, data: { ...original.data, startDate: secondDate } };
+    const earlierEnd = { ...original, data: { ...original.data, endDate: '2026-12-08' } };
+    const result = calc.groupSyncedDetails([
+        duplicateRangeDifferentArchiveDay, earlierEnd, original, laterStart, otherStore, newer,
+        { ...original, collectedAt: '无效日期' }, { ...original, shop: '未知门店' }
+    ]);
+    assert.deepEqual(Array.from(result, ({ key }) => key), [
+        '2026-12-02/2026-12-10', '2026-12-01/2026-12-10', '2026-12-01/2026-12-08'
+    ]);
+    assert.equal(result[0].byStore[shoes], laterStart);
+    assert.equal(result[0].byStore[official], undefined);
+    assert.equal(result[1].byStore[shoes], duplicateRangeDifferentArchiveDay);
+    assert.equal(result[1].byStore[official], otherStore);
+    assert.equal(result[2].byStore[shoes], earlierEnd);
+});
+
+test('synced detail CSV preserves metrics and feeds the normal performance calculation', async () => {
+    const { calc } = loadPerformance();
+    const shop = calc.stores[0];
+    const startDate = '2026-12-01';
+    const endDate = '2026-12-02';
+    const snapshot = {
+        shop, date: startDate, collectedAt: '2026-12-03T00:00:00.000Z',
+        data: { startDate, endDate, rows: [
+            { date: startDate, time: '23:00:00', cost: 6, gmv: 120, refundRate1h: 0.123456789 },
+            { date: endDate, time: '00:00:00', cost: 4, gmv: 80, refundRate1h: 0.05 },
+            { date: endDate, time: '01:00:00', cost: 0, gmv: 0, refundRate1h: 0 }
+        ] }
+    };
+    const file = calc.syncedDetailFile(snapshot);
+    assert.equal(file.name, `${shop}_${startDate}_${endDate}.csv`);
+    assert.equal(file.type, 'text/csv;charset=utf-8');
+    assert.deepEqual(Array.from(new Uint8Array(await file.arrayBuffer()).slice(0, 3)), [0xef, 0xbb, 0xbf]);
+    const hourly = await calc.readHourly(file);
+    const lastHour = hourly.get(`${startDate}|23`);
+    assert.equal(lastHour.cost, 6);
+    assert.equal(lastHour.gmv, 120);
+    assert.ok(Math.abs(lastHour.refundRate1h - 0.123456789) < 1e-12);
+    assert.equal(hourly.get(`${endDate}|1`).hasGMV, true);
+    assert.equal(hourly.get(`${endDate}|1`).gmv, 0);
+    const empty = calc.syncedDetailFile({ ...snapshot, data: { ...snapshot.data, rows: [] } });
+    assert.equal((await calc.readHourly(empty)).size, 0);
+
+    const schedule = workbook([
+        ['日期', startDate], ['直播号', shop], ['', '主播', '中控'], ['', '月华\n23:30-0:30', '休']
+    ]);
+    const report = await calc.createReports({ workbook: schedule, details: { [shop]: file } });
+    const book = await calc.readWorkbook(report.totalFile);
+    const rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 });
+    assert.deepEqual(rows[1].slice(2, 6), ['月华', 1, 100, 5]);
+});
+
 test('performance reports match overnight anchor and controller shifts with repeated and missing hours', async () => {
     const { calc } = loadPerformance();
     const [shoes, official, womens] = calc.stores;
@@ -54,7 +119,7 @@ test('performance reports match overnight anchor and controller shifts with repe
     await assert.rejects(calc.createReports({ workbook: schedule }), /至少/);
 });
 
-test('duration and part-time hours retain the full-time baseline from another shop', async () => {
+test('part-time pay retains the full-time baseline from another shop and both amount sources', async () => {
     const { calc, analysis } = loadPerformance();
     const [shoes] = calc.stores;
     const book = workbook([
@@ -65,8 +130,6 @@ test('duration and part-time hours retain the full-time baseline from another sh
         ['', '休', '休', '兼职-小罗\n11:00-12:00']
     ]);
     const shifts = calc.readSchedule(book, '12月');
-    const duration = analysis.readDuration(book, '12月');
-    assert.equal(duration.totalHours, 4);
     const model = await analysis.partTime({ shifts, sheetName: '12月' });
     assert.equal(model.totalHours, 1);
     assert.equal(model.rows[0].person, '小叶');
@@ -74,39 +137,36 @@ test('duration and part-time hours retain the full-time baseline from another sh
     assert.equal(model.money.hourly.rows[0].amount, null);
     assert.equal(model.money.summary.rows[0].amount, null);
     const hourly = { [shoes]: new File(['日期,时段,GMV\n2026-12-02,9,\n2026-12-02,10,0'], '小时.csv') };
-    const result = await analysis.partTime({ shifts, sheetName: '12月', hourly });
+    const totals = workbook([
+        ['日期', '主播时间', '主播人员', '主播时长', '时间段成交'],
+        ['2026-12-02', '09:30-10:30', '兼职-小叶（临时）', 1, 48.5]
+    ]);
+    const generated = { [shoes]: new File([XLSX.write(totals, { type: 'array', bookType: 'xlsx' })], '分店汇总.xlsx') };
+    const result = await analysis.partTime({ shifts, sheetName: '12月', hourly, generated });
     const shiftAmount = result.money.hourly.rows[0];
     assert.equal(shiftAmount.amount, 0);
     assert.match(shiftAmount.reason, /部分/);
     assert.equal(shiftAmount.refs.length, 1);
+    assert.equal(result.money.summary.totalAmount, 48.5);
+    assert.deepEqual(Array.from(result.money.summary.rows[0].refs), ['12月!E2']);
 });
 
-test('the audit export identifies differing shift hours and marks the two source fields', async () => {
+test('part-time shifts can still be identified by the schedule font color', async () => {
     const { calc, analysis } = loadPerformance();
-    const store = calc.stores[0];
-    const sourceFile = (hours) => {
-        const book = workbook([
-            ['日期', '主播时间', '主播人员', '主播时长', '时间段成交'],
-            ['2026-12-01', '9:00-11:00', '青禾', hours, 0]
-        ]);
-        return new File([XLSX.write(book, { type: 'array', bookType: 'xlsx' })], store + '.xlsx');
-    };
-    const automatic = sourceFile(2);
-    const comparison = await analysis.compare({
-        generated: { [store]: automatic }, manual: { [store]: sourceFile(1.5) }
-    });
-    const audit = analysis.comparisonWorkbook(comparison, { review: true });
-    assert.equal(audit.name, '审查汇总.xlsx');
-    const result = new ExcelJS.Workbook();
-    await result.xlsx.load(await audit.arrayBuffer());
-    const sheet = result.getWorksheet('审查结果');
-    assert.equal(sheet.getCell('J2').value, '时长不一致');
-    assert.equal(sheet.getCell('F2').value, 2);
-    assert.equal(sheet.getCell('I2').value, 1.5);
-    for (const cell of ['F2', 'I2']) assert.match(sheet.getCell(cell).fill.fgColor.argb, /FFC7CE$/);
-    assert.match(sheet.getCell('L2').value, /D2/);
-    assert.match(sheet.getCell('M2').value, /D2/);
-    assert.equal(result.getWorksheet('汇总').getCell('C2').value, 1);
-    const noManual = await analysis.compare({ generated: { [store]: automatic } });
-    assert.equal(analysis.comparisonWorkbook(noManual, { review: true }), null);
+    const schedule = new ExcelJS.Workbook();
+    const sheetName = '12月';
+    const sheet = schedule.addWorksheet(sheetName);
+    sheet.addRows([
+        ['日期', '2026-12-01'], ['直播号', calc.stores[0]], ['', '主播', '中控'],
+        ['', '小叶\n9:00-10:00'], ['', '小叶\n10:00-11:30']
+    ]);
+    sheet.getCell('B5').font = { color: { argb: 'FFFF0000' } };
+    const scheduleFile = new File([await schedule.xlsx.writeBuffer()], '排班表.xlsx');
+    const shifts = calc.readSchedule(await calc.readWorkbook(scheduleFile), sheetName);
+    const result = await analysis.partTime({ shifts, scheduleFile, sheetName });
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.rows[0].cell, 'B5');
+    assert.equal(result.rows[0].color, '#FF0000');
+    assert.equal(result.colorHours, 1.5);
+    assert.equal(result.prefixHours, 0);
 });
