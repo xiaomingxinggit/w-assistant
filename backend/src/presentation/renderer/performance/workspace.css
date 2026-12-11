@@ -101,10 +101,12 @@
 #performancePanel .wp-view-heading h2 { font-size: 18px; }
 #performancePanel .wp-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
 #performancePanel .wp-muted { color: var(--text-muted); font-size: 12px; }
-#performancePanel .wp-schedule-fields { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(150px, 1fr); gap: 10px; align-items: center; }
+#performancePanel .wp-schedule-fields { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(150px, 1fr); gap: 10px; }
+#performancePanel .wp-schedule-fields > .wp-field-section { grid-template-rows: auto 1fr; }
 #performancePanel .wp-shop-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 #performancePanel .wp-field { display: grid; gap: 5px; min-width: 0; color: var(--text-muted); font-size: 12px; }
-#performancePanel .wp-field :is(input, select) {
+#performancePanel .wp-field :is(input, select),
+#performancePanel .wp-schedule-fields select {
     min-width: 0;
     width: 100%;
     min-height: 32px;
@@ -116,17 +118,21 @@
     font-size: 13px;
 }
 
+#performancePanel .wp-upload,
+#performancePanel .wp-schedule-fields select {
+    min-height: 61px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: var(--subtable-wrap-bg);
+}
+
 #performancePanel .wp-upload {
     position: relative;
     display: grid;
     align-content: center;
     gap: 3px;
-    min-height: 61px;
     min-width: 0;
-    padding: 9px 12px;
     border: 1px dashed var(--btn-border);
-    border-radius: 12px;
-    background: var(--subtable-wrap-bg);
     font-size: 13px;
     cursor: pointer;
 }

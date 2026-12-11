@@ -199,6 +199,7 @@ function startSentinel({
     topLevel = true,
     pageFetch,
     nativePicker,
+    commandRequest,
     heartbeatResponses = [],
     deferHeartbeatResponses = false,
     frameworkResources
@@ -331,6 +332,7 @@ function startSentinel({
     script.runInNewContext({
         window,
         unsafeWindow: unsafeWindowAvailable ? pageWindow : undefined,
+        crypto,
         document,
         location,
         XMLHttpRequest: MockXhr,
@@ -348,8 +350,10 @@ function startSentinel({
         ...(frameworkResources ? {
             GM_getResourceText: name => frameworkResources[name] || ''
         } : {}),
-        GM_xmlhttpRequest({ url, data, onload }) {
+        GM_xmlhttpRequest(options) {
+            const { url, data, onload } = options;
             const route = new URL(url).pathname;
+            if (route === '/api/sentinel/commands/poll') return commandRequest(options);
             const payload = JSON.parse(data);
             if (route === '/api/sentinel/heartbeat') {
                 heartbeatRequests.push(payload);
@@ -428,6 +432,7 @@ function startSentinel({
         heartbeat() {
             intervals.get(3000)?.();
         },
+        pollCommands: () => intervals.get(2000)?.(),
         replyHeartbeat() {
             const reply = pendingHeartbeatReplies.shift();
             assert.ok(reply, 'Missing a pending heartbeat response');
@@ -863,6 +868,41 @@ test('Start skips the native core metric dialog when the latest response already
     assert.equal(sentinel.element('preset-status').dataset.state, 'ready');
     assert.match(sentinel.element('preset-status').textContent, /无需重新配置/);
     assert.deepEqual(nativePicker.actions, []);
+});
+
+test('dashboard commands use the two Compass presets and report the native picker outcome', async () => {
+    const requests = [];
+    const sentinel = startSentinel({ commandRequest: options => requests.push(options) });
+    sentinel.capture(presetMetricsResponse());
+    sentinel.eventRequests[0].reply();
+    void sentinel.pollCommands();
+    const next = async (command, receiptAccepted) => {
+        requests.at(-1).onload({ status: 200, responseText: JSON.stringify({ command, receiptAccepted }) });
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    const payload = () => JSON.parse(requests.at(-1).data);
+    assert.deepEqual(payload().actions, ['compass.metrics.start', 'compass.products.start']);
+    assert.equal(payload().kind, 'compass');
+    assert.ok(payload().label.includes(roomId));
+
+    await next({ id: 'metrics', action: 'compass.metrics.start' });
+    assert.equal(payload().receipt.status, 'succeeded');
+    sentinel.openPanel();
+    assert.equal(sentinel.element('preset-status').dataset.state, 'ready');
+
+    await next({ id: 'products-missing', action: 'compass.products.start' }, true);
+    assert.equal(payload().receipt.status, 'failed');
+    assert.match(payload().receipt.message, /找不到罗盘商品列表/);
+
+    sentinel.capture(productListResponse(), { requestUrl: productListUrl });
+    await next({ id: 'products', action: 'compass.products.start' }, true);
+    assert.equal(payload().receipt.status, 'succeeded');
+    assert.equal(sentinel.element('product-status').dataset.state, 'ready');
+    await next(null, true);
+    sentinel.navigate(shopScreenUrl);
+    const previous = requests.length;
+    await sentinel.pollCommands();
+    assert.equal(requests.length, previous);
 });
 
 test('Product collection skips its native dialog when six metrics and payment descending are already active', () => {

@@ -1107,6 +1107,10 @@
             </button>
             <div class="room-counter" id="activeCountLabel">当前监控: 0 个直播间</div>
             <button class="toggle-all-btn" id="toggleAllBtn" onclick="toggleAllRooms()">全部展开商品 ▼</button>
+            <button class="refresh-now-btn settings-entry" id="openCommands" type="button" aria-haspopup="dialog" aria-controls="commandsDialog">
+                <svg class="refresh-now-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m7 4 13 8-13 8z"/></svg>
+                <span>脚本控制</span>
+            </button>
             <button class="refresh-now-btn settings-entry" id="openSettings" type="button" aria-haspopup="dialog" aria-controls="settingsDialog" aria-keyshortcuts="Control+,">
                 <svg class="refresh-now-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
                     <path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4" stroke-width="3"/>
@@ -1218,6 +1222,38 @@
         </div>
     </main>
 
+    <dialog class="app-settings command-dialog" id="commandsDialog" aria-labelledby="commandsTitle">
+        <div class="settings-header">
+            <h2 id="commandsTitle">脚本控制</h2>
+            <button class="settings-close" id="closeCommands" type="button" aria-label="关闭脚本控制" autofocus>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+        </div>
+        <div class="settings-content command-content">
+            <form id="commandForm" class="settings-card">
+                <div class="command-fields">
+                    <div class="settings-field">
+                        <label for="commandClient">在线页面</label>
+                        <select id="commandClient" disabled><option value="">等待页面接入</option></select>
+                    </div>
+                    <div class="settings-field">
+                        <label for="commandAction">执行指令</label>
+                        <select id="commandAction" disabled><option value="">请选择指令</option></select>
+                    </div>
+                </div>
+                <div class="command-submit">
+                    <p class="settings-status" id="commandFeedback" role="status"></p>
+                    <button class="settings-save" id="sendCommand" type="submit" disabled>发送指令</button>
+                </div>
+            </form>
+            <section class="settings-card" aria-labelledby="commandHistoryTitle">
+                <h3 id="commandHistoryTitle">指令记录</h3>
+                <p class="settings-status" id="commandHistoryEmpty">暂无指令</p>
+                <ol id="commandHistory" class="command-history"></ol>
+            </section>
+        </div>
+    </dialog>
+
     <dialog class="app-settings" id="settingsDialog" aria-labelledby="settingsTitle">
         <div class="settings-header">
             <h2 id="settingsTitle">系统设置</h2>
@@ -1253,25 +1289,38 @@
                             </div>
                         </section>
                         <section class="settings-card" aria-labelledby="feishuResourceTitle">
-                            <h3 id="feishuResourceTitle">文档与多维表格</h3>
-                            <div class="settings-field">
-                                <label for="feishuDocumentUrl">资源链接</label>
-                                <input id="feishuDocumentUrl" type="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="粘贴飞书链接" aria-describedby="feishuDocumentHelp">
-                                <p id="feishuDocumentHelp" class="settings-help" hidden></p>
+                            <div class="settings-card-heading">
+                                <h3 id="feishuResourceTitle">文档与多维表格</h3>
+                                <button class="settings-quiet settings-add-resource" id="addFeishuResource" type="button">添加链接</button>
                             </div>
-                            <details class="settings-advanced" id="feishuAdvanced">
-                                <summary>高级设置</summary>
-                                <div class="settings-advanced-grid">
+                            <div class="settings-resource-list" id="feishuResourceList"></div>
+                            <template id="feishuResourceTemplate">
+                                <div class="settings-resource" role="group">
                                     <div class="settings-field">
-                                        <label for="feishuAppToken">App Token</label>
-                                        <input id="feishuAppToken" type="text" autocapitalize="none" autocomplete="off" spellcheck="false">
+                                        <div class="settings-resource-heading">
+                                            <label data-resource-label>资源链接</label>
+                                            <button class="settings-quiet settings-remove-resource" data-remove-resource type="button">移除</button>
+                                        </div>
+                                        <input name="documentUrl" type="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="粘贴飞书链接">
+                                        <p class="settings-help" data-document-help hidden></p>
                                     </div>
-                                    <div class="settings-field">
-                                        <label for="feishuTableId">Table ID</label>
-                                        <input id="feishuTableId" type="text" autocapitalize="none" autocomplete="off" spellcheck="false">
+                                    <details class="settings-advanced">
+                                        <summary>高级设置</summary>
+                                        <div class="settings-advanced-grid">
+                                            <label class="settings-field"><span>App Token</span>
+                                                <input name="appToken" type="text" autocapitalize="none" autocomplete="off" spellcheck="false">
+                                            </label>
+                                            <label class="settings-field"><span>Table ID</span>
+                                                <input name="tableId" type="text" autocapitalize="none" autocomplete="off" spellcheck="false">
+                                            </label>
+                                        </div>
+                                    </details>
+                                    <div class="settings-connection">
+                                        <button class="settings-quiet" data-test-resource type="button" disabled>测试连接</button>
+                                        <p class="settings-status" data-connection-status role="status" aria-atomic="true"></p>
                                     </div>
                                 </div>
-                            </details>
+                            </template>
                         </section>
                     </fieldset>
                 </div>
@@ -3732,5 +3781,6 @@
         });
     </script>
     <script src="/settings.js" defer></script>
+    <script src="/commands.js" defer></script>
 </body>
 </html>

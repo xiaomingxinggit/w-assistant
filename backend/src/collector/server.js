@@ -18,11 +18,13 @@ const { LocalStore } = require('../storage/store');
 const { FeishuSettings } = require('../storage/settings');
 const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qianchuan');
 const { handleFeishuSettings } = require('./settings');
+const { controlPath, pollPath, ScriptCommands, handleCommandRequest } = require('./commands');
 const { servePerformance } = require('../presentation/performance');
 const dashboardAssetTypes = new Map([
     ['/theme.css', 'text/css'],
     ['/settings.css', 'text/css'],
-    ['/settings.js', 'text/javascript']
+    ['/settings.js', 'text/javascript'],
+    ['/commands.js', 'text/javascript']
 ]);
 
 class CollectorServer {
@@ -32,6 +34,8 @@ class CollectorServer {
         this.calculator = options.calculator || new MetricsCalculator();
         this.store = options.store || new LocalStore(options.dataDir);
         this.settings = new FeishuSettings(options.settingsDir);
+        this.feishuFetch = options.feishuFetch;
+        this.scriptCommands = new ScriptCommands();
         this.serverInstanceId = options.serverInstanceId || randomUUID();
         this.server = null;
         this.sseClients = new Set();
@@ -123,8 +127,12 @@ class CollectorServer {
     _handleRequest(req, res) {
         const url = new URL(req.url, 'http://127.0.0.1');
         const pathname = url.pathname;
-        if (pathname === '/api/settings/feishu') {
-            void handleFeishuSettings(req, res, this.settings);
+        if (pathname === controlPath || pathname === pollPath) {
+            void handleCommandRequest(req, res, pathname, this.scriptCommands);
+            return;
+        }
+        if (pathname === '/api/settings/feishu' || pathname === '/api/settings/feishu/test') {
+            void handleFeishuSettings(req, res, this.settings, pathname, this.feishuFetch);
             return;
         }
         if (pathname === '/api/qianchuan/snapshots') {

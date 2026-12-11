@@ -1,0 +1,47 @@
+{
+  "observed_on": "2026-12-10",
+  "time_zone": "Asia/Shanghai",
+  "title": "低效计划清理通知",
+  "trigger": {
+    "entry_page": "https://fxg.jinritemai.com/ffa/mshop/homepage/index",
+    "entry_control": "巨量千川",
+    "popup_page": "https://qianchuan.jinritemai.com/home",
+    "result": "点击抖店首页顶部入口后，巨量千川在新标签页打开，通知弹窗自动出现。"
+  },
+  "dom": {
+    "root": ".aurora-qc-modal-root",
+    "mask_within_root": ":scope > .aurora-qc-modal-mask.aurora-qc-modal-mask-blur",
+    "wrapper_within_root": ":scope > .aurora-qc-modal-wrap.aurora-qc-modal-centered",
+    "dialog_within_wrapper": ":scope > .aurora-qc-modal-confirm-warning[role=\"dialog\"][aria-modal=\"true\"]",
+    "title_within_dialog": ".aurora-qc-modal-confirm-title",
+    "close_button_within_dialog": "button.aurora-qc-modal-close[aria-label=\"关闭\"]",
+    "primary_button_within_dialog": "button.aurora-qc-btn-primary",
+    "primary_button_text": "去删除",
+    "initial_focus": "去删除"
+  },
+  "appearance": {
+    "dialog_width_css_px": 600,
+    "dialog_height_css_px": 268,
+    "mask_background": "rgba(26, 26, 27, 0.5)",
+    "mask_blur_css_px": 4,
+    "mask_and_wrapper_z_index": 3000
+  },
+  "page_banner": {
+    "buttons": ["去删除", "我知道了"],
+    "location": "首页顶部通知条，位于弹窗根节点之外。"
+  },
+  "observed_results": [
+    {
+      "action": "在千川首页通过 DevTools 移除经标题核对的弹窗根节点",
+      "result": "目标弹窗和模糊遮罩消失，首页顶部通知条的「去删除」按钮仍在。"
+    },
+    {
+      "action": "点击千川顶部「乘方」进入 /overall-prom",
+      "result": "千川乘方页加载完成，清理通知弹窗未再次出现。"
+    },
+    {
+      "action": "刷新 /overall-prom",
+      "result": "千川乘方页加载完成，未观察到可见弹窗。"
+    }
+  ]
+}

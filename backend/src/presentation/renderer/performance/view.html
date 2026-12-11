@@ -9,13 +9,16 @@
             <label><input type="radio" name="wp-report-mode" value="total" checked><span>汇总全直播间</span></label>
             <label><input type="radio" name="wp-report-mode" value="stores"><span>汇总分直播间</span></label>
         </div>
-        <div class="wp-field-section">
-            <h2>排班表</h2>
-            <div class="wp-schedule-fields">
+        <div class="wp-schedule-fields">
+            <div class="wp-field-section">
+                <h2>排班表</h2>
                 <label class="wp-upload"><span>选择或拖入排班表</span><small data-wp-file-name>支持 .xlsx / .xls</small>
                     <input type="file" id="wp-schedule-file" accept=".xlsx,.xls">
                 </label>
-                <label class="wp-field">工作表<select id="wp-schedule-sheet" disabled><option value="">请选择排班表</option></select></label>
+            </div>
+            <div class="wp-field-section">
+                <h2><label for="wp-schedule-sheet">工作表</label></h2>
+                <select id="wp-schedule-sheet" disabled><option value="">请选择排班表</option></select>
             </div>
         </div>
         <div class="wp-field-section">

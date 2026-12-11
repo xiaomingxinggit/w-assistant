@@ -101,7 +101,11 @@ node --test backend/tests/*.test.js
 
 ## 系统设置
 
-桌面端和本机网页版共用当前操作系统用户的飞书设置。Windows 设置文件位于 `%APPDATA%\w-assistant\settings\feishu.json`，App Secret 通过 Windows DPAPI 绑定到当前用户加密保存。网页版只读取密钥是否已设置。保存配置时不会向飞书发送请求。
+桌面端和本机网页版共用当前操作系统用户的飞书设置。Windows 设置文件位于 `%APPDATA%\w-assistant\settings\feishu.json`，App Secret 通过 Windows DPAPI 绑定到当前用户加密保存。页面只显示密钥是否已设置。
+
+同一套应用凭证可以配置多个文档或多维表格。设置接口按顺序读写 `resources` 列表，每项包含 `id`、`documentUrl`、`appToken` 和 `tableId`。旧版本保存的单个资源会作为列表第一项显示。
+
+自动测试和「测试连接」共用本机接口 `POST /api/settings/feishu/test`。后端使用当前表单或已保存的凭证，向飞书取得应用访问令牌，再从目标数据表查询最多一条记录。多维表格链接未指定数据表时，后端先列出第一张表。测试结果只返回连接状态及原因，记录内容不会写入归档。
 
 ## Windows 打包与分发说明
 

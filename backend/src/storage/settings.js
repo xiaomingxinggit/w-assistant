@@ -4,6 +4,11 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+const { isDeepStrictEqual } = require('node:util');
+
+const resourceKeys = ['documentUrl', 'appToken', 'tableId'];
+
+class FeishuResourcesConflict extends Error {}
 
 function defaultSettingsDir() {
     const home = os.homedir();
@@ -14,25 +19,23 @@ function defaultSettingsDir() {
     return path.join(config, 'w-assistant', 'settings');
 }
 
-const protectCommand = Buffer.from(`
+function runWindowsDpapi(operation, input, signal) {
+    const command = Buffer.from(`
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
 $inputBytes = [System.IO.MemoryStream]::new()
 try {
     [Console]::OpenStandardInput().CopyTo($inputBytes)
-    $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($inputBytes.ToArray(), $null,
+    $result = [System.Security.Cryptography.ProtectedData]::${operation}($inputBytes.ToArray(), $null,
         [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-    [Console]::Write([Convert]::ToBase64String($encrypted))
+    [Console]::Write([Convert]::ToBase64String($result))
 } finally { $inputBytes.Dispose() }
 `, 'utf16le').toString('base64');
-
-async function protectSecret(value) {
-    if (process.platform !== 'win32') return { scheme: 'owner-only', value };
     const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     return new Promise((resolve, reject) => {
-        const failure = () => reject(new Error('Windows 无法保护 App Secret'));
-        const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', protectCommand], {
-            windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000
+        const failure = () => reject(new Error('Windows 无法处理 App Secret'));
+        const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
+            windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000, signal
         });
         let output = '';
         child.stdout.setEncoding('ascii');
@@ -41,20 +44,51 @@ async function protectSecret(value) {
         child.stdin.on('error', failure);
         child.on('close', (status) => {
             if (status !== 0 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(output)) return failure();
-            resolve({ scheme: 'dpapi-current-user', value: output });
+            resolve(output);
         });
-        child.stdin.end(value, 'utf8');
+        child.stdin.end(input);
     });
 }
 
+async function protectSecret(value) {
+    if (process.platform !== 'win32') return { scheme: 'owner-only', value };
+    return { scheme: 'dpapi-current-user', value: await runWindowsDpapi('Protect', Buffer.from(value, 'utf8')) };
+}
+
+async function readSecret(secret, signal) {
+    if (!secret?.value) return '';
+    if (secret.scheme === 'owner-only' && process.platform !== 'win32') return secret.value;
+    if (secret.scheme === 'dpapi-current-user' && process.platform === 'win32') {
+        const encoded = await runWindowsDpapi('Unprotect', Buffer.from(secret.value, 'base64'), signal);
+        return Buffer.from(encoded, 'base64').toString('utf8');
+    }
+    throw new Error('无法读取已保存的 App Secret');
+}
+
+function resourceFields(resource = {}) {
+    return Object.fromEntries(resourceKeys.map(key => [key, typeof resource[key] === 'string' ? resource[key] : '']));
+}
+
+function storedResources(settings) {
+    const resources = (settings.resources ?? []).map(item => {
+        if (!item || typeof item.id !== 'string' || !item.id) throw new Error('无效的飞书资源链接标识');
+        return { id: item.id, ...resourceFields(item) };
+    });
+    // Older EXEs preserve unknown JSON keys but edit only the first resource's flat fields.
+    if (!resourceKeys.some(key => Object.hasOwn(settings, key))) return resources;
+    const first = resourceFields(settings);
+    const firstId = resources.shift()?.id ?? 'legacy';
+    if (Object.values(first).some(Boolean)) resources.unshift({ id: firstId, ...first });
+    return resources;
+}
+
 function view(settings) {
-    const string = (value) => typeof value === 'string' ? value : '';
+    const resources = storedResources(settings);
     return {
-        appId: string(settings.appId),
-        hasAppSecret: Boolean(string(settings.secret?.value)),
-        documentUrl: string(settings.documentUrl),
-        appToken: string(settings.appToken),
-        tableId: string(settings.tableId)
+        appId: typeof settings.appId === 'string' ? settings.appId : '',
+        hasAppSecret: typeof settings.secret?.value === 'string' && Boolean(settings.secret.value),
+        ...resourceFields(resources[0]),
+        resources
     };
 }
 
@@ -134,9 +168,18 @@ class FeishuSettings {
         return view(await this.#read());
     }
 
+    async connectionConfig(draft, signal) {
+        const stored = await this.#read();
+        const { appId, resources } = view(stored);
+        const first = resourceFields(resources[0]);
+        const differentTarget = ['documentUrl', 'appToken'].some(key => key in draft && draft[key] !== first[key]);
+        const appSecret = draft.appSecret ?? await readSecret(stored.secret, signal);
+        return { appId, ...(differentTarget ? {} : first), ...draft, appSecret };
+    }
+
     async patch(changes) {
         if (!Object.keys(changes).length) return this.read();
-        const { appSecret, ...metadata } = changes;
+        const { appSecret, resources, expectedResources, ...metadata } = changes;
         const secret = appSecret ? await protectSecret(appSecret) : null;
         await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
         if (process.platform !== 'win32') {
@@ -147,7 +190,18 @@ class FeishuSettings {
         await acquireLock(this.lock);
         const temporary = path.join(this.directory, `.feishu-${randomUUID()}.tmp`);
         try {
-            const settings = { ...await this.#read(), ...metadata };
+            const stored = await this.#read();
+            const current = storedResources(stored);
+            if (expectedResources && !isDeepStrictEqual(current, expectedResources)) {
+                throw new FeishuResourcesConflict('链接已在其他窗口更新，请重新打开设置后再保存。');
+            }
+            let next = resources ?? current;
+            if (!resources && resourceKeys.some(key => key in metadata)) {
+                const first = resourceFields({ ...current[0], ...metadata });
+                next = current.slice(1);
+                if (Object.values(first).some(Boolean)) next.unshift({ id: current[0]?.id ?? 'legacy', ...first });
+            }
+            const settings = { ...stored, ...metadata, resources: next, ...resourceFields(next[0]) };
             if (secret) settings.secret = secret;
             else if (appSecret === '') delete settings.secret;
             await fs.writeFile(temporary, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
@@ -160,4 +214,4 @@ class FeishuSettings {
     }
 }
 
-module.exports = { FeishuSettings };
+module.exports = { FeishuSettings, FeishuResourcesConflict };

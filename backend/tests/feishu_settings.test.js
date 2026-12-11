@@ -9,7 +9,13 @@ const { CollectorServer } = require('../src/collector/server');
 const { FeishuSettings } = require('../src/storage/settings');
 
 const route = '/api/settings/feishu';
-const blank = { appId: '', hasAppSecret: false, documentUrl: '', appToken: '', tableId: '' };
+const blank = { appId: '', hasAppSecret: false, documentUrl: '', appToken: '', tableId: '', resources: [] };
+
+function singleResourceView(fields) {
+    const settings = { ...blank, ...fields };
+    const { documentUrl, appToken, tableId } = settings;
+    return { ...settings, resources: [{ id: 'legacy', documentUrl, appToken, tableId }] };
+}
 
 async function fixture(t) {
     const parent = await fs.realpath(os.tmpdir());
@@ -22,8 +28,8 @@ async function fixture(t) {
         assert.equal(path.dirname(root), parent);
         await fs.rm(root, { recursive: true, force: true });
     });
-    async function open() {
-        const server = new CollectorServer({ port: 0, settingsDir, dataDir: path.join(root, `data-${servers.length}`) });
+    async function open(feishuFetch) {
+        const server = new CollectorServer({ port: 0, settingsDir, dataDir: path.join(root, `data-${servers.length}`), feishuFetch });
         servers.push(server);
         const { host, port } = await new Promise((resolve, reject) => server.start((error, address) => error ? reject(error) : resolve(address)));
         const origin = `http://${host}:${port}`;
@@ -32,6 +38,9 @@ async function fixture(t) {
             get: (headers) => fetch(origin + route, { headers }),
             patch: (body, headers = {}) => fetch(origin + route, {
                 method: 'PATCH', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: JSON.stringify(body)
+            }),
+            check: (body, headers = {}, signal) => fetch(origin + route + '/test', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: JSON.stringify(body), signal
             })
         };
     }
@@ -79,7 +88,7 @@ test('persists partial settings separately from collection data and only reports
 
     const appSecret = 'synthetic-secret-飞书-🚦';
     const documentUrl = 'https://example.feishu.cn/base/base_demo?table=tbl_demo&view=vew_demo';
-    const firstSettings = { ...blank, appId: 'cli_demo', hasAppSecret: true, documentUrl };
+    const firstSettings = singleResourceView({ appId: 'cli_demo', hasAppSecret: true, documentUrl });
     const saved = await first.patch({ appId: '  cli_demo  ', appSecret, documentUrl });
     assert.equal(saved.status, 200);
     assert.equal(saved.headers.get('cache-control'), 'no-store');
@@ -98,13 +107,13 @@ test('persists partial settings separately from collection data and only reports
 
     const second = await open();
     assert.deepEqual(await (await second.get()).json(), firstSettings);
-    assert.deepEqual(await (await second.patch({ appToken: 'app_demo', tableId: 'tbl_demo' })).json(), {
+    assert.deepEqual(await (await second.patch({ appToken: 'app_demo', tableId: 'tbl_demo' })).json(), singleResourceView({
         ...firstSettings, appToken: 'app_demo', tableId: 'tbl_demo'
-    });
+    }));
     assert.deepEqual(JSON.parse(await fs.readFile(settingsFile, 'utf8')).secret, stored.secret);
     const wiki = 'https://dept.example.feishu.cn/wiki/wiki_demo?table=tbl_another';
     const cleared = await second.patch({ documentUrl: wiki, appSecret: '' });
-    assert.deepEqual(await cleared.json(), { ...firstSettings, hasAppSecret: false, documentUrl: wiki, appToken: 'app_demo', tableId: 'tbl_demo' });
+    assert.deepEqual(await cleared.json(), singleResourceView({ ...firstSettings, hasAppSecret: false, documentUrl: wiki, appToken: 'app_demo', tableId: 'tbl_demo' }));
     assert.equal('secret' in JSON.parse(await fs.readFile(settingsFile, 'utf8')), false);
 });
 
@@ -117,7 +126,7 @@ test('accepts supported Feishu document links and rejects alternate origins and 
         assert.equal(response.status, 200);
         assert.equal((await response.json()).documentUrl, documentUrl);
     }
-    const final = { ...blank, documentUrl: 'https://team.feishu.cn/base/Doc_demo-0' };
+    const final = singleResourceView({ documentUrl: 'https://team.feishu.cn/base/Doc_demo-0' });
     for (const documentUrl of [
         'http://team.feishu.cn/base/Doc', 'https://team.feishu.cn.evil.test/base/Doc', 'https://evilfeishu.cn/base/Doc',
         'https://secret@team.feishu.cn/base/Doc', 'https://@team.feishu.cn/base/Doc', 'https://team.feishu.cn:1234/base/Doc',
@@ -176,11 +185,179 @@ test('serializes concurrent partial updates from independent collectors and reco
     const changes = [{ appId: 'cli_race' }, { appToken: 'app_race' }, { tableId: 'tbl_race' }];
     const responses = await Promise.all(changes.map((change, index) => (index ? one : two).patch(change)));
     for (const response of responses) assert.equal(response.status, 200);
-    assert.deepEqual(await (await two.get()).json(), Object.assign({}, blank, ...changes));
+    assert.deepEqual(await (await two.get()).json(), singleResourceView(Object.assign({}, ...changes)));
     assert.deepEqual(await fs.readdir(settingsDir), ['feishu.json']);
 });
 
 test('defaults to the Windows current-user settings directory independently of the data directory', { skip: process.platform !== 'win32' }, () => {
     const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
     assert.equal(new FeishuSettings().directory, path.join(appData, 'w-assistant', 'settings'));
+});
+
+test('migrates a legacy resource and preserves ordered links across old and new clients', async (t) => {
+    const { settingsDir, settingsFile, open } = await fixture(t);
+    const legacy = { documentUrl: 'https://old.feishu.cn/wiki/node', appToken: 'appOld', tableId: 'tblOld' };
+    const first = { id: 'legacy', ...legacy };
+    const second = { id: 'other', documentUrl: 'https://new.feishu.cn/docx/doc2', appToken: '', tableId: '' };
+    const oldFile = JSON.stringify({ appId: 'cli_old', ...legacy });
+    await fs.mkdir(settingsDir);
+    await fs.writeFile(settingsFile, oldFile);
+    const a = await open();
+    const original = await (await a.get()).json();
+    assert.deepEqual(original.resources, [first]);
+    assert.equal(await fs.readFile(settingsFile, 'utf8'), oldFile);
+    assert.equal((await a.patch({ expectedResources: [first], resources: [first, second] })).status, 200);
+    const b = await open();
+    const shared = await b.patch({ appId: 'cli_updated' });
+    assert.deepEqual((await shared.json()).resources, [first, second]);
+
+    const edited = { ...first, tableId: 'newSheet' };
+    assert.deepEqual((await (await a.patch({ tableId: edited.tableId })).json()).resources, [edited, second]);
+    const disk = JSON.parse(await fs.readFile(settingsFile, 'utf8'));
+    assert.equal(disk.tableId, edited.tableId);
+    assert.equal(Object.hasOwn(disk, 'expectedResources'), false);
+    // Reproduce a v1.2.0 desktop save, which only updates the flat representation.
+    await fs.writeFile(settingsFile, JSON.stringify({ ...disk, tableId: 'fromOldExe' }));
+    const updated = { ...edited, tableId: 'fromOldExe' };
+    assert.deepEqual((await (await b.get()).json()).resources, [updated, second]);
+
+    const removed = await (await b.patch({ expectedResources: [updated, second], resources: [second] })).json();
+    assert.deepEqual(removed.resources, [second]);
+    assert.equal(removed.documentUrl, second.documentUrl);
+    assert.equal(removed.appToken, '');
+    assert.equal(removed.tableId, '');
+    assert.equal((await a.patch({ expectedResources: [second], resources: [] })).status, 200);
+    assert.deepEqual(await (await (await open()).get()).json(), { ...blank, appId: 'cli_updated' });
+    const cleared = JSON.parse(await fs.readFile(settingsFile, 'utf8'));
+    assert.deepEqual([cleared.documentUrl, cleared.appToken, cleared.tableId], ['', '', '']);
+});
+
+test('checks each resource and atomically detects a stale list from another settings window', async (t) => {
+    const { open, settingsFile } = await fixture(t);
+    const [a, b] = await Promise.all([open(), open()]);
+    const base = { id: 'base', documentUrl: 'https://example.feishu.cn/base/base1', appToken: 'app1', tableId: '' };
+    const responses = await Promise.all([a, b].map((client, i) => client.patch({
+        expectedResources: [], resources: [{ ...base, id: 'link-' + i }], appId: 'cli_' + i
+    })));
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+    const winner = responses.findIndex(r => r.status === 200);
+    const expected = [{ ...base, id: 'link-' + winner }];
+    const state = await (await a.get()).json();
+    assert.equal(state.appId, 'cli_' + winner);
+    assert.deepEqual(state.resources, expected);
+    const before = await fs.readFile(settingsFile, 'utf8');
+    for (const invalid of [
+        { resources: {} }, { resources: [null] }, { resources: [{ id: 'blank' }] },
+        { resources: [base, base] }, { resources: [base, { ...base, id: 'other', appSecret: 'invalid-nested' }] },
+        { resources: [base, { ...base, id: 'other', documentUrl: 'https://example.com/base/disallowed' }] },
+        { resources: [{ ...base, id: '../bad' }] }, { resources: [{ ...base, tableId: null }] },
+        { resources: [base], documentUrl: base.documentUrl }, { expectedResources: [] }
+    ]) {
+        assert.equal((await a.patch({ ...invalid, appId: 'cli_rejected' })).status, 400);
+    }
+    assert.equal(await fs.readFile(settingsFile, 'utf8'), before);
+    const many = Array.from({ length: 120 }, (_, i) => ({ ...base, id: 'id' + i, tableId: 'tbl' + i }));
+    assert.deepEqual((await (await b.patch({ expectedResources: expected, resources: many })).json()).resources, many);
+    assert.equal((await a.patch({ expectedResources: many, resources: [] })).status, 200);
+});
+
+test('checks drafts and stored credentials without persisting edits or disclosing secrets and records', async (t) => {
+    const { settingsDir, settingsFile, open } = await fixture(t);
+    const credentialsUsed = [];
+    const recordPaths = [];
+    const upstream = async (url, options) => {
+        const { pathname } = new URL(url);
+        if (pathname === '/oauth/v3/token') {
+            const credentials = new URLSearchParams(options.body);
+            credentialsUsed.push([credentials.get('client_id'), credentials.get('client_secret')]);
+            return Response.json({ code: 0, access_token: 'qa-private-access-token' });
+        }
+        recordPaths.push(pathname);
+        return Response.json({ code: 0, data: { total: 1, has_more: false, items: [{ fields: { name: 'qa-private-record' } }] } });
+    };
+    const draft = {
+        appId: 'cli_test', appSecret: 'qa-private-secret_飞书', documentUrl: 'https://mock.feishu.cn/base/base1?table=tbl1'
+    };
+    const verify = async (response) => {
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        assert.equal(response.headers.get('access-control-allow-origin'), null);
+        const publicResult = await response.json();
+        assert.deepEqual(Object.keys(publicResult).sort(), ['message', 'ok']);
+        assert.equal(publicResult.ok, true);
+        assert.doesNotMatch(publicResult.message, /qa-private/);
+    };
+    const first = await open(upstream);
+    await verify(await first.check(draft));
+    await assert.rejects(fs.access(settingsDir), { code: 'ENOENT' });
+    assert.equal((await first.patch(draft)).status, 200);
+    const beforeTesting = await fs.readFile(settingsFile, 'utf8');
+    const second = await open(upstream);
+    await verify(await second.check({}));
+    await verify(await second.check({ appId: 'cli_override', appSecret: 'qa-private-new', documentUrl: 'https://mock.feishu.cn/base/base2?table=tbl2' }));
+    const clear = await second.check({ appSecret: '' });
+    assert.equal((await clear.json()).ok, false);
+    assert.deepEqual(credentialsUsed, [[draft.appId, draft.appSecret], [draft.appId, draft.appSecret], ['cli_override', 'qa-private-new']]);
+    assert.deepEqual(recordPaths, [
+        '/open-apis/bitable/v1/apps/base1/tables/tbl1/records/search',
+        '/open-apis/bitable/v1/apps/base1/tables/tbl1/records/search',
+        '/open-apis/bitable/v1/apps/base2/tables/tbl2/records/search'
+    ]);
+    assert.equal(await fs.readFile(settingsFile, 'utf8'), beforeTesting);
+
+    const firstLink = { id: 'r1', documentUrl: draft.documentUrl, appToken: 'firstCustomBase', tableId: 'firstCustomTable' };
+    const secondLink = { id: 'r2', documentUrl: 'https://mock.feishu.cn/base/base2?table=tbl2', appToken: '', tableId: '' };
+    assert.equal((await second.patch({ resources: [firstLink, secondLink] })).status, 200);
+    const multiFile = await fs.readFile(settingsFile, 'utf8');
+    await verify(await second.check({ documentUrl: secondLink.documentUrl }));
+    assert.equal(recordPaths.at(-1), '/open-apis/bitable/v1/apps/base2/tables/tbl2/records/search');
+    await verify(await second.check({}));
+    assert.equal(recordPaths.at(-1), '/open-apis/bitable/v1/apps/firstCustomBase/tables/firstCustomTable/records/search');
+    assert.equal((await second.check({ resources: [secondLink] })).status, 400);
+    assert.equal(await fs.readFile(settingsFile, 'utf8'), multiFile);
+});
+
+test('only accepts same-origin local JSON posts for a connection test', async (t) => {
+    const { settingsDir, open } = await fixture(t);
+    let calls = 0;
+    const client = await open(async () => { calls++; throw new Error('unexpected upstream request'); });
+    const url = client.origin + route + '/test';
+    for (const response of await Promise.all([
+        client.check({}, { Origin: 'https://foreign.test' }), client.check({}, { 'Sec-Fetch-Site': 'cross-site' }),
+        client.check({}, { 'X-Forwarded-Host': 'foreign.test' }),
+        fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    ])) {
+        assert.equal(response.status, 403);
+        assert.equal(response.headers.get('access-control-allow-origin'), null);
+        await response.text();
+    }
+    assert.equal((await client.check({}, { 'Content-Type': 'text/plain' })).status, 415);
+    assert.equal((await fetch(url)).status, 405);
+    assert.equal((await client.check({ documentUrl: 'https://example.com/base/fake' })).status, 400);
+    assert.equal((await client.check({ appId: 'x'.repeat(9000) })).status, 413);
+    assert.equal(calls, 0);
+    await assert.rejects(fs.access(settingsDir), { code: 'ENOENT' });
+});
+
+test('cancels the upstream request when a connection test is closed', { timeout: 6000 }, async (t) => {
+    const { open } = await fixture(t);
+    let acknowledgeStart;
+    let acknowledgeAbort;
+    const started = new Promise(resolve => { acknowledgeStart = resolve; });
+    const aborted = new Promise(resolve => { acknowledgeAbort = resolve; });
+    const client = await open(async (_, options) => {
+        acknowledgeStart();
+        return new Promise((_, reject) => {
+            options.signal.addEventListener('abort', () => {
+                acknowledgeAbort();
+                reject(options.signal.reason);
+            }, { once: true });
+        });
+    });
+    const controller = new AbortController();
+    const response = client.check({ appId: 'cli_test', appSecret: 'test', documentUrl: 'https://mock.feishu.cn/base/demo?table=tbl1' }, {}, controller.signal);
+    await started;
+    controller.abort();
+    await assert.rejects(response, { name: 'AbortError' });
+    await aborted;
 });

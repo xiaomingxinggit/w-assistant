@@ -582,6 +582,7 @@ function element(textContent = '', properties = {}) {
 function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser = {}) {
     const nodes = new Map();
     const timers = [];
+    const intervals = new Map();
     const panelNode = () => ({
         style: {}, dataset: {}, validity: { valid: true }, reportValidity: () => true,
         children: [],
@@ -667,7 +668,7 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser =
     }, {
         jobAtMount,
         Blob,
-        crypto: { randomUUID: () => 'panel-job' },
+        crypto: browser.crypto || { randomUUID: () => 'panel-job' },
         Date: class extends Date {
             constructor(...args) { super(...(args.length ? args : ['2026-12-04T16:30:00Z'])); }
         },
@@ -676,12 +677,14 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser =
         GM_setValue: (key, value) => positions.set(key, plain(value)),
         GM_listValues: () => [...positions.keys()],
         GM_xmlhttpRequest: browser.request,
+        setInterval: (callback, delay) => intervals.set(delay, callback),
         setTimeout(callback, delay) {
             if (delay === 0 || delay === 100) timers.push(callback);
         }
     }, null);
     return {
         nodes, host, panel, toggle, header, positions, timers, shortcut, markup: root.innerHTML, qc,
+        pollCommands: () => intervals.get(2000)?.(),
         results: selectors['.results'], status: selectors['.status']
     };
 }
@@ -689,6 +692,91 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser =
 function mountedText(element) {
     return [element.textContent, ...element.children.map(mountedText)].filter(Boolean).join(' ');
 }
+
+test('dashboard dispatch uses the local Qianchuan tab with its own dates and retries receipts without relaunching work', async () => {
+    const requests = [];
+    const { nodes, qc, positions, pollCommands } = mountQianchuanPanel(new Map(), null, {
+        crypto, request: options => requests.push(options)
+    });
+    const payload = () => JSON.parse(requests.at(-1).data);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const reply = async (command, receiptAccepted) => {
+        requests.at(-1).onload({ status: 200, responseText: JSON.stringify({ command, receiptAccepted }) });
+        await settle();
+    };
+    positions.set('backend_url', 'https://example.com');
+    await pollCommands();
+    assert.equal(requests.length, 0);
+    positions.set('backend_url', 'http://localhost:28889/ignored');
+    void pollCommands();
+    await pollCommands();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, 'http://localhost:28889/api/sentinel/commands/poll');
+    assert.deepEqual(plain(requests[0].headers), { 'Content-Type': 'application/json', 'X-W-Assistant-Client': '1' });
+    assert.equal(requests[0].anonymous, true);
+    assert.equal(requests[0].redirect, 'error');
+    assert.equal(payload().kind, 'qianchuan');
+    assert.ok(payload().label.includes(account));
+    const { clientId, clientKey } = payload();
+    assert.match(clientId, /^[\da-f-]{36}$/);
+    assert.match(clientKey, /^[\da-f-]{36}$/);
+    assert.notEqual(clientId, clientKey);
+    assert.deepEqual(payload().actions, ['qianchuan.products.start', 'qianchuan.live.start', 'qianchuan.job.resume', 'qianchuan.job.stop']);
+
+    await reply({ id: 'disabled', action: 'qianchuan.live.start' });
+    assert.match(payload().receipt.message, /自动化总控/);
+    assert.equal(payload().receipt.status, 'failed');
+    assert.equal(qc.readJob(), null);
+    await reply({ id: 'unknown', action: 'constructor' }, true);
+    assert.equal(payload().receipt.status, 'failed');
+    assert.match(payload().receipt.message, /不支持/);
+
+    nodes.get('liveEnabled').checked = true;
+    nodes.get('liveStartDate').value = '2026-12-02';
+    nodes.get('liveEndDate').value = '2026-12-03';
+    const live = { id: 'live', action: 'qianchuan.live.start' };
+    await reply(live, false);
+    const liveReceipt = payload().receipt;
+    assert.equal(liveReceipt.status, 'succeeded');
+    assert.equal(qc.readJob().type, 'performance');
+    assert.equal(qc.readJob().startDate, '2026-12-02');
+    assert.equal(qc.readJob().endDate, '2026-12-03');
+    nodes.get('stop').onclick();
+    requests.at(-1).onerror();
+    await settle();
+    void pollCommands();
+    assert.deepEqual(payload().receipt, liveReceipt);
+    await reply(live, true);
+    void pollCommands();
+    assert.deepEqual(payload().receipt, liveReceipt);
+    assert.equal(qc.readJob(), null);
+
+    nodes.get('startDate').value = '2026-12-01';
+    await reply({ id: 'batch', action: 'qianchuan.products.start' }, true);
+    const batch = qc.readJob();
+    assert.equal(batch.type, 'batch');
+    assert.equal(batch.startDate, '2026-12-01');
+    assert.equal(payload().receipt.status, 'succeeded');
+    qc.writeJob({ ...batch, paused: true });
+    await reply({ id: 'busy', action: 'qianchuan.products.start' }, true);
+    assert.equal(payload().receipt.status, 'failed');
+    assert.match(payload().receipt.message, /已有千川采集任务/);
+    await reply({ id: 'resume', action: 'qianchuan.job.resume' }, true);
+    assert.equal(payload().receipt.status, 'succeeded');
+    assert.equal(qc.readJob().paused, false);
+    assert.equal(qc.readJob().id, batch.id);
+    await reply({ id: 'stop', action: 'qianchuan.job.stop' }, true);
+    assert.equal(payload().receipt.status, 'succeeded');
+    assert.equal(qc.readJob(), null);
+    assert.equal(payload().clientKey, clientKey);
+    await reply(null, true);
+    positions.set('backend_url', 'http://127.0.0.1:28888');
+    void pollCommands();
+    assert.notEqual(payload().clientKey, clientKey);
+    assert.notEqual(payload().clientId, clientId);
+    assert.equal(payload().receipt, undefined);
+    await reply(null);
+});
 
 function confirmLiveUpload(request, outcome = 'accepted') {
     const { collectedAt } = JSON.parse(request.data);

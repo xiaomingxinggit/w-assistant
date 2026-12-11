@@ -4,25 +4,25 @@
     const trigger = byId('openSettings');
     const form = byId('feishuSettingsForm');
     const fieldset = byId('feishuSettingsFields');
+    const appId = byId('feishuAppId');
     const secret = byId('feishuAppSecret');
     const clearButton = byId('feishuClearSecret');
-    const documentHelp = byId('feishuDocumentHelp');
-    const advanced = byId('feishuAdvanced');
     const saveButton = byId('saveFeishuSettings');
     const retryButton = byId('retryFeishuSettings');
     const status = byId('feishuSettingsStatus');
-    const fields = {
-        appId: byId('feishuAppId'),
-        documentUrl: byId('feishuDocumentUrl'),
-        appToken: byId('feishuAppToken'),
-        tableId: byId('feishuTableId')
-    };
-    const resourceFields = ['appToken', 'tableId'];
+    const addButton = byId('addFeishuResource');
+    const list = byId('feishuResourceList');
+    const template = byId('feishuResourceTemplate');
+    const resourceKeys = ['documentUrl', 'appToken', 'tableId'];
+    const rows = [];
+    const pendingTests = new Set();
+    let runningTests = 0;
     let saved = null;
     let loadController = null;
     let saving = false;
+    let reopenedDuringSave = false;
+    let conflict = false;
     let clearSecret = false;
-    let linkValues = {};
     let returnFocus;
 
     function parseResource(value) {
@@ -42,20 +42,10 @@
         const table = url.searchParams.get('table') || '';
         return {
             kind,
+            resource: `${url.hostname}/${kind}/${token}`,
             appToken: kind === 'base' ? token : '',
             tableId: (kind === 'base' || kind === 'wiki') && /^[\w-]+$/.test(table) ? table : ''
         };
-    }
-
-    function updateResourceHelp(link, validate = false) {
-        const invalid = validate && fields.documentUrl.value.trim() && !link;
-        if (invalid) fields.documentUrl.setAttribute('aria-invalid', 'true');
-        else fields.documentUrl.removeAttribute('aria-invalid');
-        documentHelp.textContent = invalid ? '请输入有效的飞书文档或多维表格链接。' :
-            link?.kind === 'wiki' && !fields.appToken.value.trim() ? 'Wiki 中的多维表格需在高级设置中填写 App Token。' : '';
-        documentHelp.dataset.state = invalid ? 'error' : '';
-        documentHelp.hidden = !documentHelp.textContent;
-        return !invalid;
     }
 
     function setStatus(message = '', state = '') {
@@ -63,11 +53,97 @@
         status.dataset.state = state;
     }
 
+    function hasSecret() {
+        return !clearSecret && Boolean(secret.value ? secret.value.trim() : saved?.hasAppSecret);
+    }
+
+    function resourceValues(row) {
+        return { id: row.id, ...Object.fromEntries(resourceKeys.map(key => [key, row[key].value.trim()])) };
+    }
+
+    function currentResources() {
+        return rows.map(resourceValues).filter(row => resourceKeys.some(key => row[key]));
+    }
+
+    function sameResources(a, b) {
+        return a.length === b.length && a.every((row, i) =>
+            row.id === b[i].id && resourceKeys.every(key => row[key] === b[i][key]));
+    }
+
+    function connectionReady(row) {
+        if (!dialog.open || !saved || !appId.value.trim() || !hasSecret()) return false;
+        const url = row.documentUrl.value.trim();
+        return url ? ['base', 'wiki'].includes(parseResource(url)?.kind) : Boolean(row.appToken.value.trim());
+    }
+
+    function cancelTest(row) {
+        clearTimeout(row.timer);
+        pendingTests.delete(row);
+        row.controller?.abort();
+        row.controller = null;
+        row.status.textContent = '';
+        row.status.dataset.state = '';
+    }
+
+    function scheduleTest(row) {
+        cancelTest(row);
+        if (connectionReady(row)) row.timer = setTimeout(() => queueTest(row), 800);
+    }
+
+    function queueTest(row) {
+        clearTimeout(row.timer);
+        if (row.controller || !connectionReady(row)) return;
+        pendingTests.add(row);
+        row.test.disabled = true;
+        row.status.textContent = '等待读取…';
+        drainTests();
+    }
+
+    function drainTests() {
+        while (runningTests < 2 && pendingTests.size) {
+            const row = pendingTests.values().next().value;
+            pendingTests.delete(row);
+            runningTests++;
+            void testConnection(row).finally(() => {
+                runningTests--;
+                drainTests();
+            });
+        }
+    }
+
+    async function testConnection(row) {
+        const controller = new AbortController();
+        row.controller = controller;
+        row.status.textContent = '正在读取飞书表格…';
+        row.status.dataset.state = '';
+        try {
+            const { documentUrl, appToken, tableId } = resourceValues(row);
+            const payload = { appId: appId.value.trim(), documentUrl, appToken, tableId };
+            if (secret.value) payload.appSecret = secret.value;
+            const data = await requestJson('/api/settings/feishu/test', 'POST', payload, 30000, controller.signal);
+            if (controller.signal.aborted) return;
+            if (typeof data?.ok !== 'boolean' || typeof data.message !== 'string' || !data.message) throw new Error('连接测试返回的数据无效。');
+            row.status.textContent = data.message;
+            row.status.dataset.state = data.ok ? 'success' : 'error';
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            row.status.textContent = requestError(error);
+            row.status.dataset.state = 'error';
+        } finally {
+            if (row.controller === controller) {
+                row.controller = null;
+                row.test.disabled = !connectionReady(row);
+            }
+        }
+    }
+
     function patchValues() {
         const patch = {};
-        for (const [key, input] of Object.entries(fields)) {
-            const value = input.value.trim();
-            if (value !== saved[key]) patch[key] = value;
+        if (appId.value.trim() !== saved.appId) patch.appId = appId.value.trim();
+        const resources = currentResources();
+        if (!sameResources(resources, saved.resources)) {
+            patch.resources = resources;
+            patch.expectedResources = saved.resources;
         }
         if (clearSecret) patch.appSecret = '';
         else if (secret.value) patch.appSecret = secret.value;
@@ -78,42 +154,124 @@
         const busy = Boolean(loadController || saving);
         fieldset.disabled = busy || !saved;
         fieldset.setAttribute('aria-busy', String(busy));
-        saveButton.disabled = fieldset.disabled || !Object.keys(patchValues()).length;
+        saveButton.disabled = fieldset.disabled || conflict || !Object.keys(patchValues()).length;
         saveButton.textContent = saving ? '保存中…' : '保存';
         clearButton.hidden = !saved?.hasAppSecret;
         clearButton.textContent = clearSecret ? '撤销清除' : '清除';
         clearButton.setAttribute('aria-label', `${clearButton.textContent} App Secret`);
         clearButton.dataset.pending = String(clearSecret);
         secret.placeholder = clearSecret ? '保存后清除 App Secret' : saved?.hasAppSecret ? '已配置，留空保留' : '输入 App Secret';
+        rows.forEach((row, i) => {
+            const name = rows.length === 1 ? '资源链接' : `资源链接 ${i + 1}`;
+            row.label.textContent = name;
+            row.remove.setAttribute('aria-label', `移除${name}`);
+            row.remove.hidden = rows.length === 1 && resourceKeys.every(key => !row[key].value);
+            row.test.disabled = !connectionReady(row) || Boolean(row.controller) || pendingTests.has(row);
+        });
     }
 
-    function fill(data) {
-        saved = data;
-        for (const [key, input] of Object.entries(fields)) input.value = data?.[key] ?? '';
-        clearSecret = false;
-        secret.value = '';
-        linkValues = parseResource(fields.documentUrl.value) || {};
-        updateResourceHelp(linkValues.kind ? linkValues : null);
-        updateControls();
+    function updateHelp(row, validate = false) {
+        const value = row.documentUrl.value.trim();
+        const parsed = parseResource(value);
+        const invalid = Boolean(validate && value && !parsed);
+        if (invalid) row.documentUrl.setAttribute('aria-invalid', 'true');
+        else row.documentUrl.removeAttribute('aria-invalid');
+        row.help.textContent = invalid ? '请输入有效的飞书文档或多维表格链接。' :
+            parsed && !['base', 'wiki'].includes(parsed.kind) ? '测试连接需要多维表格链接。' : '';
+        row.help.hidden = !row.help.textContent;
+        row.help.dataset.state = invalid ? 'error' : '';
+        return !invalid;
     }
 
-    async function requestSettings(method, patch, signal) {
-        const timeout = AbortSignal.timeout(method === 'PATCH' ? 20000 : 10000);
+    function addRow(resource = { id: crypto.randomUUID() }) {
+        const element = template.content.firstElementChild.cloneNode(true);
+        const find = selector => element.querySelector(selector);
+        const row = {
+            id: resource.id, element, label: find('[data-resource-label]'), help: find('[data-document-help]'),
+            remove: find('[data-remove-resource]'), test: find('[data-test-resource]'), status: find('[data-connection-status]')
+        };
+        for (const key of resourceKeys) {
+            row[key] = find(`[name="${key}"]`);
+            row[key].value = resource[key] || '';
+        }
+        element.dataset.resourceId = row.id;
+        row.documentUrl.id = `feishu-url-${row.id}`;
+        row.label.htmlFor = row.documentUrl.id;
+        row.label.id = `feishu-label-${row.id}`;
+        element.setAttribute('aria-labelledby', row.label.id);
+        row.help.id = `feishu-help-${row.id}`;
+        row.documentUrl.setAttribute('aria-describedby', row.help.id);
+        row.status.id = `feishu-status-${row.id}`;
+        row.test.setAttribute('aria-describedby', row.status.id);
+        let previousLink = parseResource(row.documentUrl.value);
+        element.addEventListener('input', event => {
+            if (event.target === row.documentUrl) {
+                const link = parseResource(row.documentUrl.value.trim());
+                const changed = previousLink && previousLink.resource !== link?.resource;
+                for (const key of ['appToken', 'tableId']) {
+                    if (link?.[key]) row[key].value = link[key];
+                    else if (changed || (previousLink?.[key] && row[key].value === previousLink[key])) row[key].value = '';
+                }
+                previousLink = link;
+            }
+            updateHelp(row);
+            if (!conflict) setStatus();
+            scheduleTest(row);
+            updateControls();
+        });
+        row.documentUrl.addEventListener('change', () => updateHelp(row, true));
+        row.test.addEventListener('click', () => queueTest(row));
+        row.remove.addEventListener('click', () => {
+            cancelTest(row);
+            const index = rows.indexOf(row);
+            rows.splice(index, 1);
+            element.remove();
+            if (!rows.length) addRow();
+            if (!conflict) setStatus();
+            updateControls();
+            rows[Math.min(index, rows.length - 1)].documentUrl.focus();
+        });
+        updateHelp(row);
+        rows.push(row);
+        list.append(element);
+        return row;
+    }
+
+    function replaceRows(resources) {
+        rows.forEach(cancelTest);
+        rows.length = 0;
+        list.replaceChildren();
+        resources.forEach(addRow);
+        if (!resources.length) addRow();
+    }
+
+    async function requestJson(path, method, patch, timeoutMs, signal) {
+        const timeout = AbortSignal.timeout(timeoutMs);
         const options = { method, cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
         if (patch) {
             options.headers = { 'Content-Type': 'application/json' };
             options.body = JSON.stringify(patch);
         }
-        const response = await fetch('/api/settings/feishu', options);
+        const response = await fetch(path, options);
         const data = await response.json().catch(() => {
             if (options.signal.aborted) throw options.signal.reason;
             return null;
         });
-        if (!response.ok) throw new Error(data?.error || `设置请求失败（HTTP ${response.status}）。`);
-        if (typeof data?.hasAppSecret !== 'boolean' || Object.keys(fields).some((key) => typeof data[key] !== 'string')) {
+        if (!response.ok) {
+            const error = new Error(data?.error || `设置请求失败（HTTP ${response.status}）。`);
+            error.status = response.status;
+            throw error;
+        }
+        return data;
+    }
+
+    async function requestSettings(method, patch, signal) {
+        const data = await requestJson('/api/settings/feishu', method, patch, method === 'PATCH' ? 20000 : 10000, signal);
+        if (typeof data?.hasAppSecret !== 'boolean' || typeof data.appId !== 'string' || !Array.isArray(data.resources)
+            || !data.resources.every(row => row && typeof row.id === 'string' && resourceKeys.every(key => typeof row[key] === 'string'))) {
             throw new Error('设置服务返回的数据无效。');
         }
-        return { ...Object.fromEntries(Object.keys(fields).map((key) => [key, data[key]])), hasAppSecret: data.hasAppSecret };
+        return data;
     }
 
     function requestError(error) {
@@ -126,17 +284,26 @@
         loadController?.abort();
         const controller = new AbortController();
         loadController = controller;
+        saved = null;
+        conflict = false;
+        clearSecret = false;
+        appId.value = secret.value = '';
+        replaceRows([]);
         retryButton.hidden = true;
-        fill(null);
+        updateControls();
         setStatus('正在读取设置…');
         try {
             const data = await requestSettings('GET', null, controller.signal);
             if (controller.signal.aborted) return;
-            fill(data);
+            saved = data;
+            appId.value = data.appId;
+            replaceRows(data.resources);
+            rows.forEach(scheduleTest);
             setStatus();
         } catch (error) {
             if (controller.signal.aborted) return;
             setStatus(requestError(error), 'error');
+            retryButton.textContent = '重试';
             retryButton.hidden = false;
         } finally {
             if (loadController === controller) {
@@ -151,76 +318,91 @@
         const active = document.activeElement;
         returnFocus = active instanceof HTMLElement && active !== document.body ? active : trigger;
         dialog.showModal();
-        if (!saving) {
-            advanced.open = false;
-            void load();
-        }
+        if (saving) reopenedDuringSave = true;
+        else void load();
     }
 
     trigger.addEventListener('click', open);
     byId('closeSettings').addEventListener('click', () => dialog.close());
-    dialog.addEventListener('keydown', (event) => {
+    dialog.addEventListener('keydown', event => {
         if (event.key === 'Escape') event.stopPropagation();
     });
     dialog.addEventListener('close', () => {
         if (dialog.open) return;
         loadController?.abort();
+        rows.forEach(cancelTest);
         secret.value = '';
         (returnFocus?.isConnected ? returnFocus : trigger).focus({ preventScroll: true });
     });
     retryButton.addEventListener('click', load);
+    addButton.addEventListener('click', () => {
+        const row = addRow();
+        if (!conflict) setStatus();
+        updateControls();
+        row.documentUrl.focus();
+    });
 
     if (window.electronAPI?.onOpenSettings) {
         window.electronAPI.onOpenSettings(open);
     } else {
-        document.addEventListener('keydown', (event) => {
+        document.addEventListener('keydown', event => {
             if (event.key !== ',' || !event.ctrlKey || event.altKey || event.shiftKey) return;
             event.preventDefault();
             open();
         });
     }
 
-    fields.documentUrl.addEventListener('input', () => {
-        const link = parseResource(fields.documentUrl.value.trim());
-        for (const key of resourceFields) {
-            if (link?.[key]) fields[key].value = link[key];
-            else if (linkValues[key] && fields[key].value === linkValues[key]) fields[key].value = '';
-        }
-        linkValues = link || {};
-        updateResourceHelp(link);
-    });
-    fields.documentUrl.addEventListener('change', () => updateResourceHelp(parseResource(fields.documentUrl.value.trim()), true));
-    fields.appToken.addEventListener('input', () => updateResourceHelp(parseResource(fields.documentUrl.value.trim())));
-    form.addEventListener('input', (event) => {
-        if (event.target === secret && secret.value) clearSecret = false;
-        setStatus();
+    function credentialsChanged() {
+        if (!conflict) setStatus();
+        rows.forEach(scheduleTest);
         updateControls();
+    }
+    appId.addEventListener('input', credentialsChanged);
+    secret.addEventListener('input', () => {
+        if (secret.value) clearSecret = false;
+        credentialsChanged();
     });
-
     clearButton.addEventListener('click', () => {
         clearSecret = !clearSecret;
         secret.value = '';
-        setStatus(clearSecret ? '保存后清除 App Secret。' : '');
-        updateControls();
+        credentialsChanged();
+        if (clearSecret && !conflict) setStatus('保存后清除 App Secret。');
     });
 
-    form.addEventListener('submit', async (event) => {
+    form.addEventListener('submit', async event => {
         event.preventDefault();
-        if (fieldset.disabled) return;
-        if (!updateResourceHelp(parseResource(fields.documentUrl.value.trim()), true)) {
-            fields.documentUrl.focus();
+        if (fieldset.disabled || conflict) return;
+        const invalid = rows.find(row => !updateHelp(row, true));
+        if (invalid) {
+            invalid.documentUrl.focus();
             return;
         }
         const patch = patchValues();
         if (!Object.keys(patch).length) return;
         saving = true;
+        reopenedDuringSave = false;
         updateControls();
         setStatus('正在保存设置…');
         try {
-            fill(await requestSettings('PATCH', patch));
+            const data = await requestSettings('PATCH', patch);
+            const credentialsChanged = data.appId !== appId.value.trim() || data.hasAppSecret !== hasSecret();
+            const linksChanged = !sameResources(data.resources, currentResources());
+            saved = data;
+            clearSecret = false;
+            secret.value = '';
+            appId.value = data.appId;
+            if (linksChanged) replaceRows(data.resources);
+            if (linksChanged || credentialsChanged || reopenedDuringSave) rows.forEach(scheduleTest);
             setStatus('飞书设置已保存。', 'success');
         } catch (error) {
-            setStatus(requestError(error), 'error');
+            if (error.status === 409) {
+                conflict = true;
+                retryButton.hidden = false;
+                retryButton.textContent = '重新加载';
+                setStatus('其他窗口已更新链接。重新加载会放弃当前未保存的修改。', 'error');
+            } else {
+                setStatus(requestError(error), 'error');
+            }
         } finally {
             saving = false;
             updateControls();

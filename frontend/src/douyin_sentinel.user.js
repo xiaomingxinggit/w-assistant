@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.20.23
+// @version      1.21.0
 // @description  监控抖音电商罗盘大屏，采集千川直播业绩、推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
-// @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/LiveStreamingDataMonitoring/main/frontend/src/douyin_sentinel.user.js
-// @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/LiveStreamingDataMonitoring/main/frontend/src/douyin_sentinel.user.js
+// @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/w-assistant/main/frontend/src/douyin_sentinel.user.js
+// @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/w-assistant/main/frontend/src/douyin_sentinel.user.js
 // @resource     vueRuntimeJs https://cdn.jsdelivr.net/npm/vue@3.5.46/dist/vue.global.prod.js
 // @resource     elementPlusJs https://cdn.jsdelivr.net/npm/element-plus@2.14.8/dist/index.full.min.js
 // @resource     elementPlusCss https://cdn.jsdelivr.net/npm/element-plus@2.14.8/dist/index.css
@@ -26,6 +26,97 @@
 // @connect      localhost
 // @run-at       document-start
 // ==/UserScript==
+
+const startCollectionCommands = ({ kind, label, active, handlers }) => {
+    if (typeof GM_xmlhttpRequest !== 'function' || typeof crypto === 'undefined' || !crypto.randomUUID) return;
+    let peer;
+    let polling = false;
+    const clean = (value, limit) => String(value || '').replace(/[\u0000-\u001f\u007f\u00b7]/g, ' ').trim().slice(0, limit);
+
+    function endpoint() {
+        try {
+            const base = new URL(GM_getValue('backend_url', 'http://127.0.0.1:28888'));
+            if (!['127.0.0.1', 'localhost'].includes(base.hostname) || !['http:', 'https:'].includes(base.protocol)
+                || base.username || base.password) return '';
+            return new URL('/api/sentinel/commands/poll', base.origin).href;
+        } catch { return ''; }
+    }
+
+    function post(url, data) {
+        return new Promise((resolve, reject) => GM_xmlhttpRequest({
+            method: 'POST', url, headers: { 'Content-Type': 'application/json', 'X-W-Assistant-Client': '1' },
+            data: JSON.stringify(data), anonymous: true, redirect: 'error', timeout: 4500,
+            onload(response) {
+                if (response.status !== 200 || (response.finalUrl && response.finalUrl !== url)) return reject();
+                try { resolve(JSON.parse(response.responseText)); } catch { reject(); }
+            },
+            onerror: reject, ontimeout: reject, onabort: reject
+        }));
+    }
+
+    function launchPendingJob(channel) {
+        const launch = channel?.afterReport;
+        if (!launch) return;
+        channel.afterReport = null;
+        launch();
+    }
+
+    async function execute(channel, command) {
+        if (!command || typeof command.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(command.id)
+            || channel.working || channel.receipt) return;
+        const previous = channel.completed.get(command.id);
+        if (previous) {
+            channel.receipt = previous;
+            return;
+        }
+        channel.working = true;
+        let result;
+        try {
+            if (typeof command.action !== 'string' || !Object.hasOwn(handlers, command.action)) throw new Error('此页面不支持该指令');
+            const { message, afterReport } = await handlers[command.action]();
+            result = { id: command.id, status: 'succeeded', message: clean(message, 160) };
+            channel.afterReport = afterReport;
+        } catch (error) {
+            result = { id: command.id, status: 'failed', message: clean(error?.message, 160) || '指令执行失败' };
+        } finally {
+            channel.working = false;
+        }
+        channel.completed.set(command.id, result);
+        if (channel.completed.size > 100) channel.completed.delete(channel.completed.keys().next().value);
+        channel.receipt = result;
+        if (peer === channel) void poll();
+        else launchPendingJob(channel);
+    }
+
+    async function poll() {
+        if (polling) return;
+        const url = endpoint();
+        if (peer?.url !== url) {
+            launchPendingJob(peer);
+            peer = url ? { url, clientId: crypto.randomUUID(), clientKey: crypto.randomUUID(), completed: new Map() } : null;
+        }
+        if (!peer || (!active() && !peer.receipt)) return;
+        const channel = peer;
+        const receipt = channel.receipt;
+        polling = true;
+        let reply;
+        try {
+            reply = await post(url, {
+                clientId: channel.clientId, clientKey: channel.clientKey, kind, label: clean(label(), 120),
+                actions: active() ? Object.keys(handlers) : [], ...(receipt ? { receipt } : {})
+            });
+            if (receipt && typeof reply?.receiptAccepted === 'boolean') channel.receipt = null;
+        } catch {
+            // Keep the receipt for the next poll if the local collector was unreachable.
+        } finally {
+            polling = false;
+            if (receipt) launchPendingJob(channel);
+        }
+        if (reply?.command && active() && endpoint() === url) void execute(channel, reply.command);
+    }
+
+    setInterval(poll, 2000);
+};
 
 (function () {
     'use strict';
@@ -50,7 +141,7 @@
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.20.23',
+        version: '1.21.0',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -2057,6 +2148,30 @@
         createHud();
     }
     setTimeout(createHud, 1000);
+
+    async function startFromDashboard(products) {
+        if (!isActiveLivePage()) throw new Error('罗盘房间已切换');
+        if (presetState === 'configuring' || presetState === 'waiting' || productPresetState === 'configuring') {
+            throw new Error('罗盘正在配置指标，请稍后重试');
+        }
+        if (products) {
+            await applyProductPreset();
+            if (!state.productCollection.configurationReady) throw new Error(productPresetMessage || '商品指标配置失败');
+            return { message: '已开启商品采集' };
+        }
+        await applyCompassPreset();
+        if (presetState !== 'ready') throw new Error(presetMessage || '罗盘指标配置失败');
+        return { message: '罗盘八项指标已就绪' };
+    }
+
+    startCollectionCommands({
+        kind: 'compass', active: isActiveLivePage,
+        label: () => [state.shopName, `直播间 ${roomId}`].filter(Boolean).join(' '),
+        handlers: {
+            'compass.metrics.start': () => startFromDashboard(false),
+            'compass.products.start': () => startFromDashboard(true)
+        }
+    });
 
     log(`抖音电商罗盘哨兵 v${CONFIG.version} 已注入就绪`);
 })();
@@ -4871,29 +4986,33 @@
             }
         }
 
-        function start(type) {
-            if (syncing || readJob()) return;
+        function start(type, launch = resume) {
+            if (syncing) return '正在同步归档，请稍后重试';
+            if (readJob()) return '已有千川采集任务，请先继续或停止现有任务';
             const isLive = type === 'performance';
             const fromDate = isLive ? liveStart.value : startDate.value;
             const toDate = isLive ? liveEnd.value : endDate.value;
             if (isLive) {
-                if (!liveEnabled.checked || !liveMonth.reportValidity()) return;
+                if (!liveEnabled.checked) return '请先在油猴直播业绩页面启用自动化总控';
+                if (!liveMonth.reportValidity()) return '请选择有效的业绩月份';
                 const days = (Date.parse(toDate) - Date.parse(fromDate)) / 86400000 + 1;
                 if (!fromDate || !toDate || liveCalendarDay(fromDate) !== fromDate || liveCalendarDay(toDate) !== toDate ||
                     !Number.isInteger(days) || days < 1 || days > 32 || toDate > today()) {
                     get('liveRangeOptions').open = true;
                     showStatus('请选择截至今天的有效日期，最多 32 天', true, 'performance');
-                    return;
+                    return '请选择截至今天的有效日期，最多 32 天';
                 }
                 ensureCapture();
                 liveLogs = [];
                 sessionStorage.removeItem(liveLogKey);
                 renderLiveLog();
-            } else if (!archiveDate.reportValidity() || !startDate.reportValidity() || !endDate.reportValidity() || !concurrency.reportValidity()) return;
+            } else if (!archiveDate.reportValidity() || !startDate.reportValidity() || !endDate.reportValidity() || !concurrency.reportValidity()) {
+                return '请检查商品统计中的归档日期、采集区间和并发数';
+            }
             if (fromDate > toDate) {
                 showStatus('开始日期不能晚于结束日期', true);
                 startDate.focus();
-                return;
+                return '开始日期不能晚于结束日期';
             }
             pruneOldArchives();
             const settings = configuration();
@@ -4919,7 +5038,7 @@
             writeJob(job);
             pruneOldArchives();
             renderArchive();
-            void resume(job);
+            void launch(job);
         }
 
         shortcut.onclick = applyPresetRange;
@@ -4955,25 +5074,57 @@
             renderLiveRange();
             renderArchive();
         };
-        get('resume').onclick = () => {
+        function resumePaused(launch = resume) {
             const job = readJob();
-            if (syncing || !job?.paused) return;
+            if (syncing) return '正在同步归档，请稍后重试';
+            if (!job?.paused) return '当前没有已暂停的千川任务';
             lastProgressDetail = '';
             job.paused = false;
             job.error = '';
             writeJob(job);
             selectView(jobView(job));
-            void resume(job);
-        };
-        get('stop').onclick = () => {
+            void launch(job);
+        }
+        function stopJob() {
             const job = readJob();
-            if (!job) return;
+            if (!job) return '当前没有运行中的千川任务';
             lastJobSnapshot = null;
             lastProgressDetail = '';
             livePerformanceAbort?.abort();
             sessionStorage.removeItem(jobKey);
             showStatus('已停止采集', false, jobView(job));
-        };
+        }
+        get('resume').onclick = () => resumePaused();
+        get('stop').onclick = stopJob;
+
+        function dashboardJob(type, message) {
+            let task;
+            const prepare = job => { task = job; };
+            const error = type === 'resume' ? resumePaused(prepare) : start(type, prepare);
+            if (error) throw new Error(error);
+            if (!task || readJob()?.id !== task.id) throw new Error('任务状态已变化，请重试');
+            selectView(jobView(task));
+            // Starting a shop job can navigate immediately. Let the acknowledgement leave this document first.
+            return { message, afterReport: () => {
+                const job = readJob();
+                if (job?.id === task.id && !job.paused) void resume(job);
+            } };
+        }
+
+        startCollectionCommands({
+            kind: 'qianchuan', active: () => window.location.origin === origin && window.self === window.top,
+            label: () => currentShop() || (account() ? `千川账户 ${account()}` : '千川采集页'),
+            handlers: {
+                'qianchuan.products.start': () => dashboardJob('batch', '已启动三店商品采集'),
+                'qianchuan.live.start': () => dashboardJob('performance', '已启动三店直播业绩采集'),
+                'qianchuan.job.resume': () => dashboardJob('resume', '已继续千川采集任务'),
+                'qianchuan.job.stop': () => {
+                    const error = stopJob();
+                    if (error) throw new Error(error);
+                    return { message: '已停止千川采集任务' };
+                }
+            }
+        });
 
         function resetCacheView(message, error = false) {
             lastJobSnapshot = null;
