@@ -126,15 +126,32 @@ test('在其他页面刷新时也能发现等待验证的榜单任务，只读�
     assert.ok(requests.every(request => request.url === collection && request.method === 'GET'));
 });
 
-test('only enabled web dashboards expose the tab to direct links and keyboard navigation', async () => {
-    for (const settings of [{ enabled: false }, { electron: true }]) {
-        const { get, requests } = await dashboard(() => idle, settings);
+test('没有启用采集的服务在浏览器和桌面端都隐藏行业榜单', async () => {
+    for (const electron of [false, true]) {
+        const { get, requests } = await dashboard(() => idle, { enabled: false, electron });
         assert.ok(get('industryTab').hidden);
         assert.ok(get('industryPanel').hidden);
         get('performanceTab').dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowRight' }));
         assert.ok(get('liveTab').focused);
         assert.deepEqual(requests, []);
     }
+});
+
+test('桌面端可从行业榜单进入商家榜，读取历史并发起所选周期的采集', async () => {
+    const { get, click, change, requests } = await dashboard(url => url === reports ? { reports: [] } : idle, { electron: true });
+    assert.equal(get('industryTab').hidden, false);
+    assert.equal(get('industryPanel').hidden, false);
+    await click('industryMerchant');
+    await change('industryPeriod', '近1天');
+    assert.equal(get('industryCarrier').hidden, false);
+    assert.ok(requests.some(request => request.url === reports));
+    await click('industryStart');
+    assert.deepEqual(requests.find(request => request.method === 'POST'), {
+        url: collection + '/start', method: 'POST', body: { kind: 'merchant', period: '近1天' }
+    });
+});
+
+test('启用采集的总控可通过键盘进入行业榜单', async () => {
     const { get, requests } = await dashboard(url => url === reports ? { reports: [] } : idle, { hash: '' });
     assert.deepEqual(requests, []);
     get('liveTab').dispatchEvent(Object.assign(new Event('keydown'), { key: 'End' }));

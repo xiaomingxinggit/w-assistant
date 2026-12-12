@@ -1,6 +1,4 @@
 (() => {
-    if (window.electronAPI) return;
-
     const get = id => document.getElementById(id);
     const endpoint = '/api/qianchuan/collection';
     const showVerification = window.bindVerification('千川', '抖店或千川', () => action('stop'));
@@ -125,8 +123,8 @@
         const waiting = state === 'running' && task.waitingForVerification;
         showVerification(task, posting, connectionError || notice);
         const stateLabel = waiting ? '等待验证' : labels[state];
-        const taskLabel = active() ? '千川' + stateLabel : '';
-        get('openProductCollection').textContent = taskLabel || '千川采集';
+        const taskLabel = active() ? stateLabel : '';
+        get('openProductCollection').textContent = taskLabel || '自动采集';
         get('openPerformanceCollection').textContent = taskLabel || '自动采集';
         progress.hidden = !task?.job || task.job.type !== type || state === 'idle';
         if (progress.hidden) return;
@@ -154,7 +152,7 @@
 
     async function request(url, options) {
         const response = await fetch(url, { cache: 'no-store', ...options });
-        if (response.status === 404) throw new Error('本机服务未启用千川采集。');
+        if (response.status === 404) throw new Error('本机服务未启用自动采集。');
         const data = await response.json().catch(() => null);
         if (!response.ok || !data) throw new Error(clean(data?.error) || '请求失败，请稍后重试。');
         return data;

@@ -1,6 +1,6 @@
 # w-assistant（抖音直播与千川数据助手）
 
-w-assistant 在本机 Web 总控通过 Playwright 扩展连接已登录的 Chrome，采集巨量千川数据和抖音电商罗盘行业榜单。总控通过油猴脚本监控多个直播间，并按日期和店铺归档千川素材、乘方计划和直播业绩。
+w-assistant 的桌面版和本机 Web 版都能通过 Playwright 扩展连接已登录的 Chrome，采集巨量千川数据和抖音电商罗盘行业榜单。总控通过油猴脚本监控多个直播间，并按日期和店铺归档千川素材、乘方计划和直播业绩。
 
 ---
 
@@ -8,8 +8,8 @@ w-assistant 在本机 Web 总控通过 Playwright 扩展连接已登录的 Chrom
 
 ```text
 电商罗盘大屏 → 罗盘哨兵采集多个直播间 → 本地总控 → 实时指标、商品数据、CSV 导出
-本机 Web 总控 → Playwright 扩展 → 宿主机 Chrome 的千川页面 → 按日期和店铺归档
-本机 Web 总控 → Playwright 扩展 → 电商罗盘商品卡 → 女鞋行业榜单、历史预览与导出
+桌面或 Web 总控 → Playwright 扩展 → 宿主机 Chrome 的千川页面 → 按日期和店铺归档
+桌面或 Web 总控 → Playwright 扩展 → 电商罗盘商品卡 → 女鞋行业榜单、历史预览与导出
 ```
 
 ---
@@ -45,7 +45,7 @@ w-assistant/
 ## 前置环境要求
 
 - Node.js 22.13 或更高版本，用于本地开发、测试和 SQLite 归档
-- Web 采集需要在日常使用的 Google Chrome 配置中安装 [Playwright 扩展](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)，登录抖店并确认有对应的千川或电商罗盘榜单权限
+- 自动采集需要在日常使用的 Google Chrome 配置中安装 [Playwright 扩展](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)，登录抖店并确认有对应的千川或电商罗盘榜单权限
 - 罗盘监控和旧版千川脚本需要 Chrome 或 Edge 上的 [Tampermonkey（油猴）](https://www.tampermonkey.net/)
 
 ---
@@ -54,21 +54,21 @@ w-assistant/
 
 ### 1. 启动本地总控
 
-首次启动或更新依赖后，在项目根目录安装运行依赖并启动服务。使用现有 Chrome，无需下载 Playwright 浏览器。
+Windows 便携版直接打开 EXE 即可。使用独立 Web 版时，在项目根目录安装运行依赖并启动服务。两种方式均使用现有 Chrome，无需下载 Playwright 浏览器。
 
 ```powershell
 npm ci --prefix backend --omit=dev
 node backend/src/index.js
 ```
 
-启动后访问 [本地总控](http://127.0.0.1:28888)。千川和行业榜单的浏览器采集仅在独立 Web 服务监听本机回环地址时启用。Web 归档位于 `backend/data/`，桌面版使用独立的数据目录。默认端口相同，运行 Web 时请勿同时启动桌面版。
+启动后访问 [本地总控](http://127.0.0.1:28888)。桌面版和 Web 版共用连接设置，采集服务仅在本机回环地址启用。Web 归档位于 `backend/data/`，桌面版归档位于 `%APPDATA%\w-assistant\data`。两者默认端口相同，请分开运行。
 
-### 2. 在 Web 连接千川
+### 2. 连接千川
 
 1. 打开「系统设置 → 连接设置」，选择装有 Playwright 扩展的 Chrome 配置。默认是 `Default`，其他配置可填写 `Profile 1` 等目录名。
 2. 需要自动配对时，粘贴扩展提供的 Token 或完整的 `PLAYWRIGHT_MCP_EXTENSION_TOKEN=` 配置行，保存后点击「测试连接」。也可留空并在 Chrome 中手动确认。测试连接只检查插件通信。
-3. 在「乘方商品 → 千川采集」设置归档日期与采集区间，默认截至北京时间归档日的近 3 天。人群范围可选八大人群或全部维度。点击「一键采集三店」后，服务依次采集推商品素材、关联商品和乘方计划。可导出所选归档日的 JSON。
-4. 在「业绩汇总」顶部右侧点击「自动采集」，按月或自选 1 至 32 天抓取直播小时明细。当月截至今天，历史月份包含次月 1 日。可按店铺导出 CSV。业绩计算优先使用手选文件。
+3. 在「乘方商品」点击「自动采集」，默认打开「商品统计」。归档日为北京时间当天，采集区间为截至归档日的近 3 天，默认仅八大人群、并发数 10。点击「一键采集三店」后，服务依次采集推商品素材、关联商品和乘方计划。可导出所选归档日的 JSON。
+4. 在「业绩汇总」顶部右侧点击「自动采集」，默认打开「直播业绩」。按月或自选 1 至 32 天抓取直播小时明细。当月截至今天，历史月份包含次月 1 日。可按店铺导出 CSV。业绩计算优先使用手选文件。
 
 任务从抖店首页顶部的「巨量千川」进入当前店铺。请保留任务打开的抖店和千川标签页，在 Chrome 中完成登录。为保持扩展连接，采集临时页会阻止 iframe 打开 `bytedance://dispatch_message/`。不修改 Chrome 的全局协议设置。
 
@@ -119,7 +119,7 @@ npm start
 
 ### 7. 飞书设置
 
-点击总控右上角的「系统设置」，或在桌面端选择「设置 → 系统设置」。在「飞书」中填写一次自建应用的 App ID 和 App Secret，再到「文档与多维表格」粘贴资源链接。点击「添加链接」可继续添加其他文档或表格。每个链接都有独立的 App Token 和 Table ID，粘贴多维表格直链时会自动带入，也可在该项的高级设置中修改。
+点击总控右上角的「系统设置」，也可按 `Ctrl+,` 打开。在「飞书」中填写一次自建应用的 App ID 和 App Secret，再到「文档与多维表格」粘贴资源链接。点击「添加链接」可继续添加其他文档或表格。每个链接都有独立的 App Token 和 Table ID，粘贴多维表格直链时会自动带入，也可在该项的高级设置中修改。
 
 填齐应用凭证和多维表格链接后，总控会自动测试该表的读取权限。点击相应链接的「测试连接」可立即重试。添加、修改或移除链接后点击「保存」，下次打开时会按原顺序显示。升级前保存的链接会出现在第一项，已有密钥可继续使用。
 

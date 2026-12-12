@@ -1,6 +1,6 @@
 {
   "name": "w-assistant",
-  "version": "1.4.1",
+  "version": "1.4.3",
   "description": "抖音直播多房间实时监控本地总控客户端 (Electron + Node.js)",
   "main": "src/presentation/main.js",
   "scripts": {
@@ -33,6 +33,8 @@
       "!tests/**/*",
       "!node_modules/**/*",
       "node_modules/**/{LICENSE*,NOTICE*}",
+      "node_modules/playwright-core/{package.json,browsers.json,index.js,ThirdPartyNotices.txt}",
+      "node_modules/playwright-core/lib/**/*",
       "node_modules/{echarts,exceljs,xlsx-js-style}/package.json",
       "node_modules/echarts/dist/echarts.min.js",
       "node_modules/exceljs/dist/exceljs.min.js",

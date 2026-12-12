@@ -24,6 +24,7 @@ function startBackendServer(callback) {
     collectorServer = new CollectorServer({
         port: PORT,
         host: HOST,
+        browserCollection: true,
         dataDir: path.join(app.getPath('userData'), 'data')
     });
     collectorServer.start(callback);
@@ -128,17 +129,6 @@ function installApplicationMenu() {
         { role: 'editMenu' },
         { role: 'viewMenu' },
         { role: 'windowMenu' },
-        { label: '设置', submenu: [{
-            label: '系统设置…',
-            accelerator: 'CommandOrControl+,',
-            click: () => {
-                if (!mainWindow || mainWindow.isDestroyed()) return;
-                const contents = mainWindow.webContents;
-                const open = () => contents.send('settings:open');
-                if (contents.isLoadingMainFrame()) contents.once('did-stop-loading', open);
-                else open();
-            }
-        }] },
         { role: 'help', submenu: [{ label: '检测更新', click: checkForUpdates }] }
     ];
     if (process.platform === 'darwin') template.unshift({ role: 'appMenu' });

@@ -388,7 +388,7 @@
                     else message();
                 }
             } catch (error) {
-                if (error.status === 404) message('本机服务未启用千川采集。', 'error');
+                if (error.status === 404) message('本机服务未启用自动采集。', 'error');
                 else if (patch.token) message('保存失败，请检查 Token 和 Chrome 配置。', 'error');
                 else message(requestError(error), 'error');
             } finally {
@@ -421,7 +421,7 @@
     }
 
     const browserSettings = setupBrowserSettings();
-    browserCategory.hidden = Boolean(window.electronAPI);
+    browserCategory.hidden = false;
 
     function showCategory(browser, first = false) {
         if (browser && browserCategory.hidden) return;
@@ -478,15 +478,12 @@
         row.documentUrl.focus();
     });
 
-    if (window.electronAPI?.onOpenSettings) {
-        window.electronAPI.onOpenSettings(open);
-    } else {
-        document.addEventListener('keydown', event => {
-            if (event.key !== ',' || !event.ctrlKey || event.altKey || event.shiftKey) return;
-            event.preventDefault();
-            open();
-        });
-    }
+    document.addEventListener('keydown', event => {
+        const modifier = window.electronAPI?.platform === 'darwin' ? event.metaKey : event.ctrlKey;
+        if (event.key !== ',' || !modifier || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        open();
+    });
 
     function credentialsChanged() {
         if (!conflict) setStatus();

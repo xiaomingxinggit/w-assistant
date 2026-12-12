@@ -13,12 +13,12 @@ backend/
 │   │   ├── server.js           # 本地 HTTP/SSE 服务 (默认 127.0.0.1:28888)
 │   │   ├── browser-operations.js # 浏览器连接、任务互斥与退出清理
 │   │   ├── industry/           # 罗盘行业榜单采集、校验与导出
-│   │   ├── qianchuan-browser/  # Web 总控的 Chrome 扩展连接、报表采集与任务恢复
+│   │   ├── qianchuan-browser/  # 本机 Chrome 扩展连接、报表采集与任务恢复
 │   │   └── qianchuan.js        # 千川归档接收、校验与查询
 │   ├── calculator/             # 【计算引擎层】
 │   │   └── engine.js           # 多房间状态管理、事件去重、流速与聚合计算
 │   ├── storage/                # 【持久化层】
-│   │   ├── industry.js         # 行业榜单 SQLite 历史
+│   │   ├── industry.js         # 行业榜单 SQLite 和 JSON 归档
 │   │   ├── store.js            # 千川归档、清除旧版直播缓存、CSV 报表导出
 │   │   └── qianchuan.js        # 千川归档存储
 │   ├── presentation/           # 【呈现与 UI 层】
@@ -67,7 +67,7 @@ node backend/src/index.js
 ```
 启动后，用本机浏览器访问 `http://127.0.0.1:28888` 查看大屏。独立服务通过 `HOST` 和 `PORT` 可修改监听地址与端口。千川归档接口仅接受本机请求。
 
-独立服务监听回环地址时支持[通过 Playwright 扩展采集千川](../README.md#2-在-web-连接千川)。浏览器驱动在首次连接时加载，扩展配置与飞书设置独立。采集进度和待归档明细暂存在 `backend/data/qianchuan-task.json`，完成或停止时移除。重启后需手动继续。
+桌面版和监听本机回环地址的独立服务都支持[通过 Playwright 扩展采集千川](../README.md#2-连接千川)。浏览器驱动在首次连接时加载。两个版本共用当前用户的扩展配置，各自将采集进度和待归档明细暂存在数据目录下的 `qianchuan-task.json`，完成或停止时移除。重启后需手动继续。
 
 直播监控启动时等待罗盘大屏的实时上报。点击「立即刷新」会清除直播间数据和旧版直播缓存，收到新数据后重新显示。直播间断开超过心跳超时时间后移出看板。
 
@@ -89,7 +89,7 @@ node --test backend/tests/*.test.js
 
 ### 行业榜单
 
-独立 Web 服务的[行业榜单](../README.md#3-采集行业榜单)与千川共享 Chrome 扩展设置。查询任务状态使用 `GET /api/industry/collection`。向该路径下的 `/start` 提交 `kind`（`product` 或 `merchant`）和 `period`（`实时`、`近1天`、`近7天` 或 `近30天`）。商品任务另传中文榜名 `board`，页面默认提交 `{"kind":"product","board":"总榜","period":"实时"}`。旧版商品请求和归档省略 `board` 时按商品卡榜处理。商家榜不传 `board` 且不支持实时。向 `/stop` 提交任务的 `id` 停止任务。浏览器控制只接受本机总控同源 JSON 请求。
+桌面版和 Web 版的[行业榜单](../README.md#3-采集行业榜单)与千川共享 Chrome 扩展设置。查询任务状态使用 `GET /api/industry/collection`。向该路径下的 `/start` 提交 `kind`（`product` 或 `merchant`）和 `period`（`实时`、`近1天`、`近7天` 或 `近30天`）。商品任务另传中文榜名 `board`，页面默认提交 `{"kind":"product","board":"总榜","period":"实时"}`。旧版商品请求和归档省略 `board` 时按商品卡榜处理。商家榜不传 `board` 且不支持实时。向 `/stop` 提交任务的 `id` 停止任务。浏览器控制只接受本机总控同源 JSON 请求。
 
 总榜、搜索榜、直播榜和商品卡榜分别匹配 `market_hot_sale`、`search`、`live_product` 和 `product_card_hot_v2`。先校验店铺、接口、类目和筛选。命中当前周期时直接取首页数据。已捕获其他周期的同榜请求时，在当前罗盘页重放目标日期、周期和页码。原始请求仅在本次任务内使用，不写入归档。其他五张商品榜单按可见表格翻页，核验排名、表头和结束条件。
 
@@ -97,9 +97,9 @@ node --test backend/tests/*.test.js
 
 未监听到有效请求时，在当前页点击另一周期，捕获后按目标周期重放。临时网络或服务错误只重试失败页。按表格采集时，若首屏空白且有其他可选周期，切换周期后切回原选周期再读表。翻页失败时只点击表格内「加载失败」旁的刷新按钮。每页最多重试 3 次，间隔依次为 0.5、1、2 秒。登录或权限异常、筛选变化和数据校验失败会直接中止。
 
-千川和行业榜单等待滑块验证时，任务状态保持 `running`，同时返回 `waitingForVerification: true`。Web 总控在所有选项卡显示提醒。用户手动验证后自动复核店铺，等待中也能通过原任务的 `/stop` 接口停止。
+千川和行业榜单等待滑块验证时，任务状态保持 `running`，同时返回 `waitingForVerification: true`。总控在所有选项卡显示提醒。用户手动验证后自动复核店铺，等待中也能通过原任务的 `/stop` 接口停止。
 
-完整榜单按采集批次写入 `backend/data/industry_rankings.db`。通过 `GET /api/industry/reports` 查询批次，`GET /api/industry/reports/{id}` 预览，追加 `/csv` 或 `/json` 下载。清空千川数据不会删除榜单。榜单采集逻辑与离线测试参考 MyTest，见[许可说明](src/collector/industry/NOTICE.txt)。
+完整榜单按批次保存。独立服务使用数据目录中的 `industry_rankings.db`，缺少 `node:sqlite` 的运行环境（包括 Electron 34）使用同目录下的 `industry_rankings/`，其中 `index.json` 保存历史索引，其余 JSON 文件按批次保存详情。通过 `GET /api/industry/reports` 查询批次，`GET /api/industry/reports/{id}` 预览，追加 `/csv` 或 `/json` 下载。清空千川数据不会删除榜单。榜单采集逻辑与离线测试参考 MyTest，见[许可说明](src/collector/industry/NOTICE.txt)。
 
 ### 千川数据
 
@@ -137,7 +137,7 @@ npm run build:win
 
 默认便携版优先缩短启动时间。EXE 以未压缩方式保存运行文件，每次启动直接释放到独立临时目录，退出时清理。若需减小下载体积，可在 `backend` 目录改用 `npm run build:win -- --config.compression=normal`，启动时会多一次解压。
 
-桌面包只收录业绩页用到的三个浏览器脚本、对应包信息和依赖许可文件。新增运行时依赖或更换 `src/presentation/performance.js` 中的脚本时，请同步更新 `package.json` 的 `build.files`，并在打包后的桌面端验证业绩汇总。
+桌面包包含 Playwright Core 运行文件、业绩页使用的三个浏览器脚本、对应包信息和依赖许可文件。新增运行时依赖时，请同步更新 `package.json` 的 `build.files`。打包后在 `backend` 目录运行 `node --test tests/desktop_package.e2e.js`，用包内 Electron 验证 Playwright 加载和榜单归档。
 
 打包会在 `backend/dist` 生成 Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 和对应的校验清单 `portable-update.json`。从 v1.1.1 起，「检测更新」通过 GitHub 正式发布页查询版本。发现新版时，客户端按该版本的清单校验下载文件的大小和 SHA-256，再提示重启更新。应用也会在启动后及运行期间每小时检查更新。
 

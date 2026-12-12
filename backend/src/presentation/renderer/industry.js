@@ -1,7 +1,7 @@
 (() => {
     const get = id => document.getElementById(id);
     const tab = get('industryTab');
-    if (window.electronAPI || tab.dataset.industry !== 'true') return;
+    if (tab.dataset.industry !== 'true') return;
     tab.hidden = false;
 
     const panel = get('industryPanel');

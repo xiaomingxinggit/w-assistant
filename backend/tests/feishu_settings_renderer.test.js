@@ -36,13 +36,14 @@ class Element {
 
 const link = id => ({ id, documentUrl: `https://test.feishu.cn/base/${id}?table=tbl${id}`, appToken: id, tableId: 'tbl' + id });
 
-async function openSettings(initial = {}, saveGate) {
+async function openSettings(initial = {}, saveGate, window = {}) {
     const saved = { appId: '', hasAppSecret: false, resources: [], ...initial };
     const timers = new Set();
     const tests = [];
     const patches = [];
     const elements = new Map([...settingsHtml.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
     const get = id => elements.get(id);
+    const document = Object.assign(new EventTarget(), { getElementById: get });
     get('feishuResourceTemplate').content = { firstElementChild: new Element() };
     function runTimers() {
         for (const fn of [...timers]) {
@@ -51,7 +52,7 @@ async function openSettings(initial = {}, saveGate) {
         }
     }
     vm.runInNewContext(settingsJs, {
-        document: { getElementById: get, addEventListener() {} }, window: {}, HTMLElement: Element,
+        document, window, HTMLElement: Element,
         URL, AbortController, AbortSignal, crypto: { randomUUID },
         setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
         async fetch(url, { method, body, signal }) {
@@ -92,8 +93,29 @@ async function openSettings(initial = {}, saveGate) {
     const save = () => get('feishuSettingsForm').emit('submit');
     const open = async () => { get('openSettings').emit('click'); await flush(); };
     await open();
-    return { get, tests, patches, runTimers, credential, list, field, part, edit, save, saved, open };
+    return { get, tests, patches, runTimers, credential, list, field, part, edit, save, saved, open, document };
 }
+
+test('desktop Settings opens from the toolbar and Ctrl+, without a menu event', async () => {
+    const window = {};
+    vm.runInNewContext(fs.readFileSync(path.join(renderer, '../preload.js'), 'utf8'), {
+        process: { platform: 'win32', versions: {} },
+        require() {
+            return {
+                contextBridge: { exposeInMainWorld(name, api) { window[name] = api; } },
+                ipcRenderer: { on() {} }
+            };
+        }
+    });
+    const { get, document } = await openSettings({}, undefined, window);
+    assert.equal(get('settingsDialog').open, true);
+    get('closeSettings').emit('click');
+    assert.equal(get('settingsDialog').open, false);
+    const shortcut = Object.assign(new Event('keydown', { cancelable: true }), { key: ',', ctrlKey: true });
+    document.dispatchEvent(shortcut);
+    assert.equal(get('settingsDialog').open, true);
+    assert.equal(shortcut.defaultPrevented, true);
+});
 
 test('adds, edits and removes resource rows while retaining shared credentials and omitting blank rows', async () => {
     const { get, patches, saved, edit, list, part, credential, save, open, field } = await openSettings();

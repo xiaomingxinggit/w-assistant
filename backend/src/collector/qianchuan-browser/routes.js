@@ -65,7 +65,7 @@ async function read(req) {
 
 async function handleBrowserRequest(req, res, pathname, { browser, collection: tasks, industry }) {
     const send = (status, body) => respond(res, status, body);
-    if (!browser) return send(404, { error: '仅本机 Web 版支持浏览器采集' });
+    if (!browser) return send(404, { error: '当前服务未启用浏览器采集' });
     const origin = localRequestOrigin(req, pathname);
     if (!hasDashboardOrigin(req, origin, req.method !== 'GET')) return send(403, { error: '仅允许从本机总控访问' });
     if (req.url !== pathname) return send(400, { error: '此操作不支持网址参数' });

@@ -53,7 +53,7 @@ async function dashboard(reply, { electron = false, performance = false } = {}) 
     const downloads = [];
     const archives = [];
     const window = new EventTarget();
-    if (electron) window.electronAPI = { onOpenSettings() {} };
+    if (electron) window.electronAPI = { platform: 'win32' };
     window.addEventListener('qianchuan:archive', e => archives.push(e.detail));
     const context = vm.createContext({
         window, HTMLElement: Element, Event, CustomEvent, AbortController, AbortSignal,
@@ -182,6 +182,33 @@ test('connection settings preserve Feishu, discard token drafts on switch or fai
     assert.equal(get('playwrightToken').value, '');
 });
 
+test('切换后重新打开自动采集，乘方商品默认商品统计，业绩汇总默认直播业绩', async () => {
+    const { get, emit, change, requests } = await dashboard(() => idle, { electron: true });
+    assert.equal(get('openProductCollection').textContent, '自动采集');
+    await emit('openProductCollection');
+    await change('collectionAudience', 'full');
+    await change('collectionConcurrency', '4');
+    await emit('collectionPerformance');
+    await emit('closeCollection');
+    await emit('openProductCollection');
+    assert.equal(get('collectionProducts').attributes.get('aria-pressed'), 'true');
+    assert.equal(get('collectionProductFields').hidden, false);
+    assert.equal(get('collectionLiveFields').hidden, true);
+    assert.equal(get('collectionAudience').value, 'groups');
+    assert.equal(get('collectionConcurrency').value, '10');
+    assert.equal(get('exportCollectionJson').hidden, false);
+    await emit('closeCollection');
+    await emit('openPerformanceCollection');
+    await emit('collectionProducts');
+    await emit('closeCollection');
+    await emit('openPerformanceCollection');
+    assert.equal(get('collectionPerformance').attributes.get('aria-pressed'), 'true');
+    assert.equal(get('collectionLiveFields').hidden, false);
+    assert.equal(get('collectionProductFields').hidden, true);
+    assert.equal(get('exportCollectionCsv').hidden, false);
+    assert.ok(requests.every(request => request.method === 'GET'));
+});
+
 test('products default to three Beijing days across a year boundary and send a separate archive day', async () => {
     const { get, emit, change, requests } = await dashboard((url, method, job) =>
         method === 'GET' ? idle : { ...idle, id: 'job1', state: 'running', job });
@@ -215,7 +242,7 @@ test('automatic collection sits alongside the performance tabs, outside the hour
     assert.match(toolbar, /<div class="wp-tabs" role="tablist"[^>]*>[\s\S]*?兼职计费<\/button>\s*<\/div>\s*<button[^>]+id="openPerformanceCollection"[^>]*>自动采集<\/button>\s*<\/div>/);
 });
 
-test('task polling restores distinct entry labels for performance and products', async () => {
+test('任务结束后，业绩汇总和乘方商品的入口都恢复为自动采集', async () => {
     const job = { type: 'performance', startDate: '2027-01-01', endDate: '2027-01-01' };
     let task = { ...idle, id: 'performance', job, state: 'running' };
     const { get, tick } = await dashboard(() => task);
@@ -223,7 +250,7 @@ test('task polling restores distinct entry labels for performance and products',
     task = { ...task, state: 'completed' };
     await tick();
     assert.equal(get('openPerformanceCollection').textContent, '自动采集');
-    assert.equal(get('openProductCollection').textContent, '千川采集');
+    assert.equal(get('openProductCollection').textContent, '自动采集');
 });
 
 test('performance includes next month day one for historical months and rejects more than 32 days', async () => {
@@ -354,7 +381,7 @@ test('manual testing keeps the Chrome confirmation prompt visible until pairing 
     assert.equal(get('testPlaywright').disabled, false);
 });
 
-test('unavailable APIs prevent starting a job, Electron does not activate web collection', async () => {
+test('unavailable APIs prevent starting a job', async () => {
     const { get, emit } = await dashboard(() => Response.json({ error: '服务未启用' }, { status: 404 }));
     await emit('openProductCollection');
     assert.ok(get('collectionStart').disabled);
@@ -363,9 +390,24 @@ test('unavailable APIs prevent starting a job, Electron does not activate web co
     await emit('playwrightCategory');
     assert.ok(get('testPlaywright').disabled);
     assert.equal(get('playwrightStatus').dataset.state, 'error');
-    const desktop = await dashboard(() => idle, { electron: true });
-    for (const id of ['openProductCollection', 'openPerformanceCollection', 'playwrightCategory']) assert.ok(desktop.get(id).hidden);
-    assert.deepEqual(desktop.requests, []);
+});
+
+test('桌面版的乘方商品、业绩汇总能打开采集窗口，系统设置可读取连接配置', async () => {
+    const { get, emit } = await dashboard(url => url === settings ? { profile: 'Profile 7', hasToken: true } : idle,
+        { electron: true });
+    for (const [id, live] of [['openProductCollection', false], ['openPerformanceCollection', true]]) {
+        assert.equal(get(id).hidden, false);
+        await emit(id);
+        assert.ok(get('collectionDialog').open);
+        assert.equal(get('collectionLiveFields').hidden, !live);
+        assert.equal(get('collectionStart').disabled, false);
+        await emit('closeCollection');
+    }
+    await emit('openSettings');
+    assert.equal(get('playwrightCategory').hidden, false);
+    await emit('playwrightCategory');
+    assert.equal(get('playwrightProfile').value, 'Profile 7');
+    assert.equal(get('testPlaywright').disabled, false);
 });
 
 test('the performance workspace reloads after overlapping archive changes without replacing a manual file', async () => {
