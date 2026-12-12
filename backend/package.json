@@ -1,6 +1,6 @@
 {
   "name": "w-assistant",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "抖音直播多房间实时监控本地总控客户端 (Electron + Node.js)",
   "main": "src/presentation/main.js",
   "scripts": {

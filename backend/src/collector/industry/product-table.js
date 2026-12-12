@@ -115,11 +115,12 @@ const nextSelector = '.aurora-pagination-next, .ant-pagination-next';
 const snapshot = page => page.evaluate(readVisibleTable, nextSelector);
 const fingerprint = part => part && JSON.stringify([part.columns, part.rows]);
 
-async function collectProductTable({ page, target, progress, signal, confirmFilters, previous, pendingTables }) {
+async function collectProductTable({ page, target, progress, signal, confirmFilters, previous, pendingTables, retryTable }) {
     const table = productTable();
     let count = 0;
     for (let number = 1; ; number++) {
         const deadline = Date.now() + 25000;
+        let idleSince = Date.now();
         let part, candidate;
         for (;;) {
             await confirmFilters();
@@ -127,6 +128,10 @@ async function collectProductTable({ page, target, progress, signal, confirmFilt
             const key = pendingTables.size ? null : fingerprint(part);
             if (key && key !== previous && key === candidate && (part.number === null || part.number === number)) break;
             if (Date.now() >= deadline) throw new ReportError('未能确认第 ' + number + ' 页的商品排名，请检查罗盘表格和分页');
+            if (pendingTables.size) idleSince = Date.now();
+            else if ((!part || key === previous) && await retryTable(number, Date.now() - idleSince >= 2600)) {
+                idleSince = Date.now();
+            }
             candidate = key;
             await delay(220, null, { signal });
         }

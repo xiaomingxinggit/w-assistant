@@ -168,13 +168,13 @@
 
 @media (max-width: 700px) {
     #industryPanel { --industry-padding: 14px; }
-    .industry-controls { gap: 10px; }
-    .industry-controls:has(#industryBoardField:not([hidden])) {
+    .industry-controls {
         display: grid;
+        gap: 10px;
         grid-template-columns: minmax(0, 1fr) auto;
     }
     .industry-controls :is(.collection-types, #industryStatus) { grid-column: 1 / -1; }
-    .industry-controls:has(#industryBoardField:not([hidden])) #industryRange { font-size: 12px; order: 0; }
+    .industry-controls #industryRange { font-size: 12px; order: 0; }
     .industry-controls .collection-types { width: 100%; }
     .industry-controls .collection-types button { flex: 1; }
     #industryExports { margin-left: 0; }
@@ -191,7 +191,7 @@
     }
     .dashboard-tabs:has(#industryTab:not([hidden])) button { padding: 9px 0; font-size: 12px; }
     .industry-category { flex-basis: 100%; order: 1; }
-    .industry-controls:has(#industryBoardField:not([hidden])) label { flex-direction: column; align-items: stretch; gap: 4px; }
+    .industry-controls label { flex-direction: column; align-items: stretch; gap: 4px; }
     #industryHistory { order: 1; width: 100%; }
     #industryReload { margin-left: auto; }
     #industrySummary { text-wrap: balance; }

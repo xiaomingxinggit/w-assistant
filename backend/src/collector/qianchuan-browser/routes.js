@@ -24,8 +24,11 @@ function respond(res, status, body) {
 
 function serveReport(res, pathname, archive) {
     if (pathname === reports) {
-        const items = archive.list().map(item => item.kind === 'product' && item.board === undefined
-            ? { ...item, board: '商品卡榜' } : item);
+        const items = archive.list().map(item => {
+            if (item.kind === 'product' && item.board === undefined) return { ...item, board: '商品卡榜' };
+            if (item.kind === 'merchant' && item.carrier === undefined) return { ...item, carrier: '商品卡' };
+            return item;
+        });
         return respond(res, 200, { reports: items });
     }
     const match = /^\/([a-f0-9-]{36})(?:\/(csv|json))?$/.exec(pathname.slice(reports.length));
@@ -35,7 +38,7 @@ function serveReport(res, pathname, archive) {
     const format = match[2];
     if (!format) return respond(res, 200, { id: entry.id, ...report });
     const file = ['ranking', report.kind, report.from, report.to, entry.id.slice(0, 8)].join('_') + '.' + format;
-    const download = report.board ? file.replace('product', report.board) : file;
+    const download = file.replace(report.kind, report.board ?? '商家榜_' + report.carrier);
     const csv = format === 'csv';
     const content = csv ? rankingCsv(report) : JSON.stringify(report, null, 2);
     res.writeHead(200, {

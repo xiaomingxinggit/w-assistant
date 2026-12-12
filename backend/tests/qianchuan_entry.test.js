@@ -63,6 +63,7 @@ function fixture() {
         hover: async () => steps.push('hover'), click: async () => steps.push('click')
     };
     const page = {
+        addInitScript: async fn => steps.push(fn.name),
         goto: async url => { current = url; steps.push(url); },
         url: () => current,
         locator: () => ({ first: () => ({ isVisible: async () => page.challenged ?? false }) }),
@@ -81,7 +82,7 @@ test('uses the unique top DouDian entry and listens for its own popup before cli
     const { steps, page, child } = fixture();
     const popup = await enterFromDoudian(page, new AbortController().signal, () => {});
     assert.equal(popup, child);
-    assert.deepEqual(steps, [dian, 'hover', 'popup', 'click']);
+    assert.deepEqual(steps, ['watchNoticeOverlays', dian, 'hover', 'popup', 'click']);
 });
 
 test('a visible slider on the DouDian page gets a manual prompt before the Qianchuan entry is used', async () => {

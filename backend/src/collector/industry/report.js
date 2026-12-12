@@ -36,15 +36,23 @@ function preset(kind, period, board) {
     return periods[period];
 }
 
-function selection({ kind, period, board = kind === 'product' ? '商品卡榜' : undefined }) {
+function selection(input, { archived = false } = {}) {
+    const { kind, period, board = kind === 'product' ? '商品卡榜' : undefined } = input;
     const presetPeriod = preset(kind, period, board);
-    const query = kind === 'product' ? { kind, board, period } : { kind, period };
-    return { query, ...presetPeriod };
+    if (kind === 'product') {
+        if (input.carrier !== undefined) throw new ReportError('商品榜不支持经营载体');
+        return { query: { kind, board, period }, ...presetPeriod };
+    }
+    const { carrier = archived ? '商品卡' : '不限' } = input;
+    if (carrier !== '不限' && !(archived && carrier === '商品卡')) {
+        throw new ReportError('经营载体无效');
+    }
+    return { query: { kind, carrier, period }, ...presetPeriod };
 }
 
 function rankTarget(input, now = Date.now()) {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.hasOwn(input, 'kind') ||
-        !Object.hasOwn(input, 'period') || Object.keys(input).some(key => !['kind', 'board', 'period'].includes(key))) {
+        !Object.hasOwn(input, 'period') || Object.keys(input).some(key => !['kind', 'board', 'carrier', 'period'].includes(key))) {
         throw new ReportError('行业榜单只支持榜单类型、榜单和周期');
     }
     const { query, days, dateType } = selection(input);
@@ -229,7 +237,7 @@ function validInstant(value) {
 
 function parseRanking(report) {
     const { kind, category, shop, from, to, fetchedAt, rowCount, rows } = report ?? {};
-    const { query, days } = selection(report ?? {});
+    const { query, days } = selection(report ?? {}, { archived: true });
     if (typeof shop !== 'string' || !Object.hasOwn(shopIdHashes, shop) || category !== rankingCategory) {
         throw new ReportError('榜单店铺或类目无效');
     }

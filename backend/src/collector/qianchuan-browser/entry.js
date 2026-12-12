@@ -1,5 +1,6 @@
 const { origin, ReportError } = require('./network');
 const { createVerificationCheck } = require('./shop');
+const { watchNoticeOverlays } = require('../notice-overlays');
 
 const home = new URL('https://fxg.jinritemai.com/ffa/mshop/homepage/index');
 
@@ -31,17 +32,26 @@ function guardDispatch(marker) {
     Object.defineProperty(proto, installed, { value: true });
 }
 
-async function prepareReportPage(page, marker) {
+async function registerReportScripts(page, marker) {
     await page.addInitScript(guardDispatch, marker);
+    await page.addInitScript(watchNoticeOverlays);
+}
+
+async function prepareReportPage(page, marker) {
+    await registerReportScripts(page, marker);
     // The popup's initial document can have committed before Playwright delivers the event.
-    await page.evaluate(guardDispatch, marker).catch(error => {
+    try {
+        await page.evaluate(guardDispatch, marker);
+        await page.evaluate(watchNoticeOverlays);
+    } catch (error) {
         if (!error.message.includes('Execution context was destroyed')) throw error;
-    });
+    }
 }
 
 async function enterFromDoudian(page, signal, progress) {
     signal.throwIfAborted();
     progress('正在打开抖店');
+    await page.addInitScript(watchNoticeOverlays);
     await page.goto(home.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
     const links = page.getByText('巨量千川', { exact: true }).filter({ visible: true });
     const captcha = page.locator('#captcha_container:visible, iframe[src*="captcha"]:visible').first();
@@ -88,4 +98,4 @@ async function enterFromDoudian(page, signal, progress) {
     }
 }
 
-module.exports = { guardDispatch, prepareReportPage, enterFromDoudian };
+module.exports = { guardDispatch, registerReportScripts, prepareReportPage, enterFromDoudian };

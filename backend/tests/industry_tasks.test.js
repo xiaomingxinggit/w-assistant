@@ -63,7 +63,7 @@ async function fixture(t, overrides = {}) {
         }
         assert.fail('Expected ' + state + ', got ' + JSON.stringify(await json(route)));
     }
-    return { call, json, sessions, wait, restart: async () => { await close(); await open(); } };
+    return { call, json, sessions, wait, archive: server.industry.reports, restart: async () => { await close(); await open(); } };
 }
 
 test('行业榜单等待滑块时保留任务，停止后立即清除验证提醒', async t => {
@@ -97,7 +97,8 @@ test('industry tasks reject foreign requests and extra parameters before connect
     assert.equal((await call(reports + '?file=x')).status, 400);
     for (const body of [
         { ...merchant, period: '实时' }, { ...product, shop: result.shop }, { ...product, url: 'PRIVATE' },
-        { ...merchant, board: '总榜' }, { ...product, board: 'PRIVATE' }
+        { ...merchant, board: '总榜' }, { ...product, board: 'PRIVATE' },
+        { ...merchant, carrier: '商品卡' }, { ...merchant, carrier: 'PRIVATE' }, { ...product, carrier: '不限' }
     ]) {
         const response = await call(jobs + '/start', body);
         assert.equal(response.status, 400);
@@ -131,6 +132,38 @@ test('子榜贯穿配对、采集、重启后的历史、预览和导出，旧�
     assert.equal((await json(url + '/json')).board, '直播榜');
     const filename = (await call(url + '/csv')).headers.get('content-disposition');
     assert.match(decodeURIComponent(filename), /直播榜/);
+});
+
+test('商家新任务按不限采集，重启后历史、预览、导出均区分旧商品卡记录', async t => {
+    let captured;
+    const { call, json, wait, archive, restart } = await fixture(t, {
+        async collectRanking({ target }) {
+            captured = target;
+            return { ...result, columns: ['店铺名称', '店铺ID'] };
+        }
+    });
+    const start = await json(jobs + '/start', merchant);
+    assert.equal(start.job.carrier, '不限');
+    const done = await wait('completed');
+    assert.equal(captured.carrier, '不限');
+    assert.equal(done.job.carrier, '不限');
+    const { id, carrier, ...legacy } = archive.read(done.reportId);
+    assert.equal(carrier, '不限');
+    const legacyId = archive.save(legacy);
+    await restart();
+    const history = (await json(reports)).reports;
+    for (const [reportId, expected] of [[legacyId, '商品卡'], [id, '不限']]) {
+        assert.equal(history.find(item => item.id === reportId).carrier, expected);
+        const url = reports + '/' + reportId;
+        assert.equal((await json(url)).carrier, expected);
+        const download = await call(url + '/json');
+        assert.equal((await download.json()).carrier, expected);
+        const csv = await call(url + '/csv');
+        assert.equal((await csv.text()).split('\r\n')[0], '排名,店铺名称,店铺ID');
+        for (const file of [download, csv]) {
+            assert.ok(decodeURIComponent(file.headers.get('content-disposition')).includes(expected));
+        }
+    }
 });
 
 test('pairing across Beijing midnight selects the new day and freezes it for all pages', async t => {
@@ -169,6 +202,7 @@ test('罗盘未发布昨日榜单时，任务、历史与导出使用实际统�
     assert.equal(job.to, '2026-12-12');
     const done = await wait('completed');
     assert.equal(done.job.to, '2026-12-11');
+    assert.equal(done.job.carrier, '不限');
     assert.equal((await json(reports)).reports[0].from, '2026-12-11');
     assert.equal((await json(reports + '/' + done.reportId)).to, '2026-12-11');
     const csv = await call(reports + '/' + done.reportId + '/csv');

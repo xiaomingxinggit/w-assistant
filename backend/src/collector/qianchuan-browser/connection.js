@@ -4,7 +4,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { defaultSettingsDir, runWindowsDpapi } = require('../../storage/settings');
 const { ReportError, origin } = require('./network');
-const { guardDispatch, enterFromDoudian, prepareReportPage } = require('./entry');
+const { registerReportScripts, enterFromDoudian, prepareReportPage } = require('./entry');
 
 function profileName(profile) {
     if (typeof profile !== 'string' || !/^(Default|Profile [1-9]\d{0,3})$/.test(profile)) {
@@ -121,7 +121,7 @@ async function trackTaskPage(page) {
                     if (candidate.isClosed() || !candidate.url().startsWith(origin + '/')) continue;
                     const same = await candidate.evaluate(id => window.__wAssistantDocument === id, marker).catch(() => false);
                     if (same && !candidate.isClosed()) {
-                        await candidate.addInitScript(guardDispatch, marker);
+                        await registerReportScripts(candidate, marker);
                         if (await candidate.evaluate(id => window.__wAssistantDocument === id, marker).catch(() => false)) return candidate;
                     }
                 }

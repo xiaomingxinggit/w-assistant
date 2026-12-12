@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ReportError } = require('../src/collector/qianchuan-browser/network');
-const { rankTarget, decodeRankPage, parseRanking, rankingCsv, productBoards } = require('../src/collector/industry/report');
+const { rankTarget, observedTarget, decodeRankPage, parseRanking, rankingCsv, productBoards } = require('../src/collector/industry/report');
 
 const product = { kind: 'product', board: '商品卡榜', period: '实时' };
 const category = '鞋靴箱包 / 鞋靴 / 女鞋';
@@ -20,7 +20,8 @@ test('榜单按北京时间零点切换，实时取当天，其余周期截止�
             ['近1天', '2024-02-29', '20'], ['近7天', '2024-02-23', '21'], ['近30天', '2024-01-31', '23']
         ]) {
             assert.deepEqual(rankTarget({ kind, period }, midnight), {
-                kind, ...(kind === 'product' ? { board: '商品卡榜' } : {}), period, category, from, to: '2024-02-29', dateType
+                kind, ...(kind === 'product' ? { board: '商品卡榜' } : { carrier: '不限' }),
+                period, category, from, to: '2024-02-29', dateType
             });
         }
     }
@@ -59,6 +60,27 @@ test('商品子榜只接受罗盘九个标签，旧请求和旧批次均按商�
     assert.throws(() => rankTarget({ kind: 'product', period: '近7天', extra: true }), safeError);
 });
 
+test('商家新任务及罗盘实际日期固定经营载体不限，历史兼容商品卡，商品榜不接受经营载体', () => {
+    const merchant = { kind: 'merchant', period: '近1天' };
+    const { board, ...shared } = report;
+    const archived = { ...shared, ...merchant, columns: ['店铺名称', '店铺ID'] };
+    const target = rankTarget({ ...merchant, carrier: '不限' });
+    assert.equal(target.carrier, '不限');
+    const actual = observedTarget(target, '21', '2024/02/29 00:00:00');
+    assert.equal(actual.period, '近7天');
+    assert.equal(actual.carrier, '不限');
+    assert.throws(() => rankTarget({ ...merchant, carrier: '商品卡' }), safeError);
+    for (const carrier of ['不限', '商品卡']) {
+        assert.equal(parseRanking({ ...archived, carrier }).carrier, carrier);
+        assert.throws(() => rankTarget({ ...product, carrier }), safeError);
+        assert.throws(() => parseRanking({ ...report, carrier }), safeError);
+    }
+    for (const carrier of ['PRIVATE', '', null, ['商品卡'], '0', 3, 'constructor']) {
+        assert.throws(() => rankTarget({ ...merchant, carrier }), safeError);
+        assert.throws(() => parseRanking({ ...archived, carrier }), safeError);
+    }
+});
+
 test('历史榜单只返回预览字段，按原统计区间校验，清理旧分隔符', () => {
     const parsed = parseRanking({
         ...report, url: 'PRIVATE', token: 'PRIVATE', dateType: '1',
@@ -71,7 +93,7 @@ test('历史榜单只返回预览字段，按原统计区间校验，清理旧�
         ...shared, kind: 'merchant', period: '近7天', from: '2024-02-23', shop: 'chikoku女鞋旗舰店',
         columns: ['店铺名称', '店铺ID'], rows, rowCount: 200
     };
-    assert.deepEqual(parseRanking(full), full);
+    assert.deepEqual(parseRanking(full), { ...full, carrier: '商品卡' });
     assert.throws(() => parseRanking({ ...full, rowCount: 201, rows: [...rows, { label: '201', values: ['店', '200'] }] }), safeError);
 });
 

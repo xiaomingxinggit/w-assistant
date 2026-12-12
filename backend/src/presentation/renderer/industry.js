@@ -121,6 +121,7 @@
         kind = next;
         for (const [key, button] of Object.entries(kinds)) button.setAttribute('aria-pressed', String(key === kind));
         get('industryBoardField').hidden = kind !== 'product';
+        get('industryCarrier').hidden = kind !== 'merchant';
         const key = currentKey();
         period.replaceChildren(...choices(key).map(name => option(name, name)));
         period.value = periods[key];
@@ -224,7 +225,8 @@
         history.hidden = !entries.length;
         history.replaceChildren(...entries.map(report => {
             const time = beijing(Date.parse(report.fetchedAt)).slice(0, 19).replace('T', ' ');
-            return option(report.id, time + '  ' + report.period);
+            const carrier = report.kind === 'merchant' ? '  ' + (report.carrier ?? '商品卡') : '';
+            return option(report.id, time + '  ' + report.period + carrier);
         }));
         if (!entries.length) return clearPreview('暂无' + boardName(key) + '记录');
         history.value = entries.find(report => report.id === selected[key])?.id || entries[0].id;

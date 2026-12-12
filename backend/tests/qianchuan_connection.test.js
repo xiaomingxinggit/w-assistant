@@ -211,8 +211,10 @@ test('a transient extension detach only resumes the original marked document and
     const existing = { url, isClosed: () => false, evaluate: async () => { throw new Error('existing tab touched'); } };
     let closed = false;
     const tab = {
-        url, isClosed: () => closed, addInitScript: async (_, id) => { marker = id; },
-        context: () => context, evaluate: async (_, value) => assert.equal(value, marker)
+        url, isClosed: () => closed, addInitScript: async (fn, id) => { if (fn.name === 'guardDispatch') marker = id; },
+        context: () => context, evaluate: async (fn, value) => {
+            if (fn.name === 'guardDispatch') assert.equal(value, marker);
+        }
     };
     const context = new EventEmitter();
     context.pages = () => [existing, tab];
@@ -225,12 +227,12 @@ test('a transient extension detach only resumes the original marked document and
     assert.equal(await tracker.recover(tab, new AbortController().signal), replacement);
     const next = {
         ...replacement, url: () => origin + '/overall-prom?aavid=123',
-        addInitScript: async (_, value) => { next.installed = value; }
+        addInitScript: async (fn, value) => { (next.installed ??= []).push([fn.name, value]); }
     };
     replacement.isClosed = () => true;
     context.emit('page', next);
     assert.equal(await tracker.recover(replacement, new AbortController().signal), next);
-    assert.equal(next.installed, marker);
+    assert.deepEqual(next.installed, [['guardDispatch', marker], ['watchNoticeOverlays', undefined]]);
     tracker.dispose();
     assert.equal(context.listenerCount('page'), 0);
 });

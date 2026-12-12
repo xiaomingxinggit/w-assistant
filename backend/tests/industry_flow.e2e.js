@@ -158,7 +158,9 @@ async function offlinePage(t, html, rankResponse) {
                 return ok(account);
             }
             assert.ok(rankResponse, '页面表格不应请求其他榜单的接口');
-            return ok(await rankResponse(url, request.headers()['x-fixture'] === 'ui'));
+            const result = await rankResponse(url, request.headers()['x-fixture'] === 'ui');
+            if (result === null) return route.fulfill({ status: 503 });
+            return ok(result);
         } catch (error) {
             failures.push(error.message);
             await route.abort();
@@ -209,10 +211,12 @@ async function runFlow(t, query, initialCategory = category) {
         const pageNo = Number(params.get('page_no'));
         if (!fromUI) {
             const expected = { ...source, ...dates(target), page_no: String(pageNo) };
+            if (!product) expected.content_type = '0';
             assert.deepEqual([...params].sort(), Object.entries(expected).sort());
             pages.push(pageNo);
+            if (!product && pageNo === 2 && pages.length === 2) return null;
         }
-        const valid = params.get('category_id') === source.category_id && (!product || !fromUI);
+        const valid = params.get('category_id') === source.category_id && !fromUI;
         return rankData(product, total, pageSize, pageNo, valid);
     });
     const result = await collectRanking({
@@ -231,14 +235,37 @@ async function runFlow(t, query, initialCategory = category) {
         actions,
         product ? ['商品榜单', initialCategory, '悬停鞋靴箱包', '悬停鞋靴', '女鞋', '近1天'] : ['商家榜单']
     );
-    assert.deepEqual(pages, product ? [1, 2, 3] : [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.deepEqual(pages, product ? [1, 2, 3] : [1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.equal(logs.filter(line => line.includes('第 2 页加载失败，正在重试 1/3')).length, product ? 0 : 1);
     assert.deepEqual(
         result.rows.map(row => [row.label, row.values[0]]),
         Array.from({ length: total }, (_, i) => [String(i + 1), (product ? '商品' : '商家') + (i + 1)])
     );
 }
 
-test('罗盘商家榜沿用近7天及三级女鞋，逐页采集到第 200 名', t => runFlow(t, { kind: 'merchant', period: '近7天' }));
+test('罗盘商家榜从商品卡切到不限，第二页 503 后只重试该页并采满 200 名', t =>
+    runFlow(t, { kind: 'merchant', period: '近7天' }));
+
+test('商家榜加载失败且未捕获请求时，点击时间选项再取原周期的不限数据', async t => {
+    const target = rankTarget({ kind: 'merchant', period: '近7天' });
+    const params = {
+        ...dates(rankTarget({ kind: 'merchant', period: '近1天' })), page_size: '20', page_no: '1', industry_id: '16', activity_id: '',
+        category_id: '1000000961', content_type: '3', rank_type: '0', brand_type: '0',
+        is_activity: 'false', pay_amt_lower: '-1', pay_amt_upper: '-1'
+    };
+    const path = '/compass_api/shop/mall/market/shop_rank';
+    const html = fixture(false, path, params).replace('if (!product) loadRank()', '') +
+        `<div class="aurora-table-wrapper"><div>加载失败 <button>刷新</button></div></div>`;
+    const { page, actions, failures } = await offlinePage(t, html, (url, fromUI) => {
+        assert.equal(url.searchParams.get('content_type'), fromUI ? '3' : '0');
+        assert.equal(url.searchParams.get('date_type'), fromUI ? '20' : '21');
+        return rankData(false, 5, 20, 1, !fromUI);
+    });
+    const result = await collectRanking({ page, target, signal: AbortSignal.timeout(7000) });
+    assert.deepEqual(failures, []);
+    assert.deepEqual(actions, ['商家榜单', '近1天']);
+    assert.equal(result.rows[0].values[0], '商家1');
+});
 
 test('Web 总控在其他选项卡也显示罗盘滑块提醒，人工完成后继续，也可直接停止', async t => {
     const target = rankTarget({ kind: 'merchant', period: '近7天' });
@@ -375,6 +402,39 @@ test('表格按罗盘显示日期校验，拒绝日期滞后的同名周期', as
     const html = boardFixture().replace('<div id="dates">', '<div id="dates"><span>2020/02/01 - 2020/02/07</span>');
     const { page } = await offlinePage(t, html);
     await assert.rejects(collectRanking({ page, target, signal: AbortSignal.timeout(7000) }), /日期/);
+});
+
+test('表格商品榜首屏空白无请求时点击其他周期再切回，采集原选周期', async t => {
+    const target = rankTarget({ kind: 'product', board: '短视频榜', period: '近7天' });
+    const html = boardFixture() + `<script>
+        document.getElementById('dates').onclick = () => {
+            if (window.blank) return refresh(1)
+            window.blank = true
+            clearTimeout(timer)
+            table.innerHTML = ''
+            table.setAttribute('aria-busy', 'false')
+        }
+    </script>`;
+    const { page, actions } = await offlinePage(t, html);
+    const result = await collectRanking({ page, target, signal: AbortSignal.timeout(8500) });
+    assert.deepEqual(actions, ['商品榜单', '短视频榜', '近7天', '近1天', '近7天', '下一页']);
+    assert.equal(result.rows[0].values[0], '短视频榜近7天女鞋1');
+});
+
+test('表格商品榜第二页加载失败后只刷新当前页', async t => {
+    const target = rankTarget({ kind: 'product', board: '短视频榜', period: '近7天' });
+    const html = boardFixture().replace('const last = number === 2', `
+        if (number === 2 && !window.failed) {
+          window.failed = true
+          table.innerHTML = '<div>加载失败<button onclick="render(2)">刷新</button></div>'
+          return
+        }
+        const last = number === 2`);
+    const { page, actions } = await offlinePage(t, html);
+    const result = await collectRanking({ page, target, signal: AbortSignal.timeout(7000) });
+    assert.equal(result.rows.length, 12);
+    assert.equal(actions.filter(name => name === '刷新').length, 1);
+    assert.equal(actions.filter(name => name === '商品榜单').length, 1);
 });
 
 test('页面未显示加载动画时，等待周期变更的在途请求再读取表格', async t => {

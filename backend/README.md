@@ -93,6 +93,10 @@ node --test backend/tests/*.test.js
 
 总榜、搜索榜、直播榜和商品卡榜分别匹配 `market_hot_sale`、`search`、`live_product` 和 `product_card_hot_v2`。先校验店铺、接口、类目和筛选。命中当前周期时直接取首页数据。已捕获其他周期的同榜请求时，在当前罗盘页重放目标日期、周期和页码。原始请求仅在本次任务内使用，不写入归档。其他五张商品榜单按可见表格翻页，核验排名、表头和结束条件。
 
+商家总榜通过 `mall/market/shop_rank` 采集，固定经营载体「不限」(`content_type=0`)。页面默认的商品卡请求 (`content_type=3`) 只用于获取参数。归档记录保留 `carrier`，旧商家记录按「商品卡」读取。
+
+未监听到有效请求时，在当前页点击另一周期，捕获后按目标周期重放。临时网络或服务错误只重试失败页。按表格采集时，若首屏空白且有其他可选周期，切换周期后切回原选周期再读表。翻页失败时只点击表格内「加载失败」旁的刷新按钮。每页最多重试 3 次，间隔依次为 0.5、1、2 秒。登录或权限异常、筛选变化和数据校验失败会直接中止。
+
 千川和行业榜单等待滑块验证时，任务状态保持 `running`，同时返回 `waitingForVerification: true`。Web 总控在所有选项卡显示提醒。用户手动验证后自动复核店铺，等待中也能通过原任务的 `/stop` 接口停止。
 
 完整榜单按采集批次写入 `backend/data/industry_rankings.db`。通过 `GET /api/industry/reports` 查询批次，`GET /api/industry/reports/{id}` 预览，追加 `/csv` 或 `/json` 下载。清空千川数据不会删除榜单。榜单采集逻辑与离线测试参考 MyTest，见[许可说明](src/collector/industry/NOTICE.txt)。

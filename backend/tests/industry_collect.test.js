@@ -22,7 +22,7 @@ const productQuery = {
 const merchantQuery = {
     category_id: '1000000961', industry_id: '16', page_size: '20', page_no: '1',
     date_type: '21', activity_id: '', begin_date: '2026/12/05 00:00:00', end_date: '2026/12/11 00:00:00',
-    brand_type: '0', rank_type: '0', content_type: '3', is_activity: 'false', pay_amt_lower: '-1', pay_amt_upper: '-1'
+    brand_type: '0', rank_type: '0', content_type: '0', is_activity: 'false', pay_amt_lower: '-1', pay_amt_upper: '-1'
 };
 const productUrl = origin + '/compass_api/shop/mall/product_rank/product_card_hot_v2?';
 const merchantUrl = origin + '/compass_api/shop/mall/market/shop_rank?';
@@ -77,6 +77,7 @@ class CompassPage extends EventEmitter {
     mainFrame() { return this; }
     url() { return this.href; }
     async bringToFront() {}
+    async addInitScript(fn) { this.initScript = fn.name; }
     async goto(url) {
         this.href = url;
         this.logins++;
@@ -127,7 +128,8 @@ class CompassPage extends EventEmitter {
     async evaluate(fn, arg) {
         const fetch = async (value, options) => {
             this.replays.push({ url: new URL(value), options });
-            return { status: 200, json: async () => this.read(new URL(value)) };
+            const url = new URL(value);
+            return { status: this.httpStatus?.(url) ?? 200, json: async () => this.read(url) };
         };
         const run = vm.runInNewContext('(' + fn + ')', { URL, location: new URL(this.href), fetch, AbortSignal });
         return run(arg);
@@ -225,10 +227,10 @@ test('其他页面、错误数据类型和过期缓存不能更改统计区间',
     assert.equal(page.replays[0].url.searchParams.get('end_date'), '2026/12/12 00:00:00');
 });
 
-test('商家总榜只接受商品卡和不限金额请求，按每页 20 条取尾页', async () => {
+test('商家总榜只接受经营载体不限和不限金额请求，按每页 20 条取尾页', async () => {
     const page = new CompassPage();
     page.open = () => {
-        for (const patch of [{ content_type: '0' }, { pay_amt_lower: '100' }, { rank_type: '1' }]) {
+        for (const patch of [{ content_type: '2' }, { pay_amt_lower: '100' }, { rank_type: '1' }]) {
             page.request(merchantUrl + new URLSearchParams({ ...merchantQuery, ...patch }), { st: 1 });
         }
     };
@@ -239,6 +241,89 @@ test('商家总榜只接受商品卡和不限金额请求，按每页 20 条取�
     assert.equal(page.replays[0].url.href, merchantUrl + new URLSearchParams({ ...merchantQuery, page_no: '2' }));
     assert.equal(result.rows.length, 21);
     assert.equal(result.rows.at(-1).values[0], '店铺21');
+});
+
+test('商家榜商品卡首屏只能做模板，重放不限的首页和后续页，保留已发布区间和指标', async () => {
+    for (const period of ['近7天', '近1天']) {
+        const page = new CompassPage();
+        const target = rankTarget({ kind: 'merchant', period }, nextDay);
+        const card = new URL(merchantUrl + new URLSearchParams({ ...merchantQuery, content_type: '3', index_selected: 'pay_amt' }));
+        assert.equal(matchesRank(card, target, 1), false);
+        page.period = '近7天';
+        page.open = () => page.request(card.href, { st: 0, data: { unselected: true } });
+        page.read = url => {
+            const n = Number(url.searchParams.get('page_no'));
+            return merchants(n, n === 1 ? 20 : 1);
+        };
+        const result = await collectRanking({ page, target, signal: AbortSignal.timeout(3500) });
+        assert.equal(result.rows.length, 21);
+        assert.deepEqual(page.periods, []);
+        assert.deepEqual(page.replays.map(({ url }) => url.searchParams.get('page_no')), ['1', '2']);
+        for (const { url } of page.replays) {
+            assert.equal(url.searchParams.get('content_type'), '0');
+            assert.equal(url.searchParams.get('date_type'), period === '近7天' ? '21' : '20');
+            assert.equal(url.searchParams.get('end_date'), '2026/12/11 00:00:00');
+            assert.equal(url.searchParams.get('index_selected'), 'pay_amt');
+        }
+    }
+});
+
+test('商品卡加载失败仍可用模板取最新近1天，不消耗不限榜的重试次数', async () => {
+    const target = rankTarget({ kind: 'merchant', period: '近1天' }, nextDay);
+    const page = new CompassPage();
+    page.period = '近7天';
+    page.open = () => {
+        page.request(rangeUrl, { st: 0, data: { max_date: 1796918400 } });
+        page.request(merchantUrl + new URLSearchParams({ ...merchantQuery, content_type: '3' }), { st: 1 });
+    };
+    page.read = url => {
+        const n = Number(url.searchParams.get('page_no'));
+        return merchants(n, n === 1 ? 20 : 1);
+    };
+    const messages = [];
+    const result = await collectRanking({ page, target, progress: line => messages.push(line) });
+    assert.equal(result.rows.length, 21);
+    assert.equal(messages.some(line => line.includes('重试')), false);
+    assert.deepEqual(page.replays.map(({ url }) => url.searchParams.get('page_no')), ['1', '2']);
+    for (const { url } of page.replays) {
+        assert.equal(url.searchParams.get('date_type'), '20');
+        assert.equal(url.searchParams.get('content_type'), '0');
+        assert.equal(url.searchParams.get('begin_date'), '2026/12/11 00:00:00');
+        assert.equal(url.searchParams.get('end_date'), '2026/12/11 00:00:00');
+    }
+});
+
+test('昨日榜未发布时用已确认的最新日期重新请求，旧日期的错误不阻止采集', async () => {
+    const page = new CompassPage();
+    const target = rankTarget({ kind: 'merchant', period: '近1天' }, nextDay);
+    page.period = '近1天';
+    page.open = () => {
+        page.request(rangeUrl, { st: 0, data: { max_date: 1796918400 } });
+        page.request(merchantUrl + new URLSearchParams({
+            ...merchantQuery, date_type: '20', begin_date: '2026/12/12 00:00:00', end_date: '2026/12/12 00:00:00'
+        }), { st: 100008 });
+    };
+    page.read = url => {
+        const n = Number(url.searchParams.get('page_no'));
+        return merchants(n, n === 1 ? 20 : 1);
+    };
+    const result = await collectRanking({ page, target });
+    assert.equal(result.rows.length, 21);
+    assert.equal(page.replays[0].url.searchParams.get('end_date'), '2026/12/11 00:00:00');
+});
+
+test('同一接口先返回商品卡再返回不限，直接用不限首屏，不混用另一载体的响应', async () => {
+    const page = new CompassPage();
+    page.period = '近7天';
+    page.open = () => {
+        page.request(merchantUrl + new URLSearchParams({ ...merchantQuery, content_type: '3' }), { st: 0, data: {} });
+        page.request(merchantUrl + new URLSearchParams(merchantQuery), merchants(1, 20));
+    };
+    page.read = () => merchants(2, 1);
+    const result = await collectRanking({ page, target: merchant });
+    assert.equal(result.rows.length, 21);
+    assert.equal(page.replays.length, 1);
+    assert.equal(page.replays[0].url.searchParams.get('content_type'), '0');
 });
 
 test('首屏未发请求才切换备用周期，只用模板重取目标日期', async t => {
@@ -255,6 +340,19 @@ test('首屏未发请求才切换备用周期，只用模板重取目标日期',
     assert.deepEqual(page.periods, ['近1天']);
     assert.equal(page.replays[0].url.href, productUrl + new URLSearchParams(productQuery));
     assert.equal(result.rows.length, 1);
+});
+
+test('商家近1天连续未监听到请求，只在当前页面来回切换时间重试三次', async t => {
+    let clock = now;
+    t.mock.method(Date, 'now', () => (clock += 3000));
+    const page = new CompassPage();
+    const target = rankTarget({ kind: 'merchant', period: '近1天' }, now);
+    page.period = '近1天';
+    page.open = () => {};
+    await assert.rejects(collectRanking({ page, target, signal: AbortSignal.timeout(7500) }), /第 1 页.*3 次/);
+    assert.deepEqual(page.periods, ['近7天', '近1天', '近7天']);
+    assert.equal(page.logins, 1);
+    assert.equal(page.replays.length, 0);
 });
 
 test('进入页面时已有同榜近7天请求，直接重放实时首页和后续页，不点击周期', async () => {
@@ -286,7 +384,7 @@ test('站点更新滞后时允许用同榜昨日模板重放，绝不直接保�
     assert.deepEqual(Object.fromEntries(page.replays[0].url.searchParams), productQuery);
 });
 
-test('首屏匹配的请求已发出，慢响应与失败均不启用备用周期', async t => {
+test('首屏匹配的请求已发出，慢响应和无权限均不启用备用周期', async t => {
     let clock = now;
     t.mock.method(Date, 'now', () => (clock += 3000));
     const page = new CompassPage();
@@ -294,7 +392,7 @@ test('首屏匹配的请求已发出，慢响应与失败均不启用备用周�
     page.open = () => page.request(url, new Promise(resolve => setTimeout(() => resolve(products(1, 1)), 230)));
     const result = await collectRanking({ page, target: product });
     assert.equal(result.rows.length, 1);
-    for (const [body, status] of [[{ st: 1, msg: 'PRIVATE' }, 200], [products(), 500]]) {
+    for (const [body, status] of [[{ st: 100008, msg: 'PRIVATE' }, 200], [products(), 403]]) {
         page.open = () => page.request(url, body, status);
         await assert.rejects(collectRanking({ page, target: product }), safeError);
     }
@@ -303,6 +401,76 @@ test('首屏匹配的请求已发出，慢响应与失败均不启用备用周�
     assert.equal(page.listenerCount('request'), 0);
 });
 
+test('商家榜首屏加载失败后只重试当前页，第三次成功时继续翻页，不重新登录', async () => {
+    const page = new CompassPage();
+    const url = merchantUrl + new URLSearchParams(merchantQuery);
+    page.period = '近7天';
+    page.open = () => page.request(url, { st: 1, msg: 'PRIVATE' });
+    page.httpStatus = () => page.replays.length === 1 ? 503 : 200;
+    page.read = query => {
+        if (page.replays.length === 2) throw new Error('PRIVATE');
+        const n = Number(query.searchParams.get('page_no'));
+        return merchants(n, n === 1 ? 20 : 1);
+    };
+    const messages = [];
+    const result = await collectRanking({ page, target: merchant, progress: text => messages.push(text) });
+    assert.equal(result.rows.length, 21);
+    assert.equal(page.logins, 1);
+    assert.deepEqual(page.periods, []);
+    assert.deepEqual(page.replays.map(entry => entry.url.href), [url, url, url, url.replace('page_no=1', 'page_no=2')]);
+    assert.deepEqual(messages.filter(text => text.includes('重试')).map(text => text.match(/\d\/3/)[0]), ['1/3', '2/3', '3/3']);
+    assert.doesNotMatch(JSON.stringify(messages), /PRIVATE/);
+});
+
+test('商品榜第 2 页持续失败最多重试三次，保留页码，不重采第一页', async () => {
+    const page = new CompassPage();
+    page.httpStatus = () => 502;
+    await assert.rejects(collectRanking({ page, target: product }), /第 2 页.*3 次/);
+    assert.equal(page.logins, 1);
+    assert.equal(page.replays.length, 4);
+    assert.ok(page.replays.every(({ url }) => url.searchParams.get('page_no') === '2'));
+    assert.equal(page.listenerCount('request'), 0);
+});
+
+test('同筛选首屏第二次响应成功时优先采用它的参数，迟到的失败不覆盖成功', async () => {
+    for (const first of [Promise.resolve({ st: 1 }), delay(500, { st: 1 })]) {
+        const page = new CompassPage();
+        const url = productUrl + new URLSearchParams(productQuery);
+        page.open = () => {
+            page.request(url, first);
+            setTimeout(() => page.request(url + '&sample=second', products()), 80);
+        };
+        const result = await collectRanking({ page, target: product });
+        assert.equal(result.rows.length, 11);
+        assert.equal(page.replays.length, 1);
+        assert.equal(page.replays[0].url.searchParams.get('sample'), 'second');
+    }
+});
+
+test('同筛选后发请求先失败时等待另一条在途的成功响应', async () => {
+    const page = new CompassPage();
+    const url = productUrl + new URLSearchParams(productQuery);
+    page.open = () => {
+        page.request(url, delay(1100, products(1, 1)));
+        page.request(url + '&sample=second', null, 503);
+    };
+    page.read = () => products(1, 1);
+    const result = await collectRanking({ page, target: product });
+    assert.equal(result.rows.length, 1);
+    assert.equal(page.replays.length, 0);
+});
+
+test('重试等待时停止立即中断，不再产生请求', async () => {
+    const page = new CompassPage();
+    const controller = new AbortController();
+    page.open = () => page.request(productUrl + new URLSearchParams(productQuery), null, 500);
+    const task = collectRanking({ page, target: product, signal: controller.signal, progress(text) {
+        if (text.includes('重试')) controller.abort();
+    } });
+    await assert.rejects(task, { name: 'AbortError' });
+    assert.equal(page.replays.length, 0);
+    assert.equal(page.listenerCount('request'), 0);
+});
 test('店名和账户 ID 必须匹配授权店铺，页面出错不透出动态参数', async () => {
     const page = new CompassPage();
     await assert.rejects(collectWithDefaults({ page, target: product }), safeError);
@@ -487,6 +655,7 @@ test('人工验证结束后复核页面，再取当前页，不重复首屏', as
     assert.ok(messages.some(message => /滑块验证码.*Chrome/.test(message)));
     assert.deepEqual(changes, [true, false]);
     assert.equal(page.logins, 1);
+    assert.equal(page.initScript, 'watchNoticeOverlays');
     assert.equal(page.replays.length, 2);
 });
 

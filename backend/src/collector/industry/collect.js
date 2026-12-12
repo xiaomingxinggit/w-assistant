@@ -2,9 +2,12 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { ReportError } = require('../qianchuan-browser/network');
 const { decodeRankPage, observedTarget, rankingCategory, matchesAccount } = require('./report');
 const { collectProductTable, previousTable } = require('./product-table');
+const { watchNoticeOverlays } = require('../notice-overlays');
 
 const origin = 'https://compass.jinritemai.com';
 const accountPath = '/ecomauth/loginv1/get_account_info';
+const retryDelays = [500, 1000, 2000];
+class RankLoadError extends ReportError {}
 const productRanges = {
     总榜: 'multi_product_rank', 商品卡榜: 'multi_product_rank',
     搜索榜: 'search_product_rank', 直播榜: 'multi_product_live_rank',
@@ -48,7 +51,7 @@ function matchesRank(url, target, pageNo) {
             category_id: '1000000957,1000000961', brand_type: '-1',
             price_bin: params.get('price_bin') === '不限' ? '不限' : '', search_info: '', ...source.filters
         } : {
-            category_id: '1000000961', rank_type: '0', content_type: '3', brand_type: '0',
+            category_id: '1000000961', rank_type: '0', content_type: '0', brand_type: '0',
             is_activity: 'false', pay_amt_lower: '-1', pay_amt_upper: '-1'
         }
     };
@@ -58,24 +61,30 @@ function matchesRank(url, target, pageNo) {
 function templatePeriod(url, target) {
     const params = url.searchParams;
     const observed = observedTarget(target, params.get('date_type'), params.get('end_date'));
+    // 商家榜默认打开商品卡。它只能提供请求模板，不能当作不限载体的榜单。
+    if (target.kind === 'merchant' && params.get('content_type') === '3' && params.getAll('content_type').length === 1) {
+        url = new URL(url);
+        url.searchParams.set('content_type', '0');
+    }
     return observed && matchesRank(url, observed, 1) ? observed.period : null;
 }
 
 async function readPage({ href, path }) {
-    if (new URL(href).origin !== location.origin || location.pathname !== path) return null;
+    if (new URL(href).origin !== location.origin || location.pathname !== path) return { status: 400 };
     const response = await fetch(href, {
         method: 'GET', mode: 'same-origin', credentials: 'same-origin',
         redirect: 'error', signal: AbortSignal.timeout(25000)
     });
-    return response.status === 200 ? response.json() : null;
+    return { status: response.status, body: response.status === 200 ? await response.json() : null };
 }
 
-async function responseBody(request) {
+async function responseResult(request) {
     try {
         const response = await request.response();
-        if (response?.status() === 200) return await response.json();
+        const status = response?.status() ?? 0;
+        return { status, body: status === 200 ? await response.json() : null };
     } catch {}
-    return null;
+    return { status: 0, body: null };
 }
 
 async function collectRanking({ page, target, signal, progress = () => {}, onRange = () => {} }, shopIdHashes) {
@@ -83,6 +92,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
     const pageSize = product ? 10 : 20;
     const path = '/shop/chance/merchandise-' + (product ? 'product' : 'shop') + '-rank';
     const board = product ? target.board : '总榜';
+    const alternate = target.period === '近1天' ? '近7天' : '近1天';
     const useTable = product && !Object.hasOwn(productSources, board);
     const rangeType = product ? productRanges[board] : 'market_shop_rank_abnormal_gmv';
     const header = page.locator('#compass-shop-header .ecom-dropdown-trigger');
@@ -92,6 +102,10 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
     const pendingTables = new Set();
     const requestEnded = request => pendingTables.delete(request);
     const captcha = page.locator('#captcha_container:visible, iframe[src*="captcha"]:visible').first();
+    const refresh = page.locator('.aurora-table-wrapper, .ant-table-wrapper, .aurora-table, .ant-table, table')
+        .getByText(/^\s*加载失败\s*刷新\s*$/).getByText('刷新', { exact: true }).filter({ visible: true });
+    const canRefresh = async () => await refresh.count() === 1;
+    const retries = new Map();
     const text = (control, name) => control.getByText(name, { exact: true });
     const active = name => selected.filter({ hasText: new RegExp('^\\s*' + name + '\\s*$') });
     const verification = new Error();
@@ -109,18 +123,54 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         if (await captcha.isVisible()) throw verification;
     }
 
-    async function confirmResponse(body) {
-        if (body?.st === 0) return;
-        // 失败响应可能早于页面挂载验证码。成功、数据异常和筛选不匹配都无需额外等候。
-        const deadline = Date.now() + 600;
-        do {
+    async function confirmResponse({ body, status, failedAt = Date.now() }, templateOnly = false) {
+        if (body?.st === 0) return body;
+        // 失败响应可能早于页面挂载验证码。
+        while (Date.now() - failedAt < 600) {
             await delay(75, null, { signal });
             await ready();
-        } while (Date.now() < deadline);
-        if (body?.st === 100008 && stage === 'response') {
+        }
+        if (stage !== 'response') throw new ReportError(messages[stage]);
+        if (!templateOnly && body?.st === 100008) {
             throw new ReportError('罗盘未返回所选日期的榜单，请稍后重试');
         }
-        throw new ReportError(messages[stage]);
+        if ([401, 403].includes(status) || [401, 403].includes(body?.st) || /登录|无权限|未授权|没有权限/.test(body?.msg)) {
+            throw new ReportError('请在 Chrome 检查罗盘登录和榜单权限');
+        }
+        if (status && status !== 200 && status < 500 && ![408, 429].includes(status)) throw new ReportError(messages.response);
+        if (!templateOnly) throw new RankLoadError(messages.response);
+    }
+
+    async function waitToRetry(pageNo, period) {
+        await ready();
+        const count = retries.get(pageNo) ?? 0;
+        if (count >= retryDelays.length) {
+            throw new ReportError('第 ' + pageNo + ' 页加载失败，已重试 ' + count + ' 次，请稍后再试');
+        }
+        retries.set(pageNo, count + 1);
+        const message = period ? '未监听到榜单请求，正在切换到' + period : '第 ' + pageNo + ' 页加载失败，正在';
+        progress(message + '重试 ' + (count + 1) + '/' + retryDelays.length);
+        await delay(retryDelays[count], null, { signal });
+        await ready();
+    }
+
+    async function retryTable(pageNo, idle) {
+        const failed = await canRefresh();
+        const switchPeriod = pageNo === 1 && (idle || failed) && board !== '实时爆品挖掘榜' &&
+            await text(page.locator('.aurora-tabs-tab:visible'), alternate).isVisible();
+        if (!switchPeriod && !failed) return false;
+        await waitToRetry(pageNo);
+        await confirmFilters();
+        if (pendingTables.size) return false;
+        if (switchPeriod) {
+            // 表格榜读取可见行，必须切回原周期再读。
+            await choosePeriod(alternate);
+            await confirmFilters();
+            await choosePeriod(target.period);
+            await confirmFilters();
+            stage = 'data';
+        } else if (await canRefresh()) await click(refresh);
+        return true;
     }
 
     async function withVerification(action) {
@@ -171,35 +221,41 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         if (request.method() !== 'GET') return;
         if (target.period !== '实时' && rangeType && url.pathname === '/compass_api/config_center/data_range_v2' &&
             url.searchParams.get('path') === path && url.searchParams.get('data_type') === rangeType) {
-            const response = await responseBody(request);
+            const { body: response } = await responseResult(request);
             const seconds = response?.data?.max_date;
             if (response?.st === 0 && Number.isSafeInteger(seconds) && seconds > 0 && seconds < 1e10) {
                 maxDate = new Date((seconds + 8 * 3600) * 1000).toISOString().slice(0, 10);
             }
             return;
         }
-        const current = watching && !watching.url && watching.match(url) ? watching : null;
-        if (current) current.url = url;
         if (url.pathname !== accountPath) {
-            if (current) current.body = await responseBody(request);
-            else if (watching?.allowFallback && !watching.url && !watching.template) {
-                const period = templatePeriod(url, target);
-                if (period) {
-                    const template = watching.template = { url, period };
-                    template.body = await responseBody(request);
-                    template.ok = template.body?.st === 0;
-                }
-            }
+            const current = watching;
+            if (!current) return;
+            const direct = current.match(url);
+            const period = !direct && current.allowFallback && templatePeriod(url, target);
+            if (!direct && !period) return;
+            const slot = direct ? 'direct' : 'template';
+            if (current[slot]?.ok) return;
+            const entry = current[slot] = { url, period };
+            current.pending[slot]++;
+            const result = await responseResult(request);
+            current.pending[slot]--;
+            if (watching !== current || current[slot]?.ok) return;
+            Object.assign(entry, result, { ok: result.body?.st === 0 });
+            if (entry.ok) current[slot] = entry;
+            else entry.failedAt = Date.now();
             return;
         }
 
+        const current = watching && !watching.url && watching.match(url) ? watching : null;
+        if (current) current.url = url;
         // 页面可能并发刷新账户，且后发的账户响应可能先于首个登录响应返回。
         if (pendingAccounts >= 32) {
             accountFailure = messages.login;
             return;
         }
         pendingAccounts++;
-        const body = await responseBody(request);
+        const { body } = await responseResult(request);
         pendingAccounts--;
         if (current) current.body = body;
         if (body?.st !== 0) {
@@ -214,7 +270,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
     }
 
     async function observe(match, action, allowFallback = false) {
-        const current = watching = { match, allowFallback };
+        const current = watching = { match, allowFallback, pending: { direct: 0, template: 0 } };
         try {
             await action();
             const start = Date.now();
@@ -222,14 +278,21 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
                 await ready();
                 const { url, body } = current;
                 if (body !== undefined) {
-                    await confirmResponse(body);
+                    await confirmResponse({ body });
                     return { url, body };
                 }
-                if (!url && current.template?.ok) return { ...current.template, replay: true };
-                // 页面缓存可能不发请求。已发出的慢请求或失败请求不能用备用周期替代。
+                // 给页面自行补发的请求留出时间，成功响应必须与自己的 URL 一起使用。
                 const elapsed = Date.now() - start;
-                if (allowFallback && !url && elapsed >= 2600 && (!current.template || current.template.ok === false)) return null;
-                if (elapsed >= 30000) throw new ReportError(messages[stage]);
+                const slot = current.direct ? 'direct' : 'template';
+                const entry = current[slot];
+                if (entry) {
+                    if (entry.ok || elapsed >= 30000 || (!current.pending[slot] && Date.now() - entry.failedAt >= 600)) return entry;
+                } else if (allowFallback && (elapsed >= 2600 || (elapsed >= 600 && await canRefresh()))) {
+                    throw new RankLoadError(messages.response);
+                }
+                if (elapsed >= 30000) {
+                    throw new ReportError(messages[stage]);
+                }
                 await delay(150, null, { signal });
             }
         } finally {
@@ -313,13 +376,13 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         // 刚打开的榜单可能先渲染控件、后发起首屏查询。
         if (watching?.allowFallback && !await active(target.period).isVisible()) {
             const deadline = Date.now() + 500;
-            while (!watching.url && !watching.template && Date.now() < deadline) {
+            while (!watching.direct && !watching.template && Date.now() < deadline) {
                 await delay(50, null, { signal });
                 await ready();
             }
         }
         const template = watching?.template;
-        if (template && !watching.url && template.ok !== false && await active(template.period).isVisible()) {
+        if (template && !watching.direct && await active(template.period).isVisible()) {
             shown = template.period;
             stage = 'response';
             return;
@@ -354,28 +417,22 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         onRange({ from: target.from, to: target.to });
     }
 
-    async function firstPage() {
-        await enter();
-        const direct = await observe(url => matchesRank(url, target, 1), openBoard, true);
+    async function firstPage(period) {
+        source = null;
+        let action = openBoard;
+        if (period) {
+            await confirmFilters();
+            action = () => choosePeriod(period);
+        } else await enter();
+        const template = await observe(url => matchesRank(url, target, 1), action, true);
         await confirmFilters();
-        if (direct && !direct.replay) {
-            source = direct.url;
-            return direct.body;
-        }
-        let template = direct;
-        if (!template) {
-            const period = target.period === '近1天' ? '近7天' : '近1天';
-            progress('正在切换到' + period + '获取榜单请求');
-            template = await observe(url => templatePeriod(url, target) === period, () => choosePeriod(period));
-        }
-        usePublishedDates(template.url);
-        if (matchesRank(template.url, target, 1)) {
-            source = template.url;
-            return template.body;
-        }
-        progress('正在重放' + target.period + '榜单请求');
+        usePublishedDates(template.ok ? template.url : null);
         source = new URL(template.url);
+        if (matchesRank(source, target, 1)) return confirmResponse(template);
         for (const [key, value] of Object.entries(dateFields(target))) source.searchParams.set(key, value);
+        if (!product) source.searchParams.set('content_type', '0');
+        if (!template.ok) await confirmResponse(template, true);
+        progress('正在重放' + target.period + '榜单请求');
         return replay(1);
     }
 
@@ -385,17 +442,32 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         const url = new URL(source);
         url.searchParams.set('page_no', String(pageNo));
         if (!matchesRank(url, target, pageNo)) throw new ReportError(messages.response);
-        const body = await page.evaluate(readPage, { href: url.href, path }).catch(() => null);
+        const result = await page.evaluate(readPage, { href: url.href, path }).catch(() => ({ status: 0 }));
         await confirmFilters();
-        await confirmResponse(body);
-        return body;
+        return confirmResponse(result);
+    }
+
+    async function loadPage(pageNo) {
+        return withVerification(async () => {
+            let load = pageNo === 1 ? firstPage : () => replay(pageNo);
+            for (;;) {
+                try {
+                    return await load();
+                } catch (error) {
+                    if (!(error instanceof RankLoadError)) throw error;
+                    const period = !source && (shown === target.period ? alternate : target.period);
+                    await waitToRetry(pageNo, period);
+                    load = source ? () => replay(pageNo) : () => firstPage(period);
+                }
+            }
+        });
     }
 
     async function collectPages() {
         const rows = [], ids = new Set();
         let first, firstSchema;
         for (let pageNo = 1; !first || rows.length < first.total; pageNo++) {
-            const body = await withVerification(pageNo === 1 ? firstPage : () => replay(pageNo));
+            const body = await loadPage(pageNo);
             checkOpen();
             stage = 'data';
             const part = decodeRankPage(target.kind, body, pageNo, pageSize, target.board);
@@ -424,7 +496,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         await openBoard();
         usePublishedDates();
         stage = 'data';
-        return collectProductTable({ page, target, progress, signal, confirmFilters, previous, pendingTables });
+        return collectProductTable({ page, target, progress, signal, confirmFilters, previous, pendingTables, retryTable });
     }
 
     page.on('request', capture);
@@ -433,6 +505,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         page.on('requestfailed', requestEnded);
     }
     try {
+        await page.addInitScript(watchNoticeOverlays);
         const result = useTable ? await withVerification(collectVisibleBoard) : await collectPages();
         const deadline = Date.now() + 5000;
         while (pendingAccounts) {

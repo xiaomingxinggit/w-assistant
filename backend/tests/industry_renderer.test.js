@@ -280,6 +280,34 @@ test('each ranking remembers its period and only explicit collection submits a j
     assert.equal(get('industryStatus').textContent, '');
 });
 
+test('商家榜固定经营载体不限，旧商品卡记录和新记录可分别预览和导出', async () => {
+    const all = { ...merchant, id: 'all', carrier: '不限', shop: '全部店铺' };
+    const { get, click, change } = await dashboard(url => {
+        if (url === collection) return idle;
+        if (url === reports) return { reports: [summary(all), summary(merchant), summary(product)] };
+        return url.endsWith('/all') ? all : merchant;
+    });
+    assert.ok(read('index.html').includes('经营载体 不限'));
+    assert.ok(get('industryCarrier').hidden);
+    await click('industryMerchant');
+    assert.equal(get('industryCarrier').hidden, false);
+    const history = get('industryHistory');
+    assert.deepEqual(history.children.map(item => item.value), ['all', 'm']);
+    assert.match(history.children[0].textContent, /近7天 +不限$/);
+    assert.match(history.children[1].textContent, /近7天 +商品卡$/);
+    assert.match(get('industrySummary').textContent, /全部店铺/);
+    assert.equal(get('industryCsv').href, reports + '/all/csv');
+    await change('industryHistory', 'm');
+    assert.ok(get('industrySummary').textContent.includes(merchant.shop));
+    assert.equal(get('industryJson').href, reports + '/m/json');
+    await click('industryProduct');
+    assert.ok(get('industryCarrier').hidden);
+    await change('industryBoard', '商品卡榜');
+    assert.match(history.children[0].textContent, /实时$/);
+    await click('industryMerchant');
+    assert.equal(history.value, 'm');
+});
+
 test('商家榜采集完成后保留罗盘实际统计日期，切换周期不沿用上一任务区间', async () => {
     let task = { ...running, job: { ...job, period: '近1天', from: '2026-12-30', to: '2026-12-30', requestedTo: '2026-12-31' } };
     const { get, tick, change } = await dashboard(url => url === reports ? { reports: [] } : task);

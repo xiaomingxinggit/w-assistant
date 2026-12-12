@@ -108,7 +108,7 @@ function fixture(t, options = {}) {
         browser.mainFrame = () => browser;
         browser.isClosed = () => Boolean(browser.closed);
         browser.close = async () => { browser.closed = true; };
-        browser.addInitScript = async fn => { browser.guard = fn.name; };
+        browser.addInitScript = async fn => { (browser.guards ??= []).push(fn.name); };
         browser.goto = async href => {
             assert.equal(href, origin + '/overall-prom?aavid=' + account);
             options.beforeNavigation?.(browser, native);
@@ -118,6 +118,7 @@ function fixture(t, options = {}) {
         const window = { getComputedStyle };
         const sandbox = vm.createContext({
             window, top: window, getComputedStyle, document, URL, AbortSignal, Request,
+            MutationObserver: class { observe() {} },
             HTMLIFrameElement: class { set src(value) { this.address = value; } },
             async fetch(request) {
                 const { url } = request;
@@ -353,8 +354,8 @@ test('only the detail popup is used and closed when an unrelated tab also opens'
     const { performance } = await f.run();
     assert.equal(performance.rows.length, 1);
     assert.equal(f.unrelated.isClosed(), false);
-    assert.equal(f.unrelated.guard, undefined);
-    assert.equal(f.detail.guard, 'guardDispatch');
+    assert.equal(f.unrelated.guards, undefined);
+    assert.deepEqual(f.detail.guards, ['guardDispatch', 'watchNoticeOverlays']);
     assert.equal(f.detail.isClosed(), true);
 });
 
