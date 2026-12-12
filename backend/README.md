@@ -115,6 +115,10 @@ node --test backend/tests/*.test.js
 npm run build:win
 ```
 
+默认便携版优先缩短启动时间。EXE 以未压缩方式保存运行文件，每次启动直接释放到独立临时目录，退出时清理。若需减小下载体积，可在 `backend` 目录改用 `npm run build:win -- --config.compression=normal`，启动时会多一次解压。
+
+桌面包只收录业绩页用到的三个浏览器脚本、对应包信息和依赖许可文件。新增运行时依赖或更换 `src/presentation/performance.js` 中的脚本时，请同步更新 `package.json` 的 `build.files`，并在打包后的桌面端验证业绩汇总。
+
 打包会在 `backend/dist` 生成 Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 和对应的校验清单 `portable-update.json`。从 v1.1.1 起，「检测更新」通过 GitHub 正式发布页查询版本。发现新版时，客户端按该版本的清单校验下载文件的大小和 SHA-256，再提示重启更新。应用也会在启动后及运行期间每小时检查更新。
 
 如果 v1.0.0 或 v1.1.0 提示 GitHub 限流，可从发布页下载最新 EXE，退出旧版后替换原文件。 [最新正式版](https://github.com/xiaomingxinggit/w-assistant/releases/latest)

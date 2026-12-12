@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const rendererPath = path.resolve(__dirname, '../src/presentation/renderer/index.html');
 
-function loadRendererRuntime() {
+function loadRendererRuntime(elements = {}) {
     const html = fs.readFileSync(rendererPath, 'utf8');
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     const tableBody = { addEventListener() {} };
@@ -14,7 +14,7 @@ function loadRendererRuntime() {
         document: {
             documentElement: { setAttribute() {} },
             getElementById(id) {
-                return id === 'tableBody' ? tableBody : null;
+                return id === 'tableBody' ? tableBody : elements[id] ?? null;
             },
             querySelectorAll() {
                 return [];
@@ -37,6 +37,67 @@ function loadRendererRuntime() {
     vm.runInContext(scripts.at(-1)[1], context);
     return context;
 }
+
+function loadLiveTable(...roomIds) {
+    const elements = { emptyView: { style: {} }, tableCard: { style: {} }, activeCountLabel: {}, toggleAllBtn: {} };
+    for (const id of roomIds) {
+        elements['row-' + id] = { classList: { add() {}, remove() {} } };
+        elements['card-' + id] = { classList: { add() {}, remove() {} }, innerHTML: '' };
+    }
+    const runtime = loadRendererRuntime(elements);
+    return { runtime, table: runtime.document.getElementById('tableBody'), elements };
+}
+
+test('collapsed rooms skip product data and render the latest snapshot immediately on expansion', () => {
+    const { runtime, table, elements } = loadLiveTable('a');
+    let reads = 0;
+    runtime.updateTable([{
+        roomId: 'a',
+        get productList() {
+            reads++;
+            return { products: [{ productName: '旧商品' }] };
+        }
+    }]);
+    assert.equal(reads, 0);
+    runtime.updateTable([{ roomId: 'a', productList: { products: [
+        { productName: '新商品', product_pay_amount_yuan: 1234.5, product_show_users_count: 12345, product_click_users_count: 0 }
+    ] } }]);
+    assert.doesNotMatch(table.innerHTML, /product-subtable|新商品/);
+
+    runtime.toggleRoom('a');
+    const card = elements['card-a'];
+    assert.match(card.innerHTML, /新商品[\s\S]*¥1,234\.50[\s\S]*>12,345<[\s\S]*>0</);
+    assert.doesNotMatch(card.innerHTML, /旧商品/);
+    runtime.toggleRoom('a');
+    assert.doesNotMatch(card.innerHTML, /product-subtable/);
+});
+
+test('expand all restores each room’s sort order, fallback product and empty state', () => {
+    const { runtime, table, elements } = loadLiveTable('a', 'b', 'c');
+    const rooms = [
+        { roomId: 'a', productList: { products: [
+            { productName: '高价', product_pay_amount_yuan: 20 },
+            { productName: '低价', product_pay_amount_yuan: 10 }
+        ] } },
+        { roomId: 'b', explainingProduct: { productName: '正在讲解', recentFiveMinClickCount: 2345 } },
+        { roomId: 'c' }
+    ];
+    runtime.updateTable(rooms);
+    runtime.toggleRoom('a');
+    runtime.setProductSort('a', 'product_pay_amount_yuan');
+    runtime.toggleRoom('a');
+    runtime.updateTable(rooms);
+    assert.doesNotMatch(table.innerHTML, /product-subtable/);
+    runtime.toggleAllRooms();
+    assert.match(elements['card-a'].innerHTML, /低价[\s\S]*高价/);
+    assert.match(elements['card-b'].innerHTML, /正在讲解[\s\S]*>2,345</);
+    assert.match(elements['card-c'].innerHTML, /暂无商品数据/);
+
+    runtime.updateTable([{ roomId: 'a', explainingProduct: { productName: '更新后' } }]);
+    assert.match(table.innerHTML, /更新后/);
+    runtime.toggleAllRooms();
+    assert.doesNotMatch(elements['card-a'].innerHTML, /product-subtable/);
+});
 
 test('product rows use their own hourly collection timestamp', () => {
     const html = fs.readFileSync(rendererPath, 'utf8');

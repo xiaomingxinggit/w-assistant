@@ -1,6 +1,6 @@
 {
   "name": "w-assistant",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "抖音直播多房间实时监控本地总控客户端 (Electron + Node.js)",
   "main": "src/presentation/main.js",
   "scripts": {
@@ -25,14 +25,25 @@
   "build": {
     "appId": "com.livestreaming.monitoring",
     "productName": "w-小助手",
+    "compression": "store",
     "files": [
       "src/**/*",
       "package.json",
       "!data/**/*",
-      "!tests/**/*"
+      "!tests/**/*",
+      "!node_modules/**/*",
+      "node_modules/**/{LICENSE*,NOTICE*}",
+      "node_modules/{echarts,exceljs,xlsx-js-style}/package.json",
+      "node_modules/echarts/dist/echarts.min.js",
+      "node_modules/exceljs/dist/exceljs.min.js",
+      "node_modules/xlsx-js-style/dist/xlsx.bundle.js"
     ],
     "directories": {
       "output": "dist"
+    },
+    "portable": {
+      "useZip": true,
+      "unpackDirName": true
     },
     "win": {
       "artifactName": "w-assistant-${version}-win-${arch}.${ext}",
