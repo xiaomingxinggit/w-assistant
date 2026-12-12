@@ -18,6 +18,10 @@
     box-shadow: var(--card-shadow), 0 22px 72px rgb(11 18 33 / 20%);
 }
 
+#settingsDialog {
+    height: 640px;
+}
+
 .app-settings[open] {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
@@ -127,11 +131,31 @@
     display: flex;
     align-items: center;
     gap: 9px;
+    width: 100%;
     min-height: 37px;
     padding: 0 12px;
-    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    font: inherit;
+    font-weight: 600;
+    background: transparent;
+    border: 1px solid transparent;
     border-radius: 12px;
+    cursor: pointer;
+    transition: transform 160ms var(--ease-spring);
+}
+
+.settings-category + .settings-category {
+    margin-top: 5px;
+}
+
+.settings-category:hover {
+    background: var(--row-hover);
+}
+
+.settings-category[aria-current="page"] {
+    border: 1px solid var(--border-subtle);
     background: var(--accent-blue-subtle);
+    color: var(--text-main);
     font-weight: 650;
 }
 
@@ -260,6 +284,15 @@
     font: 13px/1.4 var(--font-body);
 }
 
+#playwrightPairing {
+    flex: none;
+    font-weight: 600;
+}
+
+#playwrightTokenHelp {
+    line-height: 1.65;
+}
+
 .settings-field input::placeholder {
     color: var(--text-muted);
     opacity: 1;
@@ -376,7 +409,10 @@
 
     .settings-category {
         display: inline-flex;
+        width: auto;
     }
+
+    .settings-category + .settings-category { margin-top: 0; }
 
     .settings-header,
     .settings-content,
@@ -424,7 +460,8 @@
     gap: 12px;
 }
 
-.command-fields select {
+.command-fields select,
+.collection-dialog select {
     min-width: 0;
     width: 100%;
     min-height: 38px;
@@ -437,7 +474,8 @@
     text-overflow: ellipsis;
 }
 
-[data-theme="dark"] .command-fields select {
+[data-theme="dark"] .command-fields select,
+[data-theme="dark"] .collection-dialog :is(input, select) {
     color-scheme: dark;
 }
 
@@ -476,4 +514,140 @@
 
 @media (max-width: 490px) {
     .command-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+header.top-bar:has(#verificationNotice:not([hidden])) { border-radius: 24px; }
+
+#verificationNotice {
+    flex: 1 0 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 4px;
+    padding: 11px 14px;
+    border: 1px solid var(--cart-tag-border);
+    border-radius: 16px;
+    background: var(--cart-tag-bg);
+    box-shadow: inset 0 1px var(--glass-rim);
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+#verificationNotice svg { flex: none; color: var(--gpm-color); }
+#verificationNotice p { font-size: 13px; }
+#verificationStop { margin-left: auto; }
+#verificationStop:disabled { opacity: .55; cursor: default; }
+
+.qianchuan-filters .collection-entry,
+#performancePanel .collection-entry {
+    min-height: 31px;
+    padding: 5px 14px;
+    border: 1px solid var(--accent-blue);
+    border-radius: 999px;
+    color: var(--accent-blue);
+    background: var(--accent-blue-subtle);
+    box-shadow: inset 0 1px 0 var(--glass-rim);
+    font: 650 12px/1.4 var(--font-body);
+    cursor: pointer;
+    transition: transform 170ms var(--ease-spring);
+}
+
+.qianchuan-filters .collection-entry:hover,
+#performancePanel .collection-entry:hover {
+    background: #0068d4;
+    color: white;
+}
+
+.collection-entry:active { transform: scale(.97); }
+
+.collection-dialog { width: min(610px, calc(100% - 32px)); }
+
+.collection-toolbar,
+.collection-exports,
+.collection-types {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.collection-toolbar { justify-content: space-between; }
+.collection-dialog .settings-content > .collection-toolbar { margin-bottom: 16px; }
+
+.collection-types {
+    padding: 3px;
+    gap: 3px;
+    border-radius: 999px;
+    background: var(--seg-bg);
+}
+
+.collection-types button {
+    padding: 7px 14px;
+    border: 1px solid transparent;
+    border-radius: inherit;
+    background: transparent;
+    color: var(--text-muted);
+    font: 600 13px/1.4 var(--font-body);
+    cursor: pointer;
+    transition: transform 150ms var(--ease-spring), opacity 150ms var(--ease-out);
+}
+
+.collection-types [aria-pressed="true"] {
+    background: var(--seg-thumb-bg);
+    box-shadow: var(--seg-thumb-shadow);
+    border-color: var(--border-subtle);
+    color: var(--text-main);
+    opacity: 1;
+}
+
+.collection-dates {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: end;
+    gap: 12px;
+}
+
+.collection-dialog select { font-size: 13px; }
+
+.collection-exports {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 12px;
+    justify-content: end;
+}
+
+#collectionProgress {
+    margin-top: 16px;
+    padding: 0 4px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+#collectionState { color: var(--accent-blue); }
+#collectionProgress[data-state="completed"] #collectionState { color: var(--ratio-color); }
+#collectionProgress[data-state="waiting"] :is(#collectionState, #collectionMessage) { color: var(--gpm-color); }
+#collectionProgress[data-state="paused"] :is(#collectionState, #collectionMessage) { color: var(--settings-error); }
+#collectionMessage, #collectionWarnings { margin-top: 5px; }
+#collectionWarnings { color: var(--gpm-color); }
+
+@media (max-width: 560px) {
+    #verificationNotice { flex-wrap: wrap; gap: 8px; }
+    #verificationNotice div { flex: 1 1 180px; }
+    .collection-dates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .collection-dates > :first-child { grid-column: 1 / -1; }
+    .collection-dialog .settings-card { padding: 12px; }
+    .collection-types button { padding-inline: 10px; }
+    .collection-exports > * { flex: 1 1 auto; }
+    :is(.collection-dialog, #settingsDialog) .settings-footer { flex-wrap: wrap; }
+    :is(.collection-dialog, #settingsDialog) .settings-footer > .settings-status:not(:empty) { flex-basis: 100%; }
+}
+
+@media (max-width: 400px) {
+    .collection-dates { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .collection-entry:active,
+    #performancePanel .collection-entry:active:not(:disabled) { transform: none; }
+    .collection-types button { transition: none; }
 }

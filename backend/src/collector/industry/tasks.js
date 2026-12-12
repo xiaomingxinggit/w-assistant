@@ -1,0 +1,87 @@
+const { randomUUID } = require('node:crypto');
+const { Busy } = require('../browser-operations');
+const { ReportError } = require('../qianchuan-browser/network');
+const { rankTarget, parseRanking } = require('./report');
+
+class IndustryTasks {
+    constructor(reports, browser, collect = context => require('./collect').collectRanking(context)) {
+        this.reports = reports;
+        this.browser = browser;
+        this.collect = collect;
+        this.status = { id: '', state: 'idle', job: null, message: '', reportId: '' };
+    }
+
+    view() {
+        const { state, waitingForVerification } = this.status;
+        return { ...this.status, waitingForVerification: state === 'running' && Boolean(waitingForVerification) };
+    }
+
+    start(input) {
+        this.browser.assertFree();
+        const { category, dateType, ...job } = rankTarget(input);
+        this.status = {
+            id: randomUUID(), state: 'running', job,
+            message: '正在准备采集', reportId: ''
+        };
+        this.controller = new AbortController();
+        void this.browser.run(this.controller, signal => this.execute(signal));
+        return this.view();
+    }
+
+    stop(id) {
+        if (this.status.id !== id || this.status.state !== 'running') throw new Busy('任务已变化，请刷新状态');
+        this.status.state = 'stopping';
+        this.status.message = '正在停止采集';
+        this.controller.abort();
+        return this.view();
+    }
+
+    async execute(signal) {
+        const status = this.status;
+        const progress = (message, waitingForVerification = false) => {
+            if (signal.aborted) return;
+            status.waitingForVerification = waitingForVerification;
+            status.message = String(message).replaceAll('\u00b7', ' ').slice(0, 240);
+        };
+        try {
+            const session = await this.browser.open(signal, progress);
+            let target, data;
+            try {
+                signal.throwIfAborted();
+                // 手动配对可能跨过北京时间零点，进入罗盘时再确定整榜的统计区间。
+                const { from, to, ...query } = status.job;
+                target = rankTarget(query);
+                status.job = { ...query, from: target.from, to: target.to };
+                const onRange = ({ from, to }) => {
+                    if (signal.aborted) return;
+                    status.job = { ...query, from, to, requestedTo: target.to };
+                };
+                data = await this.collect({ page: session.page, target, signal, progress, onRange });
+            } finally {
+                await session.close();
+            }
+            signal.throwIfAborted();
+            const { shop, columns, rows } = data;
+            const { from, to } = status.job;
+            const report = parseRanking({ ...target, from, to, shop, columns, rows, fetchedAt: new Date().toISOString() });
+            try {
+                status.reportId = this.reports.save(report);
+            } catch {
+                throw new ReportError('榜单保存失败，请检查本地存储空间');
+            }
+            status.state = 'completed';
+            const latest = status.job.requestedTo ? '罗盘更新至 ' + to + '  ' : '';
+            status.message = latest + '已采集 ' + report.rowCount + ' 条';
+        } catch (error) {
+            if (signal.aborted) {
+                status.state = 'stopped';
+                status.message = '采集已停止';
+            } else {
+                status.state = 'failed';
+                progress(error instanceof ReportError ? error.message : '采集失败，请检查罗盘登录、页面和网络后重试');
+            }
+        }
+    }
+}
+
+module.exports = { IndustryTasks };

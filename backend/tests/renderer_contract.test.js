@@ -125,6 +125,15 @@ test('top bar exposes backend-controlled immediate refresh with visible request 
     assert.match(html, /setRefreshButtonState\('idle', '立即刷新'\)/);
 });
 
+test('system settings keep a stable height across categories and scroll long forms within the viewport', () => {
+    const css = fs.readFileSync(path.join(path.dirname(rendererPath), 'settings.css'), 'utf8');
+    const dialog = css.match(/#settingsDialog\s*\{([^}]*)\}/)?.[1] ?? '';
+
+    assert.match(dialog, /^\s*(?:height|block-size):\s*(?:\d|calc\(|min\(|clamp\()/m);
+    assert.match(css, /\.app-settings\s*\{[^}]*max-height:\s*[^;]*dvh/);
+    assert.match(css, /\.settings-content\s*\{[^}]*overflow(?:-y)?:\s*auto/);
+});
+
 test('product row hover does not animate the rebuilt outer card background', () => {
     const html = fs.readFileSync(rendererPath, 'utf8');
     const outerRowRule = html.match(/table\.monitoring-table > tbody > tr \{([^}]*)\}/s);

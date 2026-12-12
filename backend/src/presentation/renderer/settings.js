@@ -3,6 +3,9 @@
     const dialog = byId('settingsDialog');
     const trigger = byId('openSettings');
     const form = byId('feishuSettingsForm');
+    const feishuCategory = byId('feishuCategory');
+    const browserCategory = byId('playwrightCategory');
+    const browserForm = byId('playwrightSettingsForm');
     const fieldset = byId('feishuSettingsFields');
     const appId = byId('feishuAppId');
     const secret = byId('feishuAppSecret');
@@ -71,7 +74,7 @@
     }
 
     function connectionReady(row) {
-        if (!dialog.open || !saved || !appId.value.trim() || !hasSecret()) return false;
+        if (!dialog.open || form.hidden || !saved || !appId.value.trim() || !hasSecret()) return false;
         const url = row.documentUrl.value.trim();
         return url ? ['base', 'wiki'].includes(parseResource(url)?.kind) : Boolean(row.appToken.value.trim());
     }
@@ -313,16 +316,148 @@
         }
     }
 
-    function open() {
+    function setupBrowserSettings() {
+        const endpoint = '/api/settings/playwright';
+        const fields = byId('playwrightFields');
+        const profile = byId('playwrightProfile');
+        const token = byId('playwrightToken');
+        const clear = byId('playwrightClearToken');
+        const save = byId('savePlaywright');
+        const test = byId('testPlaywright');
+        const retry = byId('retryPlaywright');
+        const pairing = byId('playwrightPairing');
+        const feedback = byId('playwrightStatus');
+        let settings;
+        let busy = false;
+        let clearing = false;
+
+        function message(text = '', state = '') {
+            feedback.textContent = text.replace(/\u00b7/g, ' ');
+            feedback.dataset.state = state;
+        }
+
+        function render() {
+            const changed = profile.value !== settings?.profile || Boolean(token.value) || clearing;
+            fields.disabled = busy || !settings;
+            save.disabled = fields.disabled || !changed;
+            test.disabled = fields.disabled || changed;
+            retry.hidden = busy || !!settings;
+            clear.hidden = !settings?.hasToken;
+            clear.textContent = clearing ? '撤销清除' : '清除';
+            clear.dataset.pending = String(clearing);
+            clear.setAttribute('aria-label', clear.textContent + ' Token');
+            token.placeholder = clearing ? '保存后清除 Token' : settings?.hasToken ? '留空保留，粘贴新值替换' : '可选，留空手动确认';
+            pairing.textContent = !settings ? '' : settings.hasToken ? '已配置' : '手动确认';
+            pairing.dataset.state = settings?.hasToken ? 'success' : '';
+        }
+
+        function resetDraft() {
+            token.value = '';
+            clearing = false;
+            profile.value = settings?.profile || '';
+            if (!busy) message();
+            render();
+        }
+
+        async function run(method) {
+            if (busy || browserForm.hidden) return;
+            busy = true;
+            const testing = method === 'POST';
+            const saving = method === 'PATCH';
+            const patch = { profile: profile.value };
+            if (saving && token.value) patch.token = token.value;
+            else if (saving && clearing) patch.clearToken = true;
+            if (method === 'GET') settings = null;
+            token.value = '';
+            if (testing) message(settings?.hasToken ? '正在连接 Chrome…' : '请在 Chrome 扩展页确认连接。');
+            else message(saving ? '正在保存…' : '正在读取设置…');
+            render();
+            try {
+                const data = await requestJson(testing ? endpoint + '/test' : endpoint, method,
+                    testing ? {} : saving ? patch : null, testing ? 120000 : 20000);
+                if (testing) {
+                    if (data?.ok !== true) throw new Error('无法连接 Chrome，请检查扩展和配置。');
+                    message('连接成功。', 'success');
+                } else {
+                    if (typeof data?.hasToken !== 'boolean' || !/^(Default|Profile [1-9]\d{0,3})$/.test(data.profile)) {
+                        throw new Error('连接设置无效。');
+                    }
+                    settings = { profile: data.profile, hasToken: data.hasToken };
+                    resetDraft();
+                    if (saving) message('已保存。', 'success');
+                    else message();
+                }
+            } catch (error) {
+                if (error.status === 404) message('本机服务未启用千川采集。', 'error');
+                else if (patch.token) message('保存失败，请检查 Token 和 Chrome 配置。', 'error');
+                else message(requestError(error), 'error');
+            } finally {
+                busy = false;
+                render();
+            }
+        }
+
+        function edited() {
+            if (token.value) clearing = false;
+            message();
+            render();
+        }
+
+        profile.addEventListener('input', edited);
+        token.addEventListener('input', edited);
+        clear.addEventListener('click', () => {
+            token.value = '';
+            clearing = !clearing;
+            edited();
+            if (clearing) message('保存后将改为手动确认。');
+        });
+        browserForm.addEventListener('submit', event => {
+            event.preventDefault();
+            if (!save.disabled) void run('PATCH');
+        });
+        test.addEventListener('click', () => { if (!test.disabled) void run('POST'); });
+        retry.addEventListener('click', () => void run('GET'));
+        return { resetDraft, load: () => run('GET') };
+    }
+
+    const browserSettings = setupBrowserSettings();
+    browserCategory.hidden = Boolean(window.electronAPI);
+
+    function showCategory(browser, first = false) {
+        if (browser && browserCategory.hidden) return;
+        if (!first && browser === form.hidden) return;
+        form.hidden = browser;
+        browserForm.hidden = !browser;
+        (browser ? feishuCategory : browserCategory).removeAttribute('aria-current');
+        (browser ? browserCategory : feishuCategory).setAttribute('aria-current', 'page');
+        browserSettings.resetDraft();
+        if (browser) {
+            secret.value = '';
+            rows.forEach(cancelTest);
+            if (first) saved = null;
+            void browserSettings.load();
+        } else if (saving) {
+            reopenedDuringSave = true;
+        } else if (first || !saved) {
+            void load();
+        } else {
+            rows.forEach(scheduleTest);
+            updateControls();
+        }
+    }
+
+    function open(browser = false) {
         if (dialog.open) return;
         const active = document.activeElement;
         returnFocus = active instanceof HTMLElement && active !== document.body ? active : trigger;
         dialog.showModal();
-        if (saving) reopenedDuringSave = true;
-        else void load();
+        showCategory(browser, true);
     }
 
-    trigger.addEventListener('click', open);
+    trigger.addEventListener('click', () => open());
+    byId('openCollectionSettings').addEventListener('click', () => open(true));
+    feishuCategory.addEventListener('click', () => showCategory(false));
+    browserCategory.addEventListener('click', () => showCategory(true));
     byId('closeSettings').addEventListener('click', () => dialog.close());
     dialog.addEventListener('keydown', event => {
         if (event.key === 'Escape') event.stopPropagation();
@@ -332,6 +467,7 @@
         loadController?.abort();
         rows.forEach(cancelTest);
         secret.value = '';
+        browserSettings.resetDraft();
         (returnFocus?.isConnected ? returnFocus : trigger).focus({ preventScroll: true });
     });
     retryButton.addEventListener('click', load);

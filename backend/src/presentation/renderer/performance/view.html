@@ -1,6 +1,9 @@
-<div class="wp-tabs" role="tablist" aria-label="业绩工具">
-    <button type="button" role="tab" id="wp-report-tab" aria-controls="wp-report" aria-selected="true">业绩计算</button>
-    <button type="button" role="tab" id="wp-parttime-tab" aria-controls="wp-parttime" aria-selected="false" tabindex="-1">兼职计费</button>
+<div class="wp-row wp-toolbar">
+    <div class="wp-tabs" role="tablist" aria-label="业绩工具">
+        <button type="button" role="tab" id="wp-report-tab" aria-controls="wp-report" aria-selected="true">业绩计算</button>
+        <button type="button" role="tab" id="wp-parttime-tab" aria-controls="wp-parttime" aria-selected="false" tabindex="-1">兼职计费</button>
+    </div>
+    <button type="button" class="collection-entry" id="openPerformanceCollection" aria-haspopup="dialog" aria-controls="collectionDialog" hidden>自动采集</button>
 </div>
 
 <section id="wp-report" class="wp-report" role="tabpanel" aria-labelledby="wp-report-tab">
@@ -22,7 +25,7 @@
             </div>
         </div>
         <div class="wp-field-section">
-            <div class="wp-row"><h2>千川小时级明细</h2><span class="wp-muted">可按店铺导入其他明细</span></div>
+            <h2>千川小时级明细</h2>
             <div class="wp-shop-grid" id="wp-detail-files"></div>
         </div>
         <div class="wp-actions wp-report-actions">

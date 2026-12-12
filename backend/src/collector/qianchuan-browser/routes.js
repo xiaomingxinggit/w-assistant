@@ -1,0 +1,102 @@
+const { localRequestOrigin, hasDashboardOrigin } = require('../local-request');
+const { ReportError } = require('./network');
+const { Busy } = require('../browser-operations');
+const { parseRanking, rankingCsv } = require('../industry/report');
+
+const settings = '/api/settings/playwright';
+const collection = '/api/qianchuan/collection';
+const rankings = '/api/industry/collection';
+const reports = '/api/industry/reports';
+
+const privateHeaders = {
+    'Cache-Control': 'no-store',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Content-Type-Options': 'nosniff'
+};
+
+function respond(res, status, body) {
+    res.writeHead(status, {
+        ...privateHeaders,
+        'Content-Type': 'application/json; charset=utf-8'
+    });
+    res.end(JSON.stringify(body));
+}
+
+function serveReport(res, pathname, archive) {
+    if (pathname === reports) {
+        const items = archive.list().map(item => item.kind === 'product' && item.board === undefined
+            ? { ...item, board: '商品卡榜' } : item);
+        return respond(res, 200, { reports: items });
+    }
+    const match = /^\/([a-f0-9-]{36})(?:\/(csv|json))?$/.exec(pathname.slice(reports.length));
+    const entry = match && archive.read(match[1]);
+    if (!entry) return respond(res, 404, { error: '未找到该榜单' });
+    const report = parseRanking(entry);
+    const format = match[2];
+    if (!format) return respond(res, 200, { id: entry.id, ...report });
+    const file = ['ranking', report.kind, report.from, report.to, entry.id.slice(0, 8)].join('_') + '.' + format;
+    const download = report.board ? file.replace('product', report.board) : file;
+    const csv = format === 'csv';
+    const content = csv ? rankingCsv(report) : JSON.stringify(report, null, 2);
+    res.writeHead(200, {
+        ...privateHeaders,
+        'Content-Type': (csv ? 'text/csv' : 'application/json') + '; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="' + file + '"; filename*=UTF-8\'\'' + encodeURIComponent(download)
+    });
+    res.end(content);
+}
+
+async function read(req) {
+    let bytes = 0;
+    const chunks = [];
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        bytes += chunk.length;
+        if (bytes > 4096) throw new ReportError('请求内容过长');
+        chunks.push(chunk);
+    }
+    let body;
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ReportError('请使用有效的 JSON 对象');
+    return body;
+}
+
+async function handleBrowserRequest(req, res, pathname, { browser, collection: tasks, industry }) {
+    const send = (status, body) => respond(res, status, body);
+    if (!browser) return send(404, { error: '仅本机 Web 版支持浏览器采集' });
+    const origin = localRequestOrigin(req, pathname);
+    if (!hasDashboardOrigin(req, origin, req.method !== 'GET')) return send(403, { error: '仅允许从本机总控访问' });
+    if (req.url !== pathname) return send(400, { error: '此操作不支持网址参数' });
+    try {
+        if (req.method === 'GET') {
+            if (pathname === settings) return send(200, await browser.settings.view());
+            if (pathname === collection) return send(200, tasks.view());
+            if (pathname === rankings) return send(200, industry.view());
+            if (pathname === reports || pathname.startsWith(reports + '/')) return serveReport(res, pathname, industry.reports);
+        }
+        if (!(req.method === 'PATCH' && pathname === settings) && req.method !== 'POST') {
+            return send(405, { error: '请求方式无效' });
+        }
+        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+            return send(415, { error: '请使用 JSON' });
+        }
+        const body = await read(req);
+        if (pathname === settings && req.method === 'PATCH') return send(200, await browser.configure(body, false));
+        if (pathname === settings + '/test') {
+            if (Object.keys(body).length) throw new ReportError('测试连接无需参数');
+            return send(200, await browser.configure(body, true));
+        }
+        if (pathname === rankings + '/start') return send(200, industry.start(body));
+        if (pathname === collection + '/start') return send(200, tasks.start(body));
+        if (pathname === collection + '/resume' || pathname === collection + '/stop' || pathname === rankings + '/stop') {
+            if (Object.keys(body).length !== 1 || typeof body.id !== 'string') throw new ReportError('任务编号无效');
+            if (pathname === rankings + '/stop') return send(200, industry.stop(body.id));
+            return send(200, pathname.endsWith('/stop') ? tasks.stop(body.id) : tasks.resume(body.id));
+        }
+        return send(404, { error: '操作不存在' });
+    } catch (error) {
+        if (error instanceof ReportError) return send(error instanceof Busy ? 409 : 400, { error: error.message });
+        return send(500, { error: '本机操作失败，请检查设置和数据目录' });
+    }
+}
+
+module.exports = { handleBrowserRequest };

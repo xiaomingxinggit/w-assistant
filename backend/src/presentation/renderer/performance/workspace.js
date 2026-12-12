@@ -19,6 +19,7 @@
     const detailInputs = new Map();
     let syncedPeriod;
     let syncingDetails = false;
+    let refreshAfterSync = false;
     let clearRevision = 0;
     let reportStatusRevision = 0;
     let statusBeforeSyncError;
@@ -331,6 +332,10 @@
             }
         } finally {
             syncingDetails = false;
+            if (refreshAfterSync) {
+                refreshAfterSync = false;
+                void loadSyncedDetails();
+            }
         }
     }
 
@@ -556,6 +561,11 @@
     window.addEventListener('performance:show', () => {
         refreshVisibleDetails();
         requestAnimationFrame(syncCharts);
+    });
+    window.addEventListener('qianchuan:archive', ({ detail }) => {
+        if (detail.type !== 'performance') return;
+        if (syncingDetails) refreshAfterSync = true;
+        else void loadSyncedDetails();
     });
     window.addEventListener('focus', refreshVisibleDetails);
     document.addEventListener('visibilitychange', refreshVisibleDetails);

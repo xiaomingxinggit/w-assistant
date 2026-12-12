@@ -214,4 +214,4 @@ class FeishuSettings {
     }
 }
 
-module.exports = { FeishuSettings, FeishuResourcesConflict };
+module.exports = { FeishuSettings, FeishuResourcesConflict, defaultSettingsDir, runWindowsDpapi };

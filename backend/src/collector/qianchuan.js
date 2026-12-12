@@ -135,7 +135,7 @@ function isJsonSnapshotRequest(req, res) {
     return true;
 }
 
-async function handleQianchuanRequest(req, res, url, store) {
+async function handleQianchuanRequest(req, res, url, store, beforeClear) {
     const { host = '', origin } = req.headers;
     const fetchSite = req.headers['sec-fetch-site'];
     const dashboardClear = origin === `http://${host}` && (fetchSite === undefined || fetchSite === 'same-origin');
@@ -178,6 +178,7 @@ async function handleQianchuanRequest(req, res, url, store) {
         }
     } else if (req.method === 'DELETE') {
         try {
+            beforeClear?.();
             const deleted = store.clear();
             writeJson(res, 200, deleted === null ? { status: 'ok' } : { status: 'ok', deleted });
         } catch {
@@ -229,4 +230,4 @@ async function handleLivePerformanceRequest(req, res, url, store) {
     }
 }
 
-module.exports = { handleQianchuanRequest, handleLivePerformanceRequest };
+module.exports = { handleQianchuanRequest, handleLivePerformanceRequest, parseSnapshot, parseLivePerformance, cleanBusinessData, isDate, isLivePerformanceRange };

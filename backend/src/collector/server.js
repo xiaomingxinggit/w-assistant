@@ -20,10 +20,20 @@ const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qian
 const { handleFeishuSettings } = require('./settings');
 const { controlPath, pollPath, ScriptCommands, handleCommandRequest } = require('./commands');
 const { servePerformance } = require('../presentation/performance');
+const { BrowserOperations } = require('./browser-operations');
+const { IndustryTasks } = require('./industry/tasks');
+const { productBoards } = require('./industry/report');
+const { IndustryReports } = require('../storage/industry');
+const { CollectionTasks } = require('./qianchuan-browser/tasks');
+const { handleBrowserRequest } = require('./qianchuan-browser/routes');
 const dashboardAssetTypes = new Map([
     ['/theme.css', 'text/css'],
     ['/settings.css', 'text/css'],
     ['/settings.js', 'text/javascript'],
+    ['/verification.js', 'text/javascript'],
+    ['/collection.js', 'text/javascript'],
+    ['/industry.css', 'text/css'],
+    ['/industry.js', 'text/javascript'],
     ['/commands.js', 'text/javascript']
 ]);
 
@@ -34,6 +44,12 @@ class CollectorServer {
         this.calculator = options.calculator || new MetricsCalculator();
         this.store = options.store || new LocalStore(options.dataDir);
         this.settings = new FeishuSettings(options.settingsDir);
+        if (options.browserCollection && ['127.0.0.1', 'localhost', '::1'].includes(this.host)) {
+            const drivers = options.browserCollection;
+            this.browser = new BrowserOperations(options.settingsDir, drivers.connect);
+            this.collection = new CollectionTasks(this.store, this.browser, drivers);
+            this.industry = new IndustryTasks(new IndustryReports(this.store.dataDir), this.browser, drivers.collectRanking);
+        }
         this.feishuFetch = options.feishuFetch;
         this.scriptCommands = new ScriptCommands();
         this.serverInstanceId = options.serverInstanceId || randomUUID();
@@ -98,9 +114,12 @@ class CollectorServer {
         }
         this.sseClients.clear();
 
-        const finalize = () => {
+        const shutdown = this.browser?.shutdown();
+        const finalize = async () => {
+            if (shutdown) await shutdown;
             this.store?.qianchuan?.close?.();
             this.store?.livePerformance?.close?.();
+            this.industry?.reports.close();
             if (callback) callback();
         };
 
@@ -127,6 +146,11 @@ class CollectorServer {
     _handleRequest(req, res) {
         const url = new URL(req.url, 'http://127.0.0.1');
         const pathname = url.pathname;
+        if (pathname.startsWith('/api/settings/playwright') || pathname.startsWith('/api/qianchuan/collection') ||
+            pathname.startsWith('/api/industry/')) {
+            void handleBrowserRequest(req, res, pathname, this);
+            return;
+        }
         if (pathname === controlPath || pathname === pollPath) {
             void handleCommandRequest(req, res, pathname, this.scriptCommands);
             return;
@@ -136,7 +160,7 @@ class CollectorServer {
             return;
         }
         if (pathname === '/api/qianchuan/snapshots') {
-            void handleQianchuanRequest(req, res, url, this.store.qianchuan);
+            void handleQianchuanRequest(req, res, url, this.store.qianchuan, () => this.collection?.clearProducts());
             return;
         }
         if (pathname === '/api/qianchuan/live-performance') {
@@ -362,8 +386,10 @@ class CollectorServer {
         try {
             const workspace = fs.readFileSync(path.join(path.dirname(htmlPath), 'performance', 'view.html'), 'utf8');
             const html = fs.readFileSync(htmlPath, 'utf8').replace('<!--APP_VERSION-->', `v${appVersion}`)
+                .replace('<!--INDUSTRY_ENABLED-->', String(Boolean(this.industry)))
+                .replace('<!--INDUSTRY_BOARDS-->', productBoards.join(','))
                 .replace('<!--PERFORMANCE_WORKSPACE-->', () => workspace);
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY' });
             res.end(html);
         } catch (error) {
             console.error('[CollectorServer] 读取总控页面失败', error);

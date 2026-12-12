@@ -10,7 +10,8 @@ const HOST = process.env.HOST || '127.0.0.1';
 
 const server = new CollectorServer({
     port: PORT,
-    host: HOST
+    host: HOST,
+    browserCollection: true
 });
 
 server.start((err, info) => {
@@ -26,10 +27,13 @@ server.start((err, info) => {
     console.log(`====================================================`);
 });
 
-process.on('SIGINT', () => {
+function shutdown() {
     console.log('\n正在优雅关闭服务...');
     server.stop(() => {
         console.log('服务已安全退出');
         process.exit(0);
     });
-});
+}
+
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);

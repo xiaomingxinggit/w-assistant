@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/theme.css">
     <link rel="stylesheet" href="/performance/workspace.css">
     <link rel="stylesheet" href="/settings.css">
+    <link rel="stylesheet" href="/industry.css">
     <style>
         * {
             box-sizing: border-box;
@@ -1118,6 +1119,16 @@
                 <span>系统设置</span>
             </button>
         </div>
+        <section id="verificationNotice" hidden>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/>
+            </svg>
+            <div role="alert" aria-atomic="true">
+                <strong id="verificationTitle"></strong>
+                <p id="verificationHint"></p>
+            </div>
+            <button type="button" id="verificationStop" class="settings-quiet">停止采集</button>
+        </section>
     </header>
 
     <div class="refresh-toast" id="refreshToast" data-state="success" data-visible="false" role="status" aria-live="polite">
@@ -1130,6 +1141,7 @@
             <button type="button" id="liveTab" role="tab" aria-selected="true" aria-controls="livePanel">直播监控</button>
             <button type="button" id="qianchuanTab" role="tab" aria-selected="false" aria-controls="qianchuanPanel" tabindex="-1">乘方商品</button>
             <button type="button" id="performanceTab" role="tab" aria-selected="false" aria-controls="performancePanel" tabindex="-1">业绩汇总</button>
+            <button type="button" id="industryTab" role="tab" aria-selected="false" aria-controls="industryPanel" tabindex="-1" hidden data-industry="<!--INDUSTRY_ENABLED-->">行业榜单</button>
         </div>
         <section id="livePanel" role="tabpanel" aria-labelledby="liveTab">
         <div class="table-card" id="tableCard">
@@ -1173,6 +1185,7 @@
                     <label id="qianchuanPeriodField" hidden>HAR 统计区间<select id="qianchuanPeriod"></select></label>
                     <label>搜索<input type="search" id="qianchuanSearch" placeholder="输入名称或 ID"></label>
                     <button type="button" class="toggle-all-btn" id="qianchuanReload">刷新归档</button>
+                    <button type="button" class="collection-entry" id="openProductCollection" aria-haspopup="dialog" aria-controls="collectionDialog" hidden>千川采集</button>
                 </div>
                 <div class="qianchuan-views" role="group" aria-label="千川数据类别">
                     <button type="button" data-qianchuan-view="overview" aria-pressed="true">总览</button>
@@ -1209,6 +1222,44 @@
             <p id="performanceLoadStatus" role="status">正在加载业绩汇总…</p>
             <button id="performanceRetry" type="button" hidden>重新加载</button>
             <div id="performanceWorkspace" hidden><!--PERFORMANCE_WORKSPACE--></div>
+        </section>
+
+        <section id="industryPanel" role="tabpanel" aria-labelledby="industryTab" hidden>
+            <div class="industry-bar">
+                <h2>行业榜单</h2>
+                <span class="industry-category">鞋靴箱包 / 鞋靴 / 女鞋</span>
+            </div>
+            <div class="industry-bar industry-controls">
+                <div class="collection-types" role="group" aria-label="榜单类型">
+                    <button id="industryProduct" type="button" aria-pressed="true">商品榜单</button>
+                    <button id="industryMerchant" type="button" aria-pressed="false">商家榜单</button>
+                </div>
+                <label id="industryBoardField">榜单<select id="industryBoard" data-boards="<!--INDUSTRY_BOARDS-->"></select></label>
+                <label>周期<select id="industryPeriod"></select></label>
+                <span id="industryRange"></span>
+                <p id="industryStatus" role="status" aria-atomic="true"></p>
+                <button id="industryStart" class="settings-save" type="button" disabled>开始采集</button>
+                <button id="industryStop" class="settings-quiet" type="button" hidden>停止采集</button>
+            </div>
+            <div class="industry-bar industry-archive">
+                <h3 id="industryHistoryTitle">采集记录</h3>
+                <select id="industryHistory" aria-labelledby="industryHistoryTitle" hidden></select>
+                <button id="industryReload" type="button" class="settings-quiet" title="刷新采集记录" aria-label="刷新采集记录">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7"/></svg>
+                </button>
+                <span id="industrySummary"></span>
+                <div id="industryExports" hidden>
+                    <a id="industryCsv" class="settings-quiet" download>导出 CSV</a>
+                    <a id="industryJson" class="settings-quiet" download>导出 JSON</a>
+                </div>
+            </div>
+            <p id="industryEmpty" role="status">正在读取采集记录…</p>
+            <div id="industryPreview" tabindex="0" role="region" aria-label="榜单预览" hidden>
+                <table aria-label="行业榜单">
+                    <thead><tr id="industryHead"></tr></thead>
+                    <tbody id="industryRows"></tbody>
+                </table>
+            </div>
         </section>
 
         <div class="qc-modal-backdrop" id="qianchuanModal" hidden role="dialog" aria-modal="true" aria-labelledby="qianchuanModalTitle">
@@ -1254,6 +1305,70 @@
         </div>
     </dialog>
 
+    <dialog class="app-settings collection-dialog" id="collectionDialog" aria-labelledby="collectionTitle">
+        <div class="settings-header">
+            <h2 id="collectionTitle">千川采集</h2>
+            <button class="settings-close" id="closeCollection" type="button" aria-label="关闭千川采集" autofocus>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+        </div>
+        <form id="collectionForm" class="settings-form" novalidate>
+            <div class="settings-content">
+                <div class="collection-toolbar">
+                    <div class="collection-types" role="group" aria-label="采集类型">
+                        <button id="collectionProducts" type="button" aria-pressed="true" aria-controls="collectionProductFields">商品统计</button>
+                        <button id="collectionPerformance" type="button" aria-pressed="false" aria-controls="collectionLiveFields">直播业绩</button>
+                    </div>
+                    <button class="settings-quiet" id="openCollectionSettings" type="button" aria-haspopup="dialog" aria-controls="settingsDialog">连接设置</button>
+                </div>
+                <section class="settings-card">
+                    <fieldset class="settings-fields" id="collectionProductFields" aria-label="商品统计">
+                        <div class="collection-dates">
+                            <label class="settings-field"><span>归档日期</span><input id="collectionDate" type="date" required></label>
+                            <label class="settings-field"><span>开始日期</span><input id="collectionStartDate" type="date" required></label>
+                            <label class="settings-field"><span>结束日期</span><input id="collectionEndDate" type="date" required></label>
+                        </div>
+                        <div class="collection-dates">
+                            <button id="collectionRecent" type="button" class="settings-quiet">近 3 天</button>
+                            <label class="settings-field"><span>人群范围</span>
+                                <select id="collectionAudience"><option value="groups">仅八大人群</option><option value="full">完整人群</option></select>
+                            </label>
+                            <label class="settings-field"><span>并发数</span><input id="collectionConcurrency" type="number" min="1" max="10" value="10" required></label>
+                        </div>
+                    </fieldset>
+                    <fieldset class="settings-fields" id="collectionLiveFields" aria-label="直播业绩" hidden>
+                        <div class="collection-dates">
+                            <label class="settings-field"><span>月份</span><input id="collectionMonth" type="month"></label>
+                            <label class="settings-field"><span>开始日期</span><input id="collectionLiveStart" type="date" required></label>
+                            <label class="settings-field"><span>结束日期</span><input id="collectionLiveEnd" type="date" required></label>
+                        </div>
+                    </fieldset>
+                    <div class="collection-exports">
+                        <button id="exportCollectionJson" class="settings-quiet" type="button">导出当日归档 JSON</button>
+                        <label class="settings-field" id="collectionExportField" hidden>
+                            <select id="collectionExportShop" aria-label="导出明细的店铺"></select>
+                        </label>
+                        <button id="exportCollectionCsv" class="settings-quiet" type="button" hidden>导出小时明细 CSV</button>
+                    </div>
+                </section>
+                <div id="collectionProgress" role="status" aria-atomic="true" hidden>
+                    <div class="collection-toolbar">
+                        <strong id="collectionShop"></strong>
+                        <span id="collectionState"></span>
+                    </div>
+                    <p class="settings-status" id="collectionMessage"></p>
+                    <p class="settings-status" id="collectionWarnings"></p>
+                </div>
+            </div>
+            <footer class="settings-footer">
+                <p class="settings-status" id="collectionStatus" role="status"></p>
+                <button class="settings-quiet" id="collectionStop" type="button" hidden>停止</button>
+                <button class="settings-save" id="collectionResume" type="button" hidden>继续</button>
+                <button class="settings-save" id="collectionStart" type="submit" disabled>一键采集三店</button>
+            </footer>
+        </form>
+    </dialog>
+
     <dialog class="app-settings" id="settingsDialog" aria-labelledby="settingsTitle">
         <div class="settings-header">
             <h2 id="settingsTitle">系统设置</h2>
@@ -1263,10 +1378,14 @@
         </div>
         <div class="settings-layout">
             <nav class="settings-sidebar" aria-label="设置分类">
-                <span class="settings-category" aria-current="page">
+                <button class="settings-category" type="button" id="feishuCategory" aria-controls="feishuSettingsForm" aria-current="page">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13.5 14 10m-6 5.3-1.1 1.1a3.2 3.2 0 0 1-4.5-4.5l4-4a3.2 3.2 0 0 1 4.5 0m2 8.2a3.2 3.2 0 0 0 4.5 0l4-4a3.2 3.2 0 1 0-4.5-4.5l-1.1 1.1"/></svg>
                     飞书
-                </span>
+                </button>
+                <button class="settings-category" type="button" id="playwrightCategory" aria-controls="playwrightSettingsForm" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M3 9h18M7 6.5h.1M10 6.5h.1m-1 8 2 2 4-4"/></svg>
+                    连接设置
+                </button>
             </nav>
             <form class="settings-form" id="feishuSettingsForm" novalidate>
                 <div class="settings-content">
@@ -1328,6 +1447,41 @@
                     <p class="settings-status" id="feishuSettingsStatus" role="status"></p>
                     <button class="settings-quiet" id="retryFeishuSettings" type="button" hidden>重试</button>
                     <button class="settings-save" id="saveFeishuSettings" type="submit" disabled>保存</button>
+                </footer>
+            </form>
+            <form class="settings-form" id="playwrightSettingsForm" autocomplete="off" hidden>
+                <div class="settings-content">
+                    <fieldset class="settings-fields" id="playwrightFields" disabled>
+                        <section class="settings-card" aria-labelledby="playwrightTitle">
+                            <div class="settings-card-heading">
+                                <h3 id="playwrightTitle">Chrome 连接</h3>
+                                <a href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer">安装 Playwright 扩展</a>
+                            </div>
+                            <label class="settings-field"><span>Chrome 配置</span>
+                                <input id="playwrightProfile" type="text" list="playwrightProfiles" pattern="Default|Profile [1-9][0-9]{0,3}" title="Default 或 Profile 1 等已有配置" placeholder="Default 或 Profile 1" required spellcheck="false">
+                                <datalist id="playwrightProfiles">
+                                    <option value="Default"></option><option value="Profile 1"></option><option value="Profile 2"></option>
+                                </datalist>
+                            </label>
+                            <div class="settings-field">
+                                <div class="settings-resource-heading">
+                                    <label for="playwrightToken">Playwright 扩展 Token</label>
+                                    <span class="settings-status" id="playwrightPairing"></span>
+                                </div>
+                                <div class="settings-input-row">
+                                    <input id="playwrightToken" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="playwrightTokenHelp">
+                                    <button class="settings-quiet settings-clear" id="playwrightClearToken" type="button" hidden>清除</button>
+                                </div>
+                                <p class="settings-help" id="playwrightTokenHelp">可粘贴 Token 或 PLAYWRIGHT_MCP_EXTENSION_TOKEN= 整行。仅在可信电脑上启用自动配对。</p>
+                            </div>
+                        </section>
+                    </fieldset>
+                </div>
+                <footer class="settings-footer">
+                    <p class="settings-status" id="playwrightStatus" role="status"></p>
+                    <button class="settings-quiet" id="retryPlaywright" type="button" hidden>重试</button>
+                    <button class="settings-quiet" id="testPlaywright" type="button" disabled>测试连接</button>
+                    <button class="settings-save" id="savePlaywright" type="submit" disabled>保存</button>
                 </footer>
             </form>
         </div>
@@ -1931,7 +2085,7 @@
 
         function setupQianchuan() {
             const get = (id) => document.getElementById(id);
-            const tabs = [...document.querySelectorAll('.dashboard-tabs [role="tab"]')];
+            const tabs = [...document.querySelectorAll('.dashboard-tabs [role="tab"]')].filter(tab => !tab.hidden);
             const panels = tabs.map((tab) => get(tab.getAttribute('aria-controls')));
             const loadedScripts = new Map();
             const workspace = get('performanceWorkspace');
@@ -2956,7 +3110,7 @@
                     return;
                 }
                 if (!archiveIndex.length) {
-                    status.textContent = '暂无千川归档。在千川打开小助手采集后，数据会同步到这里。';
+                    status.textContent = '暂无千川归档。';
                     return;
                 }
                 const query = search.value.trim().toLowerCase();
@@ -3103,7 +3257,7 @@
                 return [...history, ...windowRecords];
             }
 
-            async function load(reloadIndex = false) {
+            async function load(reloadIndex = false, archiveDate) {
                 if (clearing) return;
                 const id = ++requestId;
                 page = 1;
@@ -3122,7 +3276,7 @@
                         if (id !== requestId) return;
                         archiveIndex = latest;
                         const dates = [...new Set(archiveIndex.map((record) => record.date))].sort().reverse();
-                        const preferred = date.value || archiveIndex.find((record) => record.kind === qianchuanKind(view))?.date;
+                        const preferred = archiveDate || date.value || archiveIndex.find((record) => record.kind === qianchuanKind(view))?.date;
                         options(date, dates.length ? dates.map((value) => [value, value]) : [['', '暂无日期']], preferred);
                     }
                     const shops = [...new Set(archiveIndex.filter((record) => record.date === date.value).map((record) => record.shop))];
@@ -3229,6 +3383,7 @@
                 clearData.hidden = tabId !== 'qianchuanTab';
                 if (tabId === 'qianchuanTab' && !loading) void load(true);
                 if (tabId === 'performanceTab') void showPerformance();
+                if (tabId === 'industryTab') window.dispatchEvent(new Event('industry:show'));
             }
 
             for (const [index, tab] of tabs.entries()) {
@@ -3260,6 +3415,11 @@
             shop.addEventListener('change', () => void load());
             period.addEventListener('change', () => { page = 1; render(); });
             refresh.addEventListener('click', () => void load(true));
+            window.addEventListener('qianchuan:archive', ({ detail }) => {
+                if (detail.type !== 'products') return;
+                compareCache.clear();
+                if (!get('qianchuanPanel').hidden) void load(true, detail.date);
+            });
             clearData.addEventListener('click', clearArchives);
             search.addEventListener('input', () => { page = 1; render(); });
             prev.addEventListener('click', () => { page--; render(); });
@@ -3785,6 +3945,9 @@
         });
     </script>
     <script src="/settings.js" defer></script>
+    <script src="/verification.js" defer></script>
+    <script src="/collection.js" defer></script>
+    <script src="/industry.js" defer></script>
     <script src="/commands.js" defer></script>
 </body>
 </html>
