@@ -228,7 +228,7 @@
         }
 
         .qianchuan-clear-btn {
-            order: 98;
+            height: auto;
             min-width: 0;
             --clear-text: #a12624;
             --clear-border: rgba(161, 38, 36, 0.28);
@@ -760,7 +760,8 @@
             cursor: pointer;
         }
         .qianchuan-filters input { width: min(245px, 70vw); }
-        .qianchuan-filters > button { align-self: end; }
+        .qianchuan-filters > button, .qianchuan-actions { align-self: end; }
+        .qianchuan-actions { display: flex; column-gap: inherit; }
         .qianchuan-views { padding-bottom: 8px; }
         .qianchuan-views [aria-pressed="true"] { color: var(--accent-blue); }
         .qianchuan-status { min-height: 20px; padding: 10px 18px; color: var(--text-muted); font-size: 13px; }
@@ -1087,7 +1088,6 @@
         </div>
 
         <div class="top-actions">
-            <button class="refresh-now-btn qianchuan-clear-btn" id="qianchuanClearData" type="button" hidden>清空数据</button>
             <div class="theme-segmented-control" role="group" aria-label="主题模式切换">
                 <div class="seg-thumb" id="themeSegThumb"></div>
                 <button type="button" class="theme-seg-btn active" id="themeSunBtn" onclick="setTheme('sun')" aria-pressed="true" title="浅色模式 (SUN)">
@@ -1185,7 +1185,10 @@
                     <label id="qianchuanPeriodField" hidden>HAR 统计区间<select id="qianchuanPeriod"></select></label>
                     <label>搜索<input type="search" id="qianchuanSearch" placeholder="输入名称或 ID"></label>
                     <button type="button" class="toggle-all-btn" id="qianchuanReload">刷新归档</button>
-                    <button type="button" class="collection-entry" id="openProductCollection" aria-haspopup="dialog" aria-controls="collectionDialog" hidden>自动采集</button>
+                    <div class="qianchuan-actions">
+                        <button type="button" class="collection-entry" id="openProductCollection" aria-haspopup="dialog" aria-controls="collectionDialog" hidden>自动采集</button>
+                        <button type="button" class="refresh-now-btn qianchuan-clear-btn" id="qianchuanClearData">清空数据</button>
+                    </div>
                 </div>
                 <div class="qianchuan-views" role="group" aria-label="千川数据类别">
                     <button type="button" data-qianchuan-view="overview" aria-pressed="true">总览</button>
@@ -1458,22 +1461,15 @@
                                 <h3 id="playwrightTitle">Chrome 连接</h3>
                                 <a href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer">安装 Playwright 扩展</a>
                             </div>
-                            <label class="settings-field"><span>Chrome 配置</span>
-                                <input id="playwrightProfile" type="text" list="playwrightProfiles" pattern="Default|Profile [1-9][0-9]{0,3}" title="Default 或 Profile 1 等已有配置" placeholder="Default 或 Profile 1" required spellcheck="false">
-                                <datalist id="playwrightProfiles">
-                                    <option value="Default"></option><option value="Profile 1"></option><option value="Profile 2"></option>
-                                </datalist>
-                            </label>
                             <div class="settings-field">
                                 <div class="settings-resource-heading">
                                     <label for="playwrightToken">Playwright 扩展 Token</label>
                                     <span class="settings-status" id="playwrightPairing"></span>
                                 </div>
                                 <div class="settings-input-row">
-                                    <input id="playwrightToken" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="playwrightTokenHelp">
+                                    <input id="playwrightToken" type="password" autocomplete="new-password" spellcheck="false">
                                     <button class="settings-quiet settings-clear" id="playwrightClearToken" type="button" hidden>清除</button>
                                 </div>
-                                <p class="settings-help" id="playwrightTokenHelp">可粘贴 Token 或 PLAYWRIGHT_MCP_EXTENSION_TOKEN= 整行。仅在可信电脑上启用自动配对。</p>
                             </div>
                         </section>
                     </fieldset>
@@ -3381,7 +3377,6 @@
                     if (entry.tagName === 'BUTTON') entry.tabIndex = inactive ? -1 : 0;
                 }
                 const tabId = tabs[index].id;
-                clearData.hidden = tabId !== 'qianchuanTab';
                 if (tabId === 'qianchuanTab' && !loading) void load(true);
                 if (tabId === 'performanceTab') void showPerformance();
                 if (tabId === 'industryTab') window.dispatchEvent(new Event('industry:show'));
@@ -3927,6 +3922,9 @@
 
         function connectSse() {
             const es = new EventSource('/api/stream/subscribe');
+            es.addEventListener('qianchuan:archive', event => {
+                window.dispatchEvent(new CustomEvent('qianchuan:archive', { detail: JSON.parse(event.data) }));
+            });
             es.onmessage = function (e) {
                 try {
                     const snapshot = JSON.parse(e.data);

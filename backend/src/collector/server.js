@@ -17,6 +17,7 @@ const { MetricsCalculator } = require('../calculator/engine');
 const { LocalStore } = require('../storage/store');
 const { FeishuSettings } = require('../storage/settings');
 const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qianchuan');
+const { localRequestOrigin, hasDashboardOrigin } = require('./local-request');
 const { handleFeishuSettings } = require('./settings');
 const { controlPath, pollPath, ScriptCommands, handleCommandRequest } = require('./commands');
 const { servePerformance } = require('../presentation/performance');
@@ -54,7 +55,8 @@ class CollectorServer {
         this.scriptCommands = new ScriptCommands();
         this.serverInstanceId = options.serverInstanceId || randomUUID();
         this.server = null;
-        this.sseClients = new Set();
+        this.sseClients = new Map();
+        this.pendingArchives = new Map();
         this.broadcastInterval = null;
         this.refreshRequest = {
             id: '',
@@ -109,10 +111,11 @@ class CollectorServer {
             clearInterval(this.broadcastInterval);
             this.broadcastInterval = null;
         }
-        for (const client of this.sseClients) {
+        for (const client of this.sseClients.keys()) {
             try { client.end(); } catch {}
         }
         this.sseClients.clear();
+        this.pendingArchives.clear();
 
         const shutdown = this.browser?.shutdown();
         const finalize = async () => {
@@ -131,12 +134,20 @@ class CollectorServer {
     }
 
     broadcastSnapshot() {
-        if (this.sseClients.size === 0) return;
+        if (this.sseClients.size === 0) {
+            this.pendingArchives.clear();
+            return;
+        }
         const snapshot = this.calculator.getDashboardSnapshot();
         const data = `data: ${JSON.stringify(snapshot)}\n\n`;
-        for (const client of this.sseClients) {
+        let changes = '';
+        for (const [type, date] of this.pendingArchives) {
+            changes += `event: qianchuan:archive\ndata: ${JSON.stringify({ type, date })}\n\n`;
+        }
+        this.pendingArchives.clear();
+        for (const [client, isDashboard] of this.sseClients) {
             try {
-                client.write(data);
+                client.write(isDashboard ? data + changes : data);
             } catch {
                 this.sseClients.delete(client);
             }
@@ -160,11 +171,13 @@ class CollectorServer {
             return;
         }
         if (pathname === '/api/qianchuan/snapshots') {
-            void handleQianchuanRequest(req, res, url, this.store.qianchuan, () => this.collection?.clearProducts());
+            void handleQianchuanRequest(req, res, url, this.store.qianchuan,
+                () => this.collection?.clearProducts(), date => this.pendingArchives.set('products', date));
             return;
         }
         if (pathname === '/api/qianchuan/live-performance') {
-            void handleLivePerformanceRequest(req, res, url, this.store.livePerformance);
+            void handleLivePerformanceRequest(req, res, url, this.store.livePerformance,
+                () => this.pendingArchives.set('performance', undefined));
             return;
         }
         if (pathname === '/performance' || pathname.startsWith('/performance/')) {
@@ -362,7 +375,8 @@ class CollectorServer {
         const snapshot = this.calculator.getDashboardSnapshot();
         res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
 
-        this.sseClients.add(res);
+        const origin = localRequestOrigin(req, '/api/stream/subscribe');
+        this.sseClients.set(res, hasDashboardOrigin(req, origin));
 
         req.on('close', () => {
             this.sseClients.delete(res);

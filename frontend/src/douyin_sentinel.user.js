@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.21.0
+// @version      1.22.0
 // @description  监控抖音电商罗盘大屏，采集千川直播业绩、推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
@@ -26,6 +26,93 @@
 // @connect      localhost
 // @run-at       document-start
 // ==/UserScript==
+
+function renderCollectionStatus(status) {
+    try {
+        showCollectionStatus(status, 'script');
+    } catch {
+        // 第三方页面可能在导航时移除浮层，不影响采集与回传。
+    }
+}
+
+// 油猴单文件安装，样式与 backend/src/collector/collection-status.js 保持一致。
+function showCollectionStatus(status, owner) {
+    if (window.self !== window.top || !document.documentElement || ![
+        'https://fxg.jinritemai.com', 'https://qianchuan.jinritemai.com', 'https://compass.jinritemai.com'
+    ].includes(location.origin)) return;
+    const id = 'w-assistant-collection-status';
+    let host = document.getElementById(id);
+    if (!status) {
+        if (host?.dataset.owner === owner) host.remove();
+        return;
+    }
+    if (host && host.dataset.owner !== owner && owner !== 'browser') return;
+    if (!host) {
+        host = document.createElement('div');
+        host.id = id;
+        const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = `
+            <style>
+                :host {
+                    all: initial; position: fixed; z-index: 2147483645; pointer-events: none; user-select: none;
+                    width: min(264px, 100% - 24px); right: clamp(12px, 100% - 276px, 387px);
+                    top: clamp(12px, 100% - 126px, 210px);
+                    font: 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+                    font-variant-numeric: tabular-nums; color: #142234;
+                }
+                section {
+                    --ink: #005cbb; --accent: #087af1; padding: 12px 15px 13px; border-radius: 18px;
+                    background: rgba(249,252,255,.92); backdrop-filter: blur(18px) saturate(145%);
+                    border: 1px solid rgba(255,255,255,.9);
+                    box-shadow: 0 8px 28px #0c244522, 0 1px 4px #0c24451a, inset 0 1px #fff;
+                }
+                section[data-state="waiting"], section[data-state="paused"] { --ink: #924300; --accent: #e47c0a }
+                section[data-state="error"] { --ink: #a6221b; --accent: #df392f }
+                header { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+                strong { font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+                span { display: flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 600; font-size: 12px; flex: none }
+                span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent) }
+                p { margin: 5px 0 0; color: #35475e; overflow-wrap: anywhere; display: -webkit-box;
+                    -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+                [role=progressbar] { margin-top: 10px; height: 4px; border-radius: 4px; overflow: hidden; background: #102b5017 }
+                i { display: block; height: 100%; background: var(--accent); transform-origin: left }
+                @media (prefers-reduced-motion: no-preference) {
+                    section { animation: enter .3s cubic-bezier(.2,.85,.3,1.12) }
+                    i { transition: transform .28s cubic-bezier(.2,.85,.3,1) }
+                    @keyframes enter { from { opacity: 0; transform: translateY(-5px) scale(.98) } }
+                }
+                @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+                    section { background: white; backdrop-filter: none; border-color: #8796a6 }
+                }
+            </style>
+            <section role="status" aria-atomic="true">
+                <header><strong></strong><span></span></header>
+                <p></p>
+                <div role="progressbar" aria-label="当前阶段进度" hidden><i></i></div>
+            </section>`;
+        document.documentElement.append(host);
+    }
+    host.dataset.owner = owner;
+    const root = host.shadowRoot;
+    const clean = text => String(text || '').replace(/\u00b7/g, ' ').trim().slice(0, 240);
+    const message = clean(status.message);
+    const state = status.state || 'running';
+    root.querySelector('section').dataset.state = state;
+    root.querySelector('strong').textContent = clean(status.title);
+    const labels = { waiting: '等待中', paused: '已暂停', error: '配置失败' };
+    root.querySelector('span').textContent = labels[state] || '采集中';
+    root.querySelector('p').textContent = message;
+
+    // 榜单同时给出页数和条数，末页可能未满，按条数计算。
+    const counts = [...message.matchAll(/(?:^|\s)(\d+)\/(\d+)(?=\s|$)/g)].at(-1);
+    const bar = root.querySelector('[role=progressbar]');
+    bar.hidden = state !== 'running' || /重试/.test(message) || !counts || Number(counts[2]) === 0;
+    if (!bar.hidden) {
+        const fraction = Math.min(1, counts[1] / counts[2]);
+        bar.setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
+        bar.firstElementChild.style.transform = 'scaleX(' + fraction + ')';
+    }
+}
 
 const startCollectionCommands = ({ kind, label, active, handlers }) => {
     if (typeof GM_xmlhttpRequest !== 'function' || typeof crypto === 'undefined' || !crypto.randomUUID) return;
@@ -141,7 +228,7 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.21.0',
+        version: '1.22.0',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -938,10 +1025,21 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
     const presetLabels = new Set(compassPreset.map(metric => metric.label));
     let presetState = 'idle';
     let presetMessage = '等待开始';
+    let presetError, presetErrorTimer;
+
+    function showPresetError(message) {
+        presetError = message;
+        clearTimeout(presetErrorTimer);
+        presetErrorTimer = setTimeout(() => {
+            presetError = '';
+            updateHud();
+        }, 5000);
+    }
 
     function setPresetStatus(status, message) {
         presetState = status;
         presetMessage = message;
+        if (status === 'error') showPresetError(message);
         updateHud();
     }
 
@@ -1124,6 +1222,7 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
     function setProductPresetStatus(status, message) {
         productPresetState = status;
         productPresetMessage = message;
+        if (status === 'error') showPresetError(message);
         updateHud();
     }
 
@@ -1368,6 +1467,17 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
         createLegacyHud();
     }
 
+    const collectionPanelStyle = `
+        :host([data-collecting="true"]) #douyin-sentinel-panel {
+            position: fixed; top: 102px; left: min(666px, 100% - 1083px); width: 416px;
+        }
+        @media (max-width: 1095px) {
+            :host([data-collecting="true"]) #douyin-sentinel-panel {
+                left: auto; right: 12px; width: min(360px, 100% - 24px);
+            }
+        }
+    `;
+
     function createVueHud() {
         const Vue = vueRuntime;
         const ElementPlus = elementPlusRuntime;
@@ -1422,6 +1532,7 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
             *, *::before, *::after { box-sizing: border-box; }
             :host([hidden]), [hidden] { display: none !important; }
             .sentinel-frame { width: 100%; }
+            ${collectionPanelStyle}
             .sentinel-card {
                 max-height: min(620px, calc(100dvh - 115px));
                 overflow: hidden;
@@ -1763,6 +1874,7 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
                     transition: transform 0.26s var(--ease-spring);
                 }
                 [aria-expanded="true"] .chevron { margin-top: -3px; transform: rotate(135deg); }
+                ${collectionPanelStyle}
                 .panel {
                     display: flex;
                     flex-direction: column;
@@ -2064,9 +2176,29 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
         row.rawPreview.textContent = sanitizeText(observation.preview);
     }
 
+    function compassCollectionStatus() {
+        const title = '直播罗盘';
+        if (presetState === 'configuring' || presetState === 'waiting') {
+            return { title, message: presetMessage, state: presetState === 'waiting' ? 'waiting' : 'running' };
+        }
+        const products = state.productCollection;
+        if (productPresetState === 'configuring' || (products.configurationReady && products.awaitingInitial)) {
+            return { title, message: productPresetMessage, state: productPresetState === 'configuring' ? 'running' : 'waiting' };
+        }
+        if (presetError && (presetState === 'error' || productPresetState === 'error')) {
+            return { title, message: presetError, state: 'error' };
+        }
+        if (!state.capturedCount) return null;
+        const reports = products.configurationReady ? ` 商品 ${products.reportSequence} 次` : '';
+        return { title, message: `已采集 ${state.capturedCount} 条 已回传 ${state.sentCount} 条${reports}`, state: 'running' };
+    }
+
     function updateHud() {
         if (!hud) return;
         hud.host.hidden = !isActiveLivePage();
+        const collectionStatus = hud.host.hidden ? null : compassCollectionStatus();
+        hud.host.dataset.collecting = String(Boolean(collectionStatus));
+        renderCollectionStatus(collectionStatus);
         if (hud.host.hidden) return;
 
         if (hud.vue) {
@@ -4252,6 +4384,10 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
                 .toggle:active{cursor:grabbing}
                 .wrap{position:fixed;top:20px;right:20px;width:min(420px,calc(100vw - 32px));max-height:calc(100vh - 84px);overflow-y:auto;border:1px solid rgba(255,255,255,0.82);border-radius:22px;background:rgba(255,255,255,0.64);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);box-shadow:0 24px 60px rgba(15,23,42,0.14),0 4px 16px rgba(15,23,42,0.06),inset 0 1px 1.5px rgba(255,255,255,0.92)}
                 .wrap::-webkit-scrollbar{width:6px}
+                .wrap[data-collecting]{width:min(355px,calc(100vw - 32px))}
+                @media (min-width:361px){
+                    .wrap[data-collecting] .grid-range{grid-template-columns:repeat(2,minmax(0,1fr))}
+                }
                 .wrap::-webkit-scrollbar-thumb{background:rgba(15,23,42,0.16);border-radius:999px}
                 .wrap::-webkit-scrollbar-track{background:transparent}
                 header{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-bottom:1px solid rgba(15,23,42,0.06);background:rgba(255,255,255,0.52);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);cursor:grab;touch-action:none;user-select:none}
@@ -4618,10 +4754,17 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
             GM_setValue(settingsKey, { ...settings, concurrencyDefault: defaultConcurrency });
         }
 
+        function fitPanel() {
+            panel.toggleAttribute('data-collecting', Boolean(document.getElementById('w-assistant-collection-status')));
+        }
+
         function setOpen(open) {
             panel.hidden = !open;
             toggle.setAttribute('aria-expanded', String(open));
-            if (open) applySavedPos(panel, GM_getValue(`${posKey}:panel`, null));
+            if (open) {
+                fitPanel();
+                applySavedPos(panel, GM_getValue(`${posKey}:panel`, null));
+            }
         }
 
         function selectedArchives() {
@@ -4893,7 +5036,23 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
             get('liveSync').disabled = syncing || Boolean(active && !active.paused) || !liveReports.size;
         }
 
+        function qianchuanCollectionStatus(job) {
+            if (!job || job.shopIndex >= job.shops.length) return null;
+            const index = job.shopIndex ?? 0;
+            const shop = job.shops[index];
+            const position = `${index + 1}/${job.shops.length}`;
+            const task = job.type === 'performance' ? '直播业绩' : '千川商品';
+            const detail = job.paused ? job.error : lastProgressDetail;
+            return {
+                title: `${task} ${position} 店`,
+                message: (detail || shop).replace(`${shop} ${position}`, shop),
+                state: job.paused ? 'paused' : 'running'
+            };
+        }
+
         function renderViewStatus(active = readJob()) {
+            renderCollectionStatus(qianchuanCollectionStatus(active));
+            if (!panel.hidden) fitPanel();
             const activeView = active ? jobView(active) : null;
             const otherJob = active && activeView !== view;
             const { message = '', error = false } = statusByView[view] || {};

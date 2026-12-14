@@ -423,7 +423,7 @@
             status('report', '请先选择排班表和至少一家店铺的小时明细。', true);
             return;
         }
-        const split = panel.querySelector('[name="wp-report-mode"]:checked').value === 'stores';
+        const split = get('stores-tab').getAttribute('aria-selected') === 'true';
         const downloads = event.submitter?.value === 'download';
         const version = reportRevision;
         pendingReport = true;
@@ -537,12 +537,19 @@
             const selected = tab === candidate;
             candidate.setAttribute('aria-selected', String(selected));
             candidate.tabIndex = selected ? 0 : -1;
-            panel.querySelector('#' + candidate.getAttribute('aria-controls')).hidden = !selected;
         }
-        active = tab.getAttribute('aria-controls').slice(3);
+        const view = tab.getAttribute('aria-controls').slice(3);
+        get(view).setAttribute('aria-labelledby', tab.id);
+        if (active === view) return;
+        active = view;
+        const partTime = active === 'parttime';
+        get('report').hidden = partTime;
+        get('vault').hidden = partTime;
+        document.getElementById('openPerformanceCollection').hidden = partTime;
+        get('parttime').hidden = !partTime;
         resolvedVersion++;
-        if (active === 'report') refreshVisibleDetails();
-        else void refreshPartTime();
+        if (partTime) void refreshPartTime();
+        else refreshVisibleDetails();
     }
 
     for (const [index, tab] of tabs.entries()) {

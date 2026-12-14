@@ -66,6 +66,8 @@ class CompassPage extends EventEmitter {
         this.current = account;
         this.period = '实时';
         this.category = '鞋靴箱包/鞋靴/女鞋';
+        this.initScripts = [];
+        this.hovered = false;
         this.replays = [];
         this.periods = [];
         this.logins = 0;
@@ -77,7 +79,7 @@ class CompassPage extends EventEmitter {
     mainFrame() { return this; }
     url() { return this.href; }
     async bringToFront() {}
-    async addInitScript(fn) { this.initScript = fn.name; }
+    async addInitScript(fn) { this.initScripts.push(fn.name); }
     async goto(url) {
         this.href = url;
         this.logins++;
@@ -107,7 +109,9 @@ class CompassPage extends EventEmitter {
                 if (selector.includes('tab-active')) return matches(this.period) || matches(this.board);
                 return true;
             },
-            hover: async () => {},
+            scrollIntoViewIfNeeded: async () => {},
+            evaluate: async () => this.onPoint?.(text),
+            hover: async () => { this.hovered = true; },
             click: async () => {
                 if (text === '商品榜单' || text === '商家榜单') {
                     this.board = text === '商品榜单' ? '商品卡榜' : '总榜';
@@ -135,6 +139,32 @@ class CompassPage extends EventEmitter {
         return run(arg);
     }
 }
+
+test('指针移向商品卡菜单时停止采集，不再悬停或打开榜单', async () => {
+    const page = new CompassPage();
+    const controller = new AbortController();
+    page.onPoint = () => controller.abort();
+    await assert.rejects(collectRanking({ page, target: product, signal: controller.signal }), { name: 'AbortError' });
+    assert.equal(page.hovered, false);
+    assert.equal(page.board, undefined);
+    assert.equal(page.listenerCount('request'), 0);
+});
+
+test('指针移向商品榜单时出现验证，人工完成前不点击榜单', async () => {
+    const page = new CompassPage();
+    const boardsAtPrompt = [];
+    page.onPoint = name => {
+        if (name === '商品榜单' && page.logins === 1) page.verification = true;
+    };
+    const result = await collectRanking({ page, target: product, progress(message, waiting) {
+        if (!waiting) return;
+        boardsAtPrompt.push(page.board);
+        page.verification = false;
+    } });
+    assert.deepEqual(boardsAtPrompt, [undefined]);
+    assert.equal(page.logins, 2);
+    assert.equal(result.rows.length, 11);
+});
 
 test('商品榜忽略错误类目、来源、筛选与页码，依照真实请求读取至第 200 名', async () => {
     const page = new CompassPage();
@@ -655,7 +685,7 @@ test('人工验证结束后复核页面，再取当前页，不重复首屏', as
     assert.ok(messages.some(message => /滑块验证码.*Chrome/.test(message)));
     assert.deepEqual(changes, [true, false]);
     assert.equal(page.logins, 1);
-    assert.equal(page.initScript, 'watchNoticeOverlays');
+    assert.deepEqual(page.initScripts.sort(), ['installPointer', 'watchNoticeOverlays']);
     assert.equal(page.replays.length, 2);
 });
 

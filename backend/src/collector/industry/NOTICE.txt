@@ -1,4 +1,4 @@
-The industry ranking collector and its offline fixtures adapt code from MyTest (scripts/compass and scripts/web/rank-flow.e2e.mjs).
+The industry ranking collector, its offline fixtures and the shared automation-pointer.js adapt code from MyTest (scripts/compass and scripts/web/rank-flow.e2e.mjs).
 
 MIT License
 

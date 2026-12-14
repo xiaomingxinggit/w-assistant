@@ -1,5 +1,6 @@
 const { setTimeout: delay } = require('node:timers/promises');
 const { ReportError } = require('../qianchuan-browser/network');
+const { pointAt } = require('../automation-pointer');
 
 function productTable() {
     let columns, total, pageSize, number = 0;
@@ -141,10 +142,14 @@ async function collectProductTable({ page, target, progress, signal, confirmFilt
         }
         const done = table.append({ ...part, number: part.number ?? number });
         count += part.rows.length;
-        progress('第 ' + number + ' 页 已采集 ' + count + ' 条');
+        const quantity = part.total === null ? count : count + '/' + part.total;
+        progress('第 ' + number + ' 页 已采集 ' + quantity + ' 条');
         if (done) return table.result();
         previous = candidate;
-        await page.locator(nextSelector).filter({ visible: true }).click({ timeout: 8000 });
+        const next = page.locator(nextSelector).filter({ visible: true });
+        await pointAt(page, next, 8000);
+        await confirmFilters();
+        await next.click({ timeout: 8000 });
     }
 }
 

@@ -212,6 +212,85 @@ test('旧版商品周期只归商品卡榜，默认采集总榜实时，旧任�
     assert.equal(active.get('industryPeriod').value, '近7天');
 });
 
+test('商品榜和商家榜预览按支付金额降序，区间依次比较下限和上限，同额保留罗盘顺序', async () => {
+    const goods = {
+        ...product, board: '总榜', rowCount: 5, columns: ['商品名称', '价格带', '用户支付金额'],
+        rows: [
+            { label: '1', values: ['单鞋', '¥990', '¥900-¥950'] },
+            { label: '2', values: ['凉鞋', '¥180', '¥1,200-¥1,500'] },
+            { label: '3', values: ['短靴', '¥100', '¥1,200-¥2,000'] },
+            { label: '4', values: ['长靴', '¥200', '¥1,200-¥2,000'] },
+            { label: '5', values: ['拖鞋', '¥110', '¥1,100-¥3,000'] }
+        ]
+    };
+    const shops = {
+        ...merchant, rowCount: 4, columns: ['店铺名称', '支付金额', '排名变化'],
+        rows: [
+            { label: '1', values: ['一店', '', '+2'] },
+            { label: '2', values: ['二店', '¥9800.5', '新上榜'] },
+            { label: '3', values: ['三店', '￥1.2万', '-1'] },
+            { label: '4', values: ['四店', '¥0', '0'] }
+        ]
+    };
+    const { get, click } = await dashboard(url => {
+        if (url === collection) return idle;
+        if (url === reports) return { reports: [summary(goods), summary(shops)] };
+        return url.endsWith('/p') ? goods : shops;
+    });
+    const names = () => get('industryRows').children.map(row => row.children[1].textContent);
+    assert.deepEqual(names(), ['短靴', '长靴', '凉鞋', '拖鞋', '单鞋']);
+    assert.equal(get('industryHead').children[3].getAttribute('aria-sort'), 'descending');
+    const first = get('industryRows').children[0].children;
+    assert.equal(first[0].textContent, '1');
+    assert.match(first[0].title, /罗盘排名.*3/);
+    assert.equal(first[3].textContent, '¥1,200-¥2,000');
+    await click('industryMerchant');
+    assert.deepEqual(names(), ['三店', '二店', '四店', '一店']);
+    assert.equal(get('industryHead').children[2].getAttribute('aria-sort'), 'descending');
+    assert.equal(get('industryHead').children[3].textContent, '罗盘排名变化');
+    assert.equal(get('industryRows').children[0].children[3].textContent, '-1');
+    await click('industryProduct');
+    assert.deepEqual(names(), ['短靴', '长靴', '凉鞋', '拖鞋', '单鞋']);
+});
+
+test('支付金额整列缺失时不标记金额排名', async () => {
+    const missing = {
+        ...product, board: '总榜', columns: ['商品名称', '用户支付金额'],
+        rows: [{ label: '1', values: ['单鞋', '—'] }]
+    };
+    const { get } = await dashboard(url => {
+        if (url === collection) return idle;
+        if (url === reports) return { reports: [summary(missing)] };
+        return missing;
+    });
+    assert.equal(get('industryHead').children[0].textContent, '排名');
+    assert.ok(!get('industryHead').children[2].getAttribute('aria-sort'));
+});
+
+test('搜索榜识别搜索用户支付金额，切换到缺少金额列的记录后沿用原排名', async () => {
+    const search = {
+        ...product, board: '搜索榜', rowCount: 2, columns: ['商品名称', '商品曝光人数', '搜索用户支付金额'],
+        rows: [
+            { label: '1', values: ['单鞋', '200', '¥9.99'] },
+            { label: '2', values: ['短靴', '100', '¥10'] }
+        ]
+    };
+    const old = {
+        ...search, id: 'old', columns: ['商品名称', '支付金额占比'],
+        rows: [{ label: '1', values: ['单鞋', '20%'] }, { label: '2', values: ['短靴', '80%'] }]
+    };
+    const { get, change } = await dashboard(url => {
+        if (url === collection) return idle;
+        if (url === reports) return { reports: [summary(search), summary(old)] };
+        return url.endsWith('/p') ? search : old;
+    });
+    await change('industryBoard', '搜索榜');
+    assert.equal(get('industryRows').children[0].children[1].textContent, '短靴');
+    await change('industryHistory', 'old');
+    assert.equal(get('industryRows').children[0].children[1].textContent, '单鞋');
+    assert.ok(get('industryHead').children.every(cell => !cell.getAttribute('aria-sort')));
+});
+
 test('商品卡榜兼容旧记录，切换子榜时历史、预览和下载不受迟到的旧请求影响', async () => {
     const delayed = Promise.withResolvers();
     const live = { ...product, id: 'live', board: '直播榜' };

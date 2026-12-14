@@ -18,10 +18,12 @@ test('a slider at first login or during a shop change pauses the account check a
     const events = [];
     let challenged = true, switched = false;
     const locator = {
-        and: () => locator, filter: () => locator, hover: async () => {},
-        click: async () => { challenged = switched = true; }
+        scrollIntoViewIfNeeded: async () => {}, evaluate: async () => {},
+        filter: () => locator, hover: async () => {}, click: async () => {},
+        and: () => ({ ...locator, click: async () => { challenged = switched = true; } })
     };
     const page = {
+        bringToFront: async () => {},
         isClosed: () => false, locator: () => locator, getByText: () => locator,
         url: () => origin + (challenged && !switched ? '/login' : '/home?aavid=' + (switched ? '456' : '123')),
         evaluate: async () => challenged ? { verification: true } :
@@ -92,10 +94,12 @@ test('a closed page during a slider clears the pending notice and stops account 
 test('a shop name may switch before the header and URL have received the new advertiser ID', async () => {
     let switched = false, reads = 0, account = '123';
     const locator = {
-        and: () => locator, filter: () => locator, hover: async () => {},
-        click: async () => { switched = true; }
+        scrollIntoViewIfNeeded: async () => {}, evaluate: async () => {},
+        filter: () => locator, hover: async () => {}, click: async () => {},
+        and: () => ({ ...locator, click: async () => { switched = true; } })
     };
     const page = {
+        bringToFront: async () => {},
         isClosed: () => false, goto: async () => {}, locator: () => locator, getByText: () => locator,
         url: () => origin + '/overall-prom?aavid=' + account,
         evaluate: async () => {
@@ -128,6 +132,28 @@ test('a login redirect during collection waits for the shop to return and rechec
     assert.equal(reads, 2);
     page.evaluate = async () => ({ name: shops[1], account: '123' });
     await assert.rejects(verify(page), /账户/);
+});
+
+test('切回原店铺时更新采集进度，当前已是原店铺时不提示', async () => {
+    let shop = shops[0];
+    const messages = [];
+    const control = {
+        scrollIntoViewIfNeeded: async () => {}, evaluate: async () => {},
+        hover: async () => {}, click: async () => {}, filter: () => control,
+        and: name => ({ ...control, async click() { shop = name; } })
+    };
+    const page = {
+        isClosed: () => false, url: () => origin + '/home', bringToFront: async () => {},
+        locator: () => control, getByText: name => name,
+        evaluate: async () => ({ name: shop, account: shop === shops[0] ? '123' : '456' })
+    };
+    const browser = await openShops(page, 'products', AbortSignal.timeout(3000), text => messages.push(text));
+    await browser.restore();
+    assert.deepEqual(messages, []);
+    await browser.select(shops[1]);
+    await browser.restore();
+    assert.equal(shop, shops[0]);
+    assert.match(messages.at(-1) ?? '', /恢复原店铺/);
 });
 
 test('the login picker only chooses a unique configured shop, honors the live alias and rejects duplicate labels', () => {
@@ -232,7 +258,7 @@ test('a transient extension detach only resumes the original marked document and
     replacement.isClosed = () => true;
     context.emit('page', next);
     assert.equal(await tracker.recover(replacement, new AbortController().signal), next);
-    assert.deepEqual(next.installed, [['guardDispatch', marker], ['watchNoticeOverlays', undefined]]);
+    assert.deepEqual(next.installed, [['guardDispatch', marker], ['watchNoticeOverlays', undefined], ['installPointer', undefined]]);
     tracker.dispose();
     assert.equal(context.listenerCount('page'), 0);
 });

@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { parseSnapshot, parseLivePerformance, isDate, isLivePerformanceRange } = require('../qianchuan');
 const { Busy } = require('../browser-operations');
+const { createCollectionStatus } = require('../collection-status');
 const { shops, openShops } = require('./shop');
 const { ReportError } = require('./network');
 
@@ -11,6 +12,7 @@ const collect = {
     products: ctx => require('./plans').collectProducts(ctx),
     performance: ctx => require('./live').collectPerformance(ctx)
 };
+const stageNames = { materials: '推商品素材', products: '乘方计划', performance: '直播业绩' };
 
 function parameters(input) {
     const { type, startDate, endDate, date, concurrency, audienceScope } = input;
@@ -182,16 +184,21 @@ class CollectionTasks {
     async execute(signal, ensureActive) {
         const task = this.task;
         const { job } = task;
+        const overlay = createCollectionStatus();
+        const name = job.type === 'performance' ? '直播业绩' : '千川商品';
         let session, browser;
         const progress = (message, waitingForVerification) => {
             if (signal.aborted || (this.waitingForVerification && waitingForVerification === undefined)) return;
             this.waitingForVerification = waitingForVerification === true;
             this.message = display(message);
+            const title = task.order[task.index] ? name + ' ' + (task.index + 1) + '/' + task.order.length + ' 店' : name;
+            overlay.update({ title, message: this.message, state: this.waitingForVerification ? 'waiting' : 'running' });
         };
         const warn = message => { if (!signal.aborted) this.warn(message); };
-        const withPage = async operation => {
+        const withPage = async (step, operation) => {
             for (let retry = 0; ; retry++) {
                 ensureActive();
+                progress(step);
                 try { return await operation(); }
                 catch (error) {
                     ensureActive();
@@ -202,6 +209,8 @@ class CollectionTasks {
                     if (retry >= 2) throw new ReportError('千川标签页连接反复断开，请检查 Chrome 扩展后继续');
                     progress('正在等待 Chrome 重新连接千川标签页', false);
                     await session.recover();
+                    progress('正在重新核对千川账户');
+                    overlay.attach(session.page);
                     await browser?.reattach(session.page);
                 }
             }
@@ -210,9 +219,11 @@ class CollectionTasks {
             if (browser) return browser;
             session = await this.browser.open(signal, progress);
             ensureActive();
+            overlay.attach(session.page);
             await session.enter(progress);
             ensureActive();
-            browser = await withPage(() => this.drivers.openShops(session.page, job.type, signal, progress));
+            overlay.attach(session.page);
+            browser = await withPage('正在核对千川账户', () => this.drivers.openShops(session.page, job.type, signal, progress));
             ensureActive();
             return browser;
         };
@@ -230,16 +241,16 @@ class CollectionTasks {
                     task.plansFirst ? ['products', 'materials'] : ['materials', 'products'];
                 const missing = stages.filter(stage => !task.pending[stage]);
                 if (missing.length) {
-                    progress('正在核对 ' + shop);
                     await open();
-                    const identity = await withPage(() => browser.select(shop));
+                    const identity = await withPage('正在核对 ' + shop, () => browser.select(shop));
                     ensureActive();
                     if (task.account && task.account !== identity.account) throw new ReportError('当前账户与暂存结果不匹配，请检查店铺');
                     task.account = identity.account;
                     for (const stage of missing) {
                         const stageState = {};
-                        const result = await withPage(() => this.drivers[stage]({
-                            ...identity, page: session.page, job, shop, signal, progress, warn, stageState
+                        const result = await withPage('正在采集' + stageNames[stage], () => this.drivers[stage]({
+                            ...identity, page: session.page, job, shop, signal, progress, warn, stageState,
+                            attachPage: overlay.attach
                         }));
                         ensureActive();
                         await identity.verify(session.page);
@@ -286,6 +297,7 @@ class CollectionTasks {
                 this.checkpoint();
             }
         } finally {
+            overlay.dispose();
             await session?.close();
         }
     }

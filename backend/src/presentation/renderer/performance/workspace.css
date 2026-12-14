@@ -16,13 +16,10 @@
     outline-offset: 2px;
 }
 
-#performancePanel .wp-tabs,
-#performancePanel .wp-segments {
+#performancePanel .wp-tabs {
     display: flex;
     width: fit-content;
     max-width: 100%;
-    flex-wrap: wrap;
-    align-items: center;
     gap: 3px;
     padding: 3px;
     border: 1px solid var(--border-subtle);
@@ -30,17 +27,7 @@
     background: var(--seg-bg);
 }
 
-#performancePanel .wp-toolbar { margin-bottom: 12px; }
-#performancePanel .wp-toolbar .collection-entry { margin-left: auto; }
-
-#performancePanel .wp-tabs {
-    background: var(--glass-pill-bg);
-    box-shadow: var(--pill-shadow);
-    backdrop-filter: blur(16px) saturate(150%);
-}
-
-#performancePanel .wp-tabs button,
-#performancePanel .wp-segments span {
+#performancePanel .wp-tabs button {
     display: inline-grid;
     place-items: center;
     min-height: 31px;
@@ -53,8 +40,7 @@
     cursor: pointer;
 }
 
-#performancePanel .wp-tabs [aria-selected="true"],
-#performancePanel .wp-segments input:checked + span {
+#performancePanel .wp-tabs [aria-selected="true"] {
     background: var(--seg-thumb-bg);
     border-color: var(--border-color);
     color: var(--text-main);
@@ -62,21 +48,7 @@
     font-weight: 650;
 }
 
-#performancePanel .wp-segments label { position: relative; }
-#performancePanel .wp-segments input {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    opacity: 0;
-    cursor: pointer;
-}
-
-#performancePanel .wp-segments input:focus-visible + span {
-    outline: 2px solid var(--accent-blue);
-    outline-offset: 1px;
-}
-
-#performancePanel [role="tabpanel"] { display: grid; gap: 12px; min-width: 0; }
+#performanceWorkspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 
 #performancePanel .wp-surface {
     min-width: 0;
@@ -87,21 +59,17 @@
     box-shadow: var(--card-shadow);
 }
 
-#performancePanel .wp-report {
-    grid-template-columns: minmax(0, 1.65fr) minmax(286px, 1fr);
-    align-items: start;
-}
-
-#performancePanel :is(.wp-report-form, .wp-vault, .wp-view-content, .wp-field-section) {
+#performancePanel :is(.wp-main, .wp-report-form, .wp-vault, [role="tabpanel"], .wp-view-content, .wp-field-section) {
     display: grid;
     gap: 12px;
     min-width: 0;
 }
 
-#performancePanel :is(.wp-report-form, .wp-vault) { align-self: stretch; align-content: start; }
+#performancePanel :is(.wp-main, .wp-vault) { align-content: start; }
 #performancePanel h2 { font-size: 15px; font-weight: 650; margin: 0; }
 #performancePanel .wp-view-heading h2 { font-size: 18px; }
 #performancePanel .wp-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+#performancePanel .wp-report-toolbar { justify-content: flex-start; }
 #performancePanel .wp-muted { color: var(--text-muted); font-size: 12px; }
 #performancePanel .wp-schedule-fields { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(150px, 1fr); gap: 10px; }
 #performancePanel .wp-schedule-fields > .wp-field-section { grid-template-rows: auto 1fr; }
@@ -234,20 +202,21 @@
 #performancePanel .wp-table th { position: sticky; top: 0; z-index: 1; background: var(--bg-base); color: var(--text-muted); font-weight: 600; white-space: nowrap; }
 #performancePanel .wp-table tr:hover { background: var(--row-hover); }
 
-@media (max-width: 920px) {
-    #performancePanel .wp-report { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 921px) {
+    #performanceWorkspace:has(.wp-vault:not([hidden])) {
+        grid-template-columns: minmax(0, 1.65fr) minmax(286px, 1fr);
+    }
 }
 @media (max-width: 620px) {
     #performancePanel .wp-surface { padding: 12px; }
-    #performancePanel .wp-tabs { flex: 1 1 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 14px; }
-    #performancePanel .wp-tabs button { padding-inline: 4px; }
     #performancePanel :is(.wp-schedule-fields, .wp-parttime-amounts) { grid-template-columns: minmax(0, 1fr); }
     #performancePanel .wp-shop-grid .wp-upload { min-height: 62px; padding: 6px; }
+}
+@media (max-width: 480px) {
+    #performancePanel .wp-tabs { width: 100%; display: grid; grid-template-columns: 1.45fr 1.45fr 1fr; }
+    #performancePanel .wp-tabs button { padding-inline: 2px; font-size: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
     #performancePanel button { transition: none; }
     #performancePanel button:active:not(:disabled) { transform: none; }
-}
-@media (prefers-reduced-transparency: reduce) {
-    #performancePanel .wp-tabs { background: var(--bg-base); backdrop-filter: none; }
 }

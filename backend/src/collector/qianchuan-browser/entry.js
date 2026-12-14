@@ -1,6 +1,7 @@
 const { origin, ReportError } = require('./network');
 const { createVerificationCheck } = require('./shop');
 const { watchNoticeOverlays } = require('../notice-overlays');
+const { installPointer, pointAt } = require('../automation-pointer');
 
 const home = new URL('https://fxg.jinritemai.com/ffa/mshop/homepage/index');
 
@@ -35,6 +36,7 @@ function guardDispatch(marker) {
 async function registerReportScripts(page, marker) {
     await page.addInitScript(guardDispatch, marker);
     await page.addInitScript(watchNoticeOverlays);
+    await page.addInitScript(installPointer);
 }
 
 async function prepareReportPage(page, marker) {
@@ -43,6 +45,7 @@ async function prepareReportPage(page, marker) {
     try {
         await page.evaluate(guardDispatch, marker);
         await page.evaluate(watchNoticeOverlays);
+        await page.evaluate(installPointer);
     } catch (error) {
         if (!error.message.includes('Execution context was destroyed')) throw error;
     }
@@ -52,6 +55,7 @@ async function enterFromDoudian(page, signal, progress) {
     signal.throwIfAborted();
     progress('正在打开抖店');
     await page.addInitScript(watchNoticeOverlays);
+    await page.addInitScript(installPointer);
     await page.goto(home.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
     const links = page.getByText('巨量千川', { exact: true }).filter({ visible: true });
     const captcha = page.locator('#captcha_container:visible, iframe[src*="captcha"]:visible').first();
@@ -81,6 +85,9 @@ async function enterFromDoudian(page, signal, progress) {
     }
     if (!entry || new URL(page.url()).origin !== home.origin) throw new ReportError('无法确认抖店顶部的巨量千川入口');
     progress('正在从抖店进入千川');
+    await pointAt(page, entry, 6000);
+    await inspect(page);
+    if (new URL(page.url()).origin !== home.origin) throw new ReportError('抖店页面已切换');
     await entry.hover({ timeout: 6000 });
     signal.throwIfAborted();
     if (new URL(page.url()).origin !== home.origin) throw new ReportError('抖店页面已切换');

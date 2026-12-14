@@ -192,6 +192,43 @@
         });
     }
 
+    function sortByPayment(rows, index) {
+        const units = { '': 1, 万: 1e4, 亿: 1e8 };
+        const ranked = rows.map(row => {
+            const text = clean(row.values[index]).replace(/[，,\s]/g, '');
+            const amounts = text.matchAll(/(\d+(?:\.\d+)?)([万亿]?)/g);
+            const [lower = -1, upper = lower] = Array.from(amounts, ([, value, unit]) => Number(value) * units[unit]);
+            return { row, lower, upper };
+        });
+        ranked.sort((a, b) => b.lower - a.lower || b.upper - a.upper);
+        return ranked.map(item => item.row);
+    }
+
+    function renderRanking({ columns, rows }) {
+        const payment = columns.findIndex((name, index) =>
+            /支付金额(?:[（(]元[)）])?$/.test(name.replace(/\s/g, '')) && rows.some(row => /\d/.test(row.values[index])));
+        const byPayment = payment >= 0;
+        const headers = cells('th', columns, columns);
+        if (byPayment) {
+            headers[payment].setAttribute('aria-sort', 'descending');
+            const change = columns.indexOf('排名变化');
+            if (change >= 0) headers[change].textContent = '罗盘排名变化';
+        }
+        get('industryHead').replaceChildren(node('th', byPayment ? '金额排名' : '排名'), ...headers);
+        const ordered = byPayment ? sortByPayment(rows, payment) : rows;
+        get('industryRows').replaceChildren(...ordered.map(({ label, values }, position) => {
+            const row = document.createElement('tr');
+            const rank = node('th', byPayment ? position + 1 : label);
+            const fields = cells('td', columns, values);
+            if (byPayment) {
+                rank.title = '罗盘排名 ' + label;
+                fields[payment].className = 'industry-payment';
+            }
+            row.append(rank, ...fields);
+            return row;
+        }));
+    }
+
     async function loadPreview() {
         const id = history.value;
         const url = archives + '/' + encodeURIComponent(id);
@@ -201,13 +238,7 @@
             const report = await request(url);
             if (index !== previewRequest) return;
             if (boardKey(report) !== currentKey() || report.id !== id) throw new Error('榜单不匹配，请刷新采集记录');
-            const { columns, rows } = report;
-            get('industryHead').replaceChildren(node('th', '排名'), ...cells('th', columns, columns));
-            get('industryRows').replaceChildren(...rows.map(({ label, values }) => {
-                const row = document.createElement('tr');
-                row.append(node('th', label), ...cells('td', columns, values));
-                return row;
-            }));
+            renderRanking(report);
             get('industrySummary').textContent = clean([report.shop, range(report), report.rowCount + ' 条'].join('  '));
             get('industryCsv').href = url + '/csv';
             get('industryJson').href = url + '/json';

@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const { Busy } = require('../browser-operations');
+const { createCollectionStatus } = require('../collection-status');
 const { ReportError } = require('../qianchuan-browser/network');
 const { rankTarget, parseRanking } = require('./report');
 
@@ -38,16 +39,23 @@ class IndustryTasks {
 
     async execute(signal) {
         const status = this.status;
-        const progress = (message, waitingForVerification = false) => {
-            if (signal.aborted) return;
-            status.waitingForVerification = waitingForVerification;
+        const overlay = createCollectionStatus();
+        const { board, period } = status.job;
+        const title = (board === '总榜' ? '商品总榜' : board ?? '商家榜') + ' ' + period;
+        const progress = (message, waitingForVerification) => {
+            if (signal.aborted || (status.waitingForVerification && waitingForVerification === undefined)) return;
+            status.waitingForVerification = waitingForVerification === true;
             status.message = String(message).replaceAll('\u00b7', ' ').slice(0, 240);
+            if (status.state === 'running') {
+                overlay.update({ title, message: status.message, state: status.waitingForVerification ? 'waiting' : 'running' });
+            }
         };
         try {
             const session = await this.browser.open(signal, progress);
             let target, data;
             try {
                 signal.throwIfAborted();
+                overlay.attach(session.page);
                 // 手动配对可能跨过北京时间零点，进入罗盘时再确定整榜的统计区间。
                 const { from, to, ...query } = status.job;
                 target = rankTarget(query);
@@ -58,6 +66,7 @@ class IndustryTasks {
                 };
                 data = await this.collect({ page: session.page, target, signal, progress, onRange });
             } finally {
+                overlay.dispose();
                 await session.close();
             }
             signal.throwIfAborted();
@@ -78,7 +87,7 @@ class IndustryTasks {
                 status.message = '采集已停止';
             } else {
                 status.state = 'failed';
-                progress(error instanceof ReportError ? error.message : '采集失败，请检查罗盘登录、页面和网络后重试');
+                progress(error instanceof ReportError ? error.message : '采集失败，请检查罗盘登录、页面和网络后重试', false);
             }
         }
     }

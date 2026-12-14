@@ -1,5 +1,6 @@
 const { setTimeout: delay } = require('node:timers/promises');
 const { origin, ReportError } = require('./network');
+const { pointAt } = require('../automation-pointer');
 
 const accounts = {
     'chikoku鞋类旗舰店': '74044191239',
@@ -68,7 +69,11 @@ async function waitForAccount(page, { signal, progress, type, inspect }, name, p
             const target = loginChoice((await labels.allTextContents()).map(text => text.trim()), type);
             if (target) {
                 progress('正在进入 ' + target);
-                await labels.and(page.getByText(target, { exact: true })).click({ timeout: 8000 });
+                const label = labels.and(page.getByText(target, { exact: true }));
+                await pointAt(page, label, 8000);
+                await inspect(page);
+                if (!isLogin(page.url())) continue;
+                await label.click({ timeout: 8000 });
                 name = target;
                 start = Date.now();
                 timeout = 30000;
@@ -88,12 +93,23 @@ async function waitForAccount(page, { signal, progress, type, inspect }, name, p
 
 async function switchShop(page, name, checks, previousId) {
     checks.signal.throwIfAborted();
+    async function point(control) {
+        await pointAt(page, control);
+        await checks.inspect(page);
+        checks.signal.throwIfAborted();
+    }
     try {
-        await page.locator('.qc-navigator-account [data-auto-id="popover-hover-slot"]:visible').hover({ timeout: 10000 });
-        await page.locator('.checkout-account:visible').filter({ hasText: /^\s*切换\s*$/ }).click({ timeout: 10000 });
-        await page.locator('.qc-ui-navigator-account-item .account-name:visible')
-            .and(page.getByText(name, { exact: true })).click({ timeout: 10000 });
+        const menu = page.locator('.qc-navigator-account [data-auto-id="popover-hover-slot"]:visible');
+        const change = page.locator('.checkout-account:visible').filter({ hasText: /^\s*切换\s*$/ });
+        const target = page.locator('.qc-ui-navigator-account-item .account-name:visible').and(page.getByText(name, { exact: true }));
+        await point(menu);
+        await menu.hover({ timeout: 10000 });
+        await point(change);
+        await change.click({ timeout: 10000 });
+        await point(target);
+        await target.click({ timeout: 10000 });
     } catch {
+        checks.signal.throwIfAborted();
         throw new ReportError('未找到千川账户切换入口或目标店铺，请检查登录和店铺权限');
     }
     return waitForAccount(page, checks, name, previousId);
@@ -177,6 +193,7 @@ async function openShops(page, type, signal, progress) {
         async restore() {
             if (active.name === initial.name || signal.aborted || page.isClosed()) return;
             await verify();
+            progress('正在恢复原店铺');
             const result = await switchShop(page, initial.name, checks, active.account);
             if (result.account !== initial.account) throw new ReportError('请检查千川当前店铺');
         }

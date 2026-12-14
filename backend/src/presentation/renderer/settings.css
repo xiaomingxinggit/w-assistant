@@ -289,10 +289,6 @@
     font-weight: 600;
 }
 
-#playwrightTokenHelp {
-    line-height: 1.65;
-}
-
 .settings-field input::placeholder {
     color: var(--text-muted);
     opacity: 1;

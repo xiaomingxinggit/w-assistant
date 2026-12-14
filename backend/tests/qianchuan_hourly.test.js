@@ -25,14 +25,14 @@ const stats = (rows, extra) => ({
     status_code: 0, data: { StatsData: { TotalCount: rows.length, Rows: rows, ...extra } }
 });
 const element = (textContent, props) => ({
-    textContent, isConnected: true, getClientRects: () => [1],
+    textContent, isConnected: true, getClientRects: () => [1], scrollIntoView() {},
     getAttribute: () => null, querySelectorAll: () => [], ...props
 });
 
 function fixture(t, options = {}) {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
     const controller = new AbortController();
-    const triggers = [], replays = [], messages = [];
+    const triggers = [], replays = [], messages = [], actions = [];
     let liveSelected = false, calendarOpen = false, challenge = false;
     const tabList = { querySelectorAll: () => tabs };
     function tab(text, selected) {
@@ -106,6 +106,7 @@ function fixture(t, options = {}) {
         browser.href = origin + '/?aavid=' + account;
         browser.url = () => browser.href;
         browser.mainFrame = () => browser;
+        browser.bringToFront = async () => {};
         browser.isClosed = () => Boolean(browser.closed);
         browser.close = async () => { browser.closed = true; };
         browser.addInitScript = async fn => { (browser.guards ??= []).push(fn.name); };
@@ -116,6 +117,13 @@ function fixture(t, options = {}) {
         };
         const getComputedStyle = () => ({ opacity: '1', display: 'block', visibility: 'visible' });
         const window = { getComputedStyle };
+        window[Symbol.for('w-assistant.pointer')] = {
+            async move(node) {
+                actions.push(node.textContent || 'calendar');
+                options.onPoint?.(node, controller);
+            },
+            press() { actions.push('press'); }
+        };
         const sandbox = vm.createContext({
             window, top: window, getComputedStyle, document, URL, AbortSignal, Request,
             MutationObserver: class { observe() {} },
@@ -158,10 +166,11 @@ function fixture(t, options = {}) {
         let done = false;
         const pending = collectPerformance({
             page, shop, account, job, signal: controller.signal, progress: message => messages.push(message),
-            stageState: options.stageState,
+            stageState: options.stageState, attachPage: options.attachPage,
             async verify(current) {
                 assert.equal(new URL(current.url()).searchParams.get('aavid'), account);
                 assert.equal(current.isClosed(), false);
+                if (current === detail && challenge) options.onVerification?.();
                 if (current === detail) challenge = false;
             }
         });
@@ -173,8 +182,23 @@ function fixture(t, options = {}) {
         assert.ok(done, 'collector must settle before the test deadline');
         return pending;
     }
-    return { page, detail, unrelated, controller, triggers, replays, messages, run };
+    return { page, detail, unrelated, controller, triggers, replays, messages, actions, run };
 }
+
+test('the live tab, plan, calendar and shortcut each receive the pointer before a press', async t => {
+    const f = fixture(t, { popup: true });
+    await f.run();
+    assert.deepEqual(f.actions, ['直播', 'press', alias, 'press', 'calendar', 'press', '昨天', 'press']);
+});
+
+test('cancelling while approaching a plan prevents its detail from opening', async t => {
+    const f = fixture(t, { onPoint(node, controller) {
+        if (node.textContent === alias) controller.abort();
+    } });
+    await assert.rejects(f.run(), { name: 'AbortError' });
+    assert.equal(f.page.url(), origin + '/overall-prom?aavid=' + account);
+    assert.equal(f.page.listenerCount('popup'), 0);
+});
 
 test('hourly collection retries transient failures once, limits concurrent days to two and returns sorted rows', async t => {
     let active = 0, maxActive = 0;
@@ -355,7 +379,7 @@ test('only the detail popup is used and closed when an unrelated tab also opens'
     assert.equal(performance.rows.length, 1);
     assert.equal(f.unrelated.isClosed(), false);
     assert.equal(f.unrelated.guards, undefined);
-    assert.deepEqual(f.detail.guards, ['guardDispatch', 'watchNoticeOverlays']);
+    assert.deepEqual(f.detail.guards, ['guardDispatch', 'watchNoticeOverlays', 'installPointer']);
     assert.equal(f.detail.isClosed(), true);
 });
 
@@ -375,16 +399,25 @@ test('abort closes a popup while the page is still waiting on the day query', as
 });
 
 test('detail must match the plan ID in the selected link', async t => {
-    const f = fixture(t, { popup: true, link: detailUrl.replace(plan, '779002') });
+    const f = fixture(t, {
+        popup: true, link: detailUrl.replace(plan, '779002'),
+        attachPage: () => assert.fail('不得在其他计划的弹窗显示采集状态')
+    });
     await assert.rejects(f.run(), /直播计划已切换/);
     assert.equal(f.triggers.length, 0);
     assert.equal(f.replays.length, 0);
 });
 
 test('a blank popup navigates to a verified detail and releases all listeners', async t => {
-    const f = fixture(t, { popup: true, blank: true, challenge: true });
+    const attached = [];
+    const f = fixture(t, {
+        popup: true, blank: true, challenge: true, unrelated: true,
+        attachPage: page => attached.push(page.url()),
+        onVerification: () => assert.deepEqual(attached, [detailUrl])
+    });
     const { performance } = await f.run();
     assert.equal(performance.rows.length, 1);
+    assert.deepEqual(attached, [detailUrl]);
     assert.equal(f.detail.listenerCount('framenavigated'), 0);
     assert.equal(f.detail.isClosed(), true);
 });

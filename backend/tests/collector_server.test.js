@@ -248,7 +248,9 @@ test('the dashboard renders the native performance tools and serves their local 
     assert.doesNotMatch(dashboard.body, /<iframe\b|<!--PERFORMANCE_WORKSPACE-->/i);
     const performanceTabs = Array.from(dashboard.body.matchAll(/<button\b[^>]*\brole="tab"[^>]*\baria-controls="(wp-[^"]+)"[^>]*>([^<]+)<\/button>/g),
         ([, panel, label]) => [panel, label]);
-    assert.deepEqual(performanceTabs, [['wp-report', '业绩计算'], ['wp-parttime', '兼职计费']]);
+    assert.deepEqual(performanceTabs, [
+        ['wp-report', '汇总全直播间'], ['wp-report', '汇总分直播间'], ['wp-parttime', '兼职计费']
+    ]);
     for (const [panel] of performanceTabs) {
         assert.ok(dashboard.body.includes(`id="${panel}"`));
     }

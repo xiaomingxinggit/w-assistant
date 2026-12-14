@@ -1,7 +1,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { ReportError, origin, paths } = require('./network');
 const {
-    DataError, trendKeys, trendMetrics, offsetDay, timeRange, count, verify, delay, poll,
+    DataError, trendKeys, trendMetrics, offsetDay, timeRange, count, point, delay, poll,
     runReport, replay, batches, dailyMetrics
 } = require('./product-report');
 
@@ -49,28 +49,35 @@ async function materialTemplate(ctx, records) {
     const { page } = ctx;
     const tab = page.locator('[role=tab]:visible').filter({ hasText: /^\s*视频素材\s*$/ }).first();
     const radio = page.locator('label:visible').filter({ hasText: /^\s*推商品\s*$/ }).first();
+    const checked = () => radio.locator('input').isChecked();
     let after = 0;
-    if (!await poll(ctx, () => tab.isVisible())) throw new ReportError('等待视频素材标签超时');
-    if (await tab.getAttribute('aria-selected') !== 'true') {
+    async function select(control, selected) {
+        if (await selected()) return;
+        await point(ctx, control);
+        // 页面可能在指针移动时自动选中并发出唯一一次素材请求。
+        if (await selected()) return;
         after = records.at(-1)?.sequence ?? 0;
-        await tab.click();
+        await control.click();
     }
+    if (!await poll(ctx, () => tab.isVisible())) throw new ReportError('等待视频素材标签超时');
+    await select(tab, async () => await tab.getAttribute('aria-selected') === 'true');
     if (!await poll(ctx, () => radio.isVisible())) throw new ReportError('等待推商品筛选超时');
     const find = () => records.findLast(record => record.sequence > after && matchesTemplate(record, ctx));
-    if (!await radio.locator('input').isChecked()) {
-        after = records.at(-1)?.sequence ?? 0;
-        await radio.click();
+    const current = async () => await checked() && find();
+    if (!await checked()) {
+        await select(radio, checked);
     } else if (!await poll(ctx, find, 1200)) {
         const live = page.locator('label:visible').filter({ hasText: /^\s*推直播间\s*$/ }).first();
         if (await live.isVisible()) {
-            await live.click();
-            await delay(ctx, 250);
-            await verify(ctx);
-            after = records.at(-1)?.sequence ?? 0;
-            await radio.click();
+            await point(ctx, live);
+            if (!find()) {
+                await live.click();
+                await delay(ctx, 250);
+                await select(radio, current);
+            }
         }
     }
-    const template = await poll(ctx, async () => await radio.locator('input').isChecked() && find());
+    const template = await poll(ctx, current);
     if (!template) throw new ReportError('等待当前店铺的推商品素材请求超时');
     return template;
 }

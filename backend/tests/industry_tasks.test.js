@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { EventEmitter } = require('node:events');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -68,9 +69,23 @@ async function fixture(t, overrides = {}) {
 
 test('行业榜单等待滑块时保留任务，停止后立即清除验证提醒', async t => {
     const waiting = Promise.withResolvers();
+    const updates = [];
     const { json, wait } = await fixture(t, {
+        async connect() {
+            const page = Object.assign(new EventEmitter(), {
+                url: () => 'https://compass.jinritemai.com/shop',
+                isClosed: () => false,
+                async evaluate(fn, status) {
+                    if (fn.name === 'renderCollectionStatus') updates.push(status);
+                }
+            });
+            return { page, async close() {} };
+        },
         async collectRanking({ signal, progress }) {
+            progress('第 1/2 页 已采集 20/40 条');
+            await new Promise(setImmediate);
             progress('遇到滑块验证码', true);
+            progress('第 2/2 页 已采集 40/40 条');
             waiting.resolve();
             await delay(5000, null, { signal });
         }
@@ -78,10 +93,14 @@ test('行业榜单等待滑块时保留任务，停止后立即清除验证提�
     const { id } = await json(jobs + '/start', merchant);
     await waiting.promise;
     const task = await json(jobs);
+    const onScreen = updates.at(-1);
     assert.equal(task.state, 'running');
     assert.equal(task.waitingForVerification, true);
     assert.equal((await json(jobs + '/stop', { id })).waitingForVerification, false);
     assert.equal((await wait('stopped')).waitingForVerification, false);
+    assert.ok(updates.some(status => status?.state === 'running' && status.message === '第 1/2 页 已采集 20/40 条'));
+    assert.deepEqual(onScreen, { title: '商家榜 近7天', message: '遇到滑块验证码', state: 'waiting' });
+    assert.equal(updates.at(-1), null);
 });
 
 test('industry tasks reject foreign requests and extra parameters before connecting', async t => {

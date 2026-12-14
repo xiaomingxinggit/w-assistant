@@ -32,6 +32,7 @@ function fixture(job = {}) {
     const controller = new AbortController();
     const state = { selected: true, value: keyword, account, warnings, controller };
     const page = {
+        bringToFront: async () => {},
         url: () => state.url,
         async goto(url) {
             assert.ok(state.observing);
@@ -41,6 +42,8 @@ function fixture(job = {}) {
         locator(selector) {
             return {
                 first() { return this; },
+                scrollIntoViewIfNeeded: async () => {},
+                evaluate: async () => state.onPoint?.(selector),
                 filter({ hasText }) { this.label = hasText; return this; },
                 locator: page.locator,
                 isVisible: () => {
@@ -61,6 +64,8 @@ function fixture(job = {}) {
                         state.select();
                     } else if (selector.includes('search-icon')) state.submit();
                     else if (selector.includes('clear-icon')) state.value = '';
+                    else if (this.label?.test('推直播间')) state.onLive?.();
+                    else if (this.label?.test('推商品')) state.onProduct?.();
                 }
             };
         }
@@ -274,6 +279,34 @@ test('a store switch during an auxiliary query stops the entire report', async t
     assert.equal(f.observing, false);
 });
 
+test('materials keep the first request when the page selects products during pointer movement', async t => {
+    const f = materialsFixture([]);
+    const send = f.open;
+    f.open = () => {};
+    f.selected = false;
+    f.onPoint = () => {
+        f.selected = true;
+        send();
+    };
+    const { materials } = await run(t, () => collectMaterials(f.ctx));
+    assert.equal(materials.total, '0');
+    assert.equal(f.main.length, 1);
+});
+
+test('materials switch back to products when the live filter updates late', async t => {
+    const f = materialsFixture([]);
+    const send = f.open;
+    f.open = () => {};
+    f.onLive = () => { setTimeout(() => { f.selected = false; }, 450); };
+    f.onPoint = () => new Promise(resolve => setTimeout(resolve, 500));
+    f.onProduct = () => {
+        f.selected = true;
+        send();
+    };
+    const { materials } = await run(t, () => collectMaterials(f.ctx));
+    assert.equal(materials.total, '0');
+});
+
 test('valid zero materials have no daily, audience or association requests', async t => {
     const f = materialsFixture([], { startDate: '2026-12-03' });
     const { materials, associations } = await run(t, () => collectMaterials(f.ctx));
@@ -328,6 +361,15 @@ function plansFixture(job) {
     };
     return f;
 }
+
+test('a shop change during pointer movement stops the plan click before it can submit', async t => {
+    const f = plansFixture();
+    f.selected = false;
+    f.onPoint = () => { f.account = 'changed'; };
+    f.select = () => assert.fail('selection on a different account');
+    await assert.rejects(run(t, () => collectProducts(f.ctx)), /账户已切换/);
+    assert.equal(f.selected, false);
+});
 
 test('plans select the current self-selection session, merge optional products and fetch only required trends', async t => {
     const f = plansFixture({ startDate: '2026-12-01', concurrency: 1 });

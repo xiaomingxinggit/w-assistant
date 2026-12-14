@@ -60,10 +60,13 @@ function fixture() {
     const entry = {
         filter: () => entry, or: () => entry, first: () => entry, waitFor: async () => {}, count: async () => 1,
         nth: () => entry, boundingBox: async () => ({ x: 220, y: 18, width: 63, height: 20 }),
+        scrollIntoViewIfNeeded: async () => steps.push('scroll'),
+        evaluate: async () => steps.push('point'),
         hover: async () => steps.push('hover'), click: async () => steps.push('click')
     };
     const page = {
         addInitScript: async fn => steps.push(fn.name),
+        bringToFront: async () => steps.push('front'),
         goto: async url => { current = url; steps.push(url); },
         url: () => current,
         locator: () => ({ first: () => ({ isVisible: async () => page.challenged ?? false }) }),
@@ -82,7 +85,15 @@ test('uses the unique top DouDian entry and listens for its own popup before cli
     const { steps, page, child } = fixture();
     const popup = await enterFromDoudian(page, new AbortController().signal, () => {});
     assert.equal(popup, child);
-    assert.deepEqual(steps, ['watchNoticeOverlays', dian, 'hover', 'popup', 'click']);
+    assert.deepEqual(steps, ['watchNoticeOverlays', 'installPointer', dian, 'front', 'scroll', 'point', 'hover', 'popup', 'click']);
+});
+
+test('stopping while the pointer approaches the DouDian entry prevents the hover and popup', async () => {
+    const { steps, entry, page } = fixture();
+    const controller = new AbortController();
+    entry.evaluate = async () => controller.abort();
+    await assert.rejects(enterFromDoudian(page, controller.signal, () => {}), { name: 'AbortError' });
+    assert.ok(!steps.includes('hover') && !steps.includes('click'));
 });
 
 test('a visible slider on the DouDian page gets a manual prompt before the Qianchuan entry is used', async () => {

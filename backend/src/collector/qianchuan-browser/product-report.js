@@ -2,6 +2,7 @@ const timers = require('node:timers/promises');
 const { cleanBusinessData } = require('../qianchuan');
 const { ReportError, observe } = require('./network');
 const { isLogin } = require('./shop');
+const { pointAt } = require('../automation-pointer');
 
 // Only malformed or missing report data can be skipped on an auxiliary query.
 class DataError extends ReportError {}
@@ -37,6 +38,11 @@ async function verify(ctx) {
     ctx.signal?.throwIfAborted();
     await ctx.verify(ctx.page);
     ctx.signal?.throwIfAborted();
+}
+
+async function point(ctx, control) {
+    await pointAt(ctx.page, control);
+    await verify(ctx);
 }
 
 function delay(ctx, ms) {
@@ -138,6 +144,6 @@ async function dailyMetrics(ctx, label, collect) {
 }
 
 module.exports = {
-    DataError, trendKeys, trendMetrics, offsetDay, timeRange, count, verify, delay, poll,
+    DataError, trendKeys, trendMetrics, offsetDay, timeRange, count, verify, point, delay, poll,
     runReport, responseData, replay, batches, dailyMetrics
 };

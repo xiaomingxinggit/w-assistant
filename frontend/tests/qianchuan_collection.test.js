@@ -9,6 +9,7 @@ const source = readFileSync(path.resolve(__dirname, '../src/douyin_sentinel.user
 const entry = '    let captureInstalled = false;';
 assert.ok(source.includes(entry), 'Qianchuan startup entry for test instrumentation');
 const instrumented = source.replace(entry, `
+    const renderCollectionStatus = globalThis.observeCollectionStatus;
     if (globalThis.queueStubs) {
         collectMaterials = queueStubs.collectMaterials;
         collectProducts = queueStubs.collectProducts;
@@ -21,6 +22,7 @@ const instrumented = source.replace(entry, `
         showStatus = performanceStubs.showStatus;
     }
     globalThis.qianchuan = {
+        reportProgress: message => showStatus(message),
         archiveKey, buildPage, planFilter,
         paths, collectMaterials, collectProducts, archiveAssociation,
         livePerformanceTemplate, collectLivePerformance, livePerformanceCsv, openLivePerformanceDetail,
@@ -580,6 +582,7 @@ function element(textContent = '', properties = {}) {
 }
 
 function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser = {}) {
+    let collectionStatus = null;
     const nodes = new Map();
     const timers = [];
     const intervals = new Map();
@@ -625,7 +628,7 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser =
             }
         };
     }
-    const panel = { ...positioned(760, 20, 420, 400), hidden: true };
+    const panel = { ...positioned(760, 20, 420, 400), hidden: true, toggleAttribute() {} };
     const toggle = { ...pointerTarget(), setAttribute() {}, focus() {}, closest: () => toggle };
     const header = pointerTarget();
     const shortcut = {
@@ -658,6 +661,7 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser =
     const qc = setup({
         readyState: 'complete',
         body: { append() {} },
+        getElementById: () => null,
         querySelectorAll: () => [],
         createElement(tag) {
             if (tag === 'div' && !host.id) return host;
@@ -667,6 +671,7 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser =
         }
     }, {
         jobAtMount,
+        observeCollectionStatus(status) { collectionStatus = status; },
         Blob,
         crypto: browser.crypto || { randomUUID: () => 'panel-job' },
         Date: class extends Date {
@@ -684,6 +689,7 @@ function mountQianchuanPanel(positions = new Map(), jobAtMount = null, browser =
     }, null);
     return {
         nodes, host, panel, toggle, header, positions, timers, shortcut, markup: root.innerHTML, qc,
+        get collectionStatus() { return collectionStatus; },
         pollCommands: () => intervals.get(2000)?.(),
         results: selectors['.results'], status: selectors['.status']
     };
@@ -818,6 +824,43 @@ test('the Qianchuan tabs switch actions and keep product and live archives separ
     assert.equal(nodes.get('productPanel').hidden, false);
     assert.equal(nodes.get('livePanel').hidden, true);
     assert.equal(nodes.get('archiveDate').value, date);
+});
+
+test('Qianchuan store and stage progress stay visible after closing the panel or selecting the other tab', () => {
+    const mounted = mountQianchuanPanel();
+    const { nodes, qc } = mounted;
+    assert.equal(mounted.collectionStatus, null);
+    nodes.get('batch').onclick();
+    assert.match(mounted.collectionStatus?.title || '', /千川商品 1\/3 店/);
+    assert.match(mounted.collectionStatus.message, /乘方商品计划/);
+    assert.doesNotMatch(mounted.collectionStatus.message, /1\/3/, 'store count is not a stage progress fraction');
+
+    nodes.get('liveTab').onclick();
+    nodes.get('close').onclick();
+    qc.reportProgress(`${shop} 采集计划 26/40`);
+    assert.equal(mounted.collectionStatus.state, 'running');
+    assert.match(mounted.collectionStatus.message, /采集计划 26\/40/);
+    nodes.get('stop').onclick();
+    assert.equal(mounted.collectionStatus, null);
+});
+
+test('Qianchuan restores the paused live job, resumes its current store and clears the status on completion', async () => {
+    const mounted = mountQianchuanPanel(new Map(), {
+        ...job, type: 'performance', startDate: '2026-12-01', endDate: '2026-12-02', paused: true,
+        shops: ['chikoku官方旗舰店', shop], shopIndex: 1, error: '等待计划详情'
+    });
+    const { nodes, qc } = mounted;
+    assert.equal(mounted.collectionStatus?.state, 'paused');
+    assert.match(mounted.collectionStatus.title, /直播业绩 2\/2 店/);
+    assert.match(mounted.collectionStatus.message, /等待计划详情/);
+
+    nodes.get('resume').onclick();
+    assert.equal(mounted.collectionStatus.state, 'running');
+    qc.reportProgress(`${shop} 直播业绩 1/2 天`);
+    nodes.get('productTab').onclick();
+    assert.match(mounted.collectionStatus.message, /直播业绩 1\/2 天/);
+    await qc.run({ ...qc.readJob(), shopIndex: 2 });
+    assert.equal(mounted.collectionStatus, null);
 });
 
 test('a paused live job opens the live tab and its controls remain reachable across tabs', () => {

@@ -1,4 +1,5 @@
 const { test } = require('node:test');
+const { EventEmitter } = require('node:events');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -21,6 +22,17 @@ const stages = {
     products: async () => ({ products: { ...range, products: [] } }),
     performance: async () => ({ performance: { ...range, rows: [{ date, time: '00:00:00', cost: 0, gmv: 0, refundRate1h: 0 }] } })
 };
+
+function taskPage(host) {
+    return Object.assign(new EventEmitter(), {
+        url: () => 'https://' + host + '.jinritemai.com/',
+        isClosed() { return Boolean(this.closed); },
+        updates: [],
+        async evaluate(fn, status) {
+            if (fn.name === 'renderCollectionStatus') this.updates.push(status);
+        }
+    });
+}
 
 async function fixture(t, overrides = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wc-jobs-'));
@@ -67,7 +79,19 @@ async function fixture(t, overrides = {}) {
 test('千川等待滑块时并发进度不会覆盖提醒，验证完成继续同一任务', async t => {
     const waiting = Promise.withResolvers();
     const release = Promise.withResolvers();
+    const doudian = taskPage('fxg'), report = taskPage('qianchuan');
     const { call, wait } = await fixture(t, {
+        async connect() {
+            return {
+                page: doudian,
+                async enter(progress) {
+                    progress('正在打开抖店');
+                    await new Promise(setImmediate);
+                    this.page = report;
+                },
+                async close() {}
+            };
+        },
         async materials({ progress, signal }) {
             progress('遇到滑块验证码', true);
             progress('素材人群 1/2');
@@ -80,12 +104,53 @@ test('千川等待滑块时并发进度不会覆盖提醒，验证完成继续�
     const { id } = await (await call(route + '/start', products)).json();
     await waiting.promise;
     const task = await wait('running');
+    const onScreen = [doudian, report].map(page => page.updates.at(-1));
     release.resolve();
     assert.equal(task.waitingForVerification, true);
     assert.match(task.message, /滑块验证码/);
     const done = await wait('completed');
     assert.equal(done.waitingForVerification, false);
     assert.equal(done.id, id);
+    assert.ok(doudian.updates.some(status => status?.message === '正在打开抖店'));
+    for (const status of onScreen) {
+        assert.deepEqual(status, { title: '千川商品 1/3 店', message: '遇到滑块验证码', state: 'waiting' });
+    }
+    assert.equal(report.updates.some(status => status?.message === '素材人群 1/2'), false);
+    assert.ok(report.updates.some(status => status?.title === '千川商品 3/3 店' && status.state === 'running'));
+    for (const page of [doudian, report]) assert.equal(page.updates.at(-1), null);
+});
+
+test('直播任务在千川重连后把当前店铺和天数进度发到替换页', async t => {
+    const initial = taskPage('qianchuan'), replacement = taskPage('qianchuan');
+    const { call, wait } = await fixture(t, {
+        async connect() {
+            return {
+                page: initial, async enter() {}, async close() {},
+                async recover() { this.page = replacement; }
+            };
+        },
+        async openShops() {
+            return {
+                order: [...shops], async reattach() {}, async restore() {},
+                select: async () => ({ account: '45', verify: async () => {} })
+            };
+        },
+        async performance({ page, progress }) {
+            if (page === initial) {
+                initial.closed = true;
+                initial.emit('close');
+                throw new Error('Target page closed');
+            }
+            progress('直播业绩 1/3 天');
+            await new Promise(setImmediate);
+            return stages.performance();
+        }
+    });
+    await call(route + '/start', live);
+    await wait('completed');
+    const days = replacement.updates.filter(status => status?.message === '直播业绩 1/3 天');
+    assert.deepEqual(days.map(status => status.title), ['直播业绩 1/3 店', '直播业绩 2/3 店', '直播业绩 3/3 店']);
+    assert.equal(replacement.updates.at(-1), null);
 });
 
 test('browser control accepts only same-origin local JSON, never arbitrary parameters or secret reads', async t => {

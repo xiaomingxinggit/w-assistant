@@ -1,6 +1,6 @@
 const { origin, paths, ReportError } = require('./network');
 const {
-    DataError, trendMetrics, timeRange, count, verify, delay, poll, runReport, responseData, replay, batches, dailyMetrics
+    DataError, trendMetrics, timeRange, count, verify, point, delay, poll, runReport, responseData, replay, batches, dailyMetrics
 } = require('./product-report');
 
 const searchWrap = '.aurora-qc-promotion-more-filter-select-input-wrap';
@@ -50,6 +50,8 @@ async function ensureSelection(ctx, mark) {
         if (!await label.isVisible()) return false;
         if (await selected(page)) return await type.isVisible() || await input.isVisible();
         if (Date.now() >= nextAttempt && !await label.locator('input[type="radio"]').isDisabled()) {
+            await point(ctx, label);
+            if (await selected(page)) return;
             mark();
             await label.click();
             nextAttempt = Date.now() + 500;
@@ -65,28 +67,35 @@ async function searchByDouyin(ctx, mark) {
     for (let attempt = 0; attempt < 2 && !await input.isVisible(); attempt++) {
         await verify(ctx);
         if (!await option.isVisible()) {
-            await page.locator(searchWrap + ' .aurora-qc-select-content:visible').first().click();
+            const select = page.locator(searchWrap + ' .aurora-qc-select-content:visible').first();
+            await point(ctx, select);
+            await select.click();
             if (!await poll(ctx, () => option.isVisible())) throw new ReportError('等待抖音号搜索选项超时');
         }
+        await point(ctx, option);
         await option.click();
         await poll(ctx, () => input.isVisible(), attempt ? 20000 : 1500);
     }
     if (!await input.isVisible()) throw new ReportError('等待抖音号搜索框超时');
     async function submit(text) {
-        await verify(ctx);
+        await point(ctx, input);
+        if (text) mark();
         await input.fill(text);
         await verify(ctx);
         const icon = page.locator(searchWrap + ' .aurora-qc-promotion-more-filter-search-icon:visible').first();
-        if (await icon.isVisible()) await icon.click();
-        else await input.press('Enter');
+        if (await icon.isVisible()) {
+            await point(ctx, icon);
+            await icon.click();
+        } else await input.press('Enter');
     }
     if (await input.inputValue() === keyword) {
         const clear = page.locator(searchWrap + ' button.aurora-qc-input-clear-icon:not(.aurora-qc-input-clear-icon-hidden):visible').first();
-        if (await clear.isVisible()) await clear.click();
-        else await submit('');
+        if (await clear.isVisible()) {
+            await point(ctx, clear);
+            await clear.click();
+        } else await submit('');
         if (!await poll(ctx, async () => await input.inputValue() !== keyword)) throw new ReportError('抖音号搜索框未重置');
     }
-    mark();
     await submit(keyword);
 }
 

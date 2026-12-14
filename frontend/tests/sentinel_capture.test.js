@@ -6,7 +6,9 @@ const vm = require('node:vm');
 
 const scriptPath = path.resolve(__dirname, '../src/douyin_sentinel.user.js');
 const scriptSource = fs.readFileSync(scriptPath, 'utf8');
-const script = new vm.Script(scriptSource, { filename: scriptPath });
+const script = new vm.Script(scriptSource.replace('    const browserWindow =', `
+    const renderCollectionStatus = globalThis.observeCollectionStatus;
+    const browserWindow =`), { filename: scriptPath });
 const roomId = '1234567890123456789';
 const otherRoomId = '1234567890123456790';
 const compassOrigin = 'https://compass.jinritemai.com';
@@ -329,7 +331,9 @@ function startSentinel({
         }
     };
 
+    let collectionStatus = null;
     script.runInNewContext({
+        observeCollectionStatus(status) { collectionStatus = status; },
         window,
         unsafeWindow: unsafeWindowAvailable ? pageWindow : undefined,
         crypto,
@@ -387,6 +391,7 @@ function startSentinel({
     return {
         pageWindow,
         element,
+        get collectionStatus() { return collectionStatus; },
         eventRequests,
         heartbeatRequests,
         get now() {
@@ -809,6 +814,51 @@ test('the capture panel opens and shows an empty state before observing an API r
     assert.match(sentinel.element('empty').textContent, /等待罗盘页面返回目标接口数据/);
 });
 
+test('Compass shows live capture and acknowledged counts while collapsed and clears them on a room change', () => {
+    const sentinel = startSentinel();
+    sentinel.heartbeat();
+    sentinel.capture('');
+    assert.equal(sentinel.collectionStatus, null);
+
+    sentinel.capture(metrics);
+    assert.equal(sentinel.collectionStatus?.state, 'running');
+    assert.match(sentinel.collectionStatus.title, /直播罗盘/);
+    assert.match(sentinel.collectionStatus.message, /采集 1 .*回传 0/);
+    sentinel.eventRequests[0].reply();
+    assert.match(sentinel.collectionStatus.message, /采集 1 .*回传 1/);
+
+    sentinel.navigate(`${shopScreenUrl}?live_room_id=${otherRoomId}`);
+    sentinel.heartbeat();
+    assert.equal(sentinel.collectionStatus, null);
+});
+
+test('Compass keeps the native configuration step visible until the selected metrics arrive', async () => {
+    const sentinel = startSentinel({ nativePicker: createNativePicker() });
+    sentinel.openPanel();
+    sentinel.element('start').dispatchEvent(new Event('click'));
+    assert.match(sentinel.collectionStatus?.message || '', /罗盘指标/);
+    await waitForPreset(sentinel, () => sentinel.element('preset-status').dataset.state === 'waiting');
+    assert.equal(sentinel.collectionStatus.state, 'waiting');
+    assert.match(sentinel.collectionStatus.message, /等待罗盘返回/);
+    sentinel.element('toggle').dispatchEvent(new Event('click'));
+    sentinel.capture(presetMetricsResponse());
+    await waitForPreset(sentinel, () => sentinel.collectionStatus.state === 'running');
+    assert.match(sentinel.collectionStatus.message, /采集 1/);
+});
+
+test('Compass product collection distinguishes waiting for the first list from a collected report', async () => {
+    const sentinel = startSentinel({ nativePicker: createProductPicker() });
+    sentinel.openPanel();
+    sentinel.element('product-start').dispatchEvent(new Event('click'));
+    await waitForPreset(sentinel, () => sentinel.element('product-status').dataset.state === 'ready');
+    assert.equal(sentinel.collectionStatus?.state, 'waiting');
+    assert.match(sentinel.collectionStatus.message, /等待首次商品接口/);
+    sentinel.element('toggle').dispatchEvent(new Event('click'));
+    sentinel.capture(productListResponse(), { requestUrl: productListUrl });
+    assert.equal(sentinel.collectionStatus.state, 'running');
+    assert.match(sentinel.collectionStatus.message, /商品 1 次/);
+});
+
 test('the capture panel exposes a Start button', () => {
     const sentinel = startSentinel();
     sentinel.openPanel();
@@ -893,6 +943,10 @@ test('dashboard commands use the two Compass presets and report the native picke
     await next({ id: 'products-missing', action: 'compass.products.start' }, true);
     assert.equal(payload().receipt.status, 'failed');
     assert.match(payload().receipt.message, /找不到罗盘商品列表/);
+    assert.equal(sentinel.collectionStatus.state, 'error');
+    assert.match(sentinel.collectionStatus.message, /找不到罗盘商品列表/);
+    sentinel.advanceTime(5000);
+    assert.match(sentinel.collectionStatus.message, /已采集 1 条/);
 
     sentinel.capture(productListResponse(), { requestUrl: productListUrl });
     await next({ id: 'products', action: 'compass.products.start' }, true);

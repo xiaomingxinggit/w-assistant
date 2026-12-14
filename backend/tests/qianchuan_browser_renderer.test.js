@@ -21,6 +21,7 @@ class Element extends EventTarget {
     attributes = new Map();
     children = [];
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
     removeAttribute(name) { this.attributes.delete(name); }
     hasAttribute(name) { return this.attributes.has(name); }
     toggleAttribute(name, on) { if (on) this.setAttribute(name, ''); else this.removeAttribute(name); }
@@ -41,6 +42,8 @@ class Element extends EventTarget {
 async function dashboard(reply, { electron = false, performance = false } = {}) {
     const elements = new Map([...html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => {
         const element = new Element();
+        element.id = id;
+        for (const [, key, value] of tag.matchAll(/(role|aria-controls|aria-selected)="([^"]+)"/g)) element.setAttribute(key, value);
         element.hidden = /\shidden\b/.test(tag);
         element.disabled = /\sdisabled\b/.test(tag);
         element.value = tag.match(/\bvalue="([^"]*)"/)?.[1] || '';
@@ -82,7 +85,9 @@ async function dashboard(reply, { electron = false, performance = false } = {}) 
     if (performance) {
         const panel = get('performancePanel');
         panel.querySelector = selector => get(selector.slice(1));
-        panel.querySelectorAll = () => [];
+        panel.querySelectorAll = selector => selector === '.wp-tabs [role="tab"]'
+            ? [...elements.values()].filter(item => item.id.startsWith('wp-') && item.getAttribute('role') === 'tab')
+            : [];
         context.File = File;
         context.ResizeObserver = context.MutationObserver = class { observe() {} };
         vm.runInContext(read('performance/calculation.js'), context);
@@ -133,14 +138,14 @@ test('千川在弹窗和总控提醒滑块，恢复自动撤下，关闭弹窗�
     assert.ok(get('verificationNotice').hidden);
 });
 
-test('connection settings preserve Feishu, discard token drafts on switch or failure and only test saved settings', async () => {
-    let saved = { profile: 'Default', hasToken: true };
+test('连接设置只提交 Token 变更，保留飞书草稿，切换或失败后清空 Token 输入', async () => {
+    let saved = { profile: 'Profile 7', hasToken: true };
     const { get, emit, change, requests } = await dashboard((url, method, patch) => {
         if (url === endpoint) return idle;
         if (url === settings + '/test') return { ok: true };
         if (method === 'PATCH') {
             if (patch.token === 'invalid-draft') return Response.json({ error: 'invalid-draft' }, { status: 400 });
-            saved = { profile: patch.profile, hasToken: !patch.clearToken };
+            saved = { ...saved, hasToken: !patch.clearToken };
         }
         return saved;
     });
@@ -148,7 +153,7 @@ test('connection settings preserve Feishu, discard token drafts on switch or fai
     await change('feishuAppId', 'cli_edited');
     await emit('playwrightCategory');
     assert.equal(get('feishuSettingsForm').hidden, true);
-    assert.equal(get('playwrightProfile').value, 'Default');
+    assert.equal(get('playwrightPairing').textContent, '已配置');
     assert.equal(get('playwrightToken').value, '');
     await change('playwrightToken', 'discard-me');
     assert.ok(get('testPlaywright').disabled);
@@ -159,20 +164,20 @@ test('connection settings preserve Feishu, discard token drafts on switch or fai
     await emit('playwrightCategory');
     await change('playwrightToken', 'invalid-draft');
     await emit('playwrightSettingsForm', 'submit');
+    assert.deepEqual(requests.at(-1).payload, { token: 'invalid-draft' });
     assert.equal(get('playwrightToken').value, '');
     assert.equal(get('playwrightStatus').dataset.state, 'error');
-    assert.doesNotMatch(get('playwrightStatus').textContent, /invalid-draft/);
-    await change('playwrightProfile', 'Profile 7');
+    assert.doesNotMatch(get('playwrightStatus').textContent, /invalid-draft|Chrome 配置/);
     const assignment = 'PLAYWRIGHT_MCP_EXTENSION_TOKEN=' + 'synthetic'.repeat(4);
     await change('playwrightToken', assignment);
     await emit('playwrightSettingsForm', 'submit');
     assert.deepEqual(requests.at(-1), {
-        method: 'PATCH', url: settings, payload: { profile: 'Profile 7', token: assignment }
+        method: 'PATCH', url: settings, payload: { token: assignment }
     });
     assert.equal(get('playwrightToken').value, '');
     await emit('playwrightClearToken');
     await emit('playwrightSettingsForm', 'submit');
-    assert.deepEqual(requests.at(-1).payload, { profile: 'Profile 7', clearToken: true });
+    assert.deepEqual(requests.at(-1).payload, { clearToken: true });
     assert.ok(get('playwrightClearToken').hidden);
     await emit('testPlaywright');
     assert.deepEqual(requests.at(-1), { method: 'POST', url: settings + '/test', payload: {} });
@@ -235,11 +240,28 @@ test('products default to three Beijing days across a year boundary and send a s
     assert.equal(get('collectionStop').hidden, false);
 });
 
-test('automatic collection sits alongside the performance tabs, outside the hourly file form', () => {
+test('业绩汇总只保留一组切换，自动采集紧跟切换栏且位于表单外', () => {
     const view = read('performance/view.html');
     assert.equal(view.match(/id="openPerformanceCollection"/g)?.length, 1);
-    const toolbar = view.slice(0, view.indexOf('<section id="wp-report"'));
-    assert.match(toolbar, /<div class="wp-tabs" role="tablist"[^>]*>[\s\S]*?兼职计费<\/button>\s*<\/div>\s*<button[^>]+id="openPerformanceCollection"[^>]*>自动采集<\/button>\s*<\/div>/);
+    assert.equal(view.match(/role="tablist"/g)?.length, 1);
+    const controls = view.slice(0, view.indexOf('<form'));
+    assert.match(controls, /role="tablist"[\s\S]*?兼职计费<\/button>\s*<\/div>\s*<button type="button"[^>]+id="openPerformanceCollection"[^>]*>自动采集<\/button>/);
+});
+
+test('两种汇总方式共用计算表单和暂存区，兼职计费独立展示且可以切回', async () => {
+    const { get, emit } = await dashboard(() => idle, { performance: true });
+    for (const id of ['wp-stores-tab', 'wp-parttime-tab', 'wp-report-tab', 'wp-parttime-tab', 'wp-stores-tab']) {
+        await emit(id);
+        const partTime = id === 'wp-parttime-tab';
+        assert.equal(get('wp-parttime').hidden, !partTime);
+        for (const control of ['wp-report', 'wp-vault', 'openPerformanceCollection']) {
+            assert.equal(get(control).hidden, partTime);
+        }
+        const selected = ['wp-report-tab', 'wp-stores-tab', 'wp-parttime-tab']
+            .filter(key => get(key).getAttribute('aria-selected') === 'true');
+        assert.deepEqual(selected, [id]);
+        assert.equal(get(partTime ? 'wp-parttime' : 'wp-report').getAttribute('aria-labelledby'), id);
+    }
 });
 
 test('任务结束后，业绩汇总和乘方商品的入口都恢复为自动采集', async () => {
@@ -345,17 +367,23 @@ test('a rejected start checks for another active job immediately and ignores a l
     assert.equal(get('collectionLiveStart').value, '2026-11-01');
 });
 
-test('a connection shortcut opens only Playwright and never submits a token when changing profile alone', async () => {
-    const { emit, change, requests, get } = await dashboard((url, method, payload) =>
-        url === endpoint ? idle : { profile: payload?.profile || 'Default', hasToken: true });
+test('从采集窗口打开连接设置只显示 Token，撤销清除后不提交改动', async () => {
+    const { emit, requests, get } = await dashboard(url =>
+        url === endpoint ? idle : { profile: 'Profile 14', hasToken: true });
     await emit('openProductCollection');
     await emit('openCollectionSettings');
     assert.equal(requests.some(r => r.url.includes('feishu')), false);
     assert.equal(get('playwrightSettingsForm').hidden, false);
-    await change('playwrightProfile', 'Profile 14');
-    await emit('playwrightSettingsForm', 'submit');
-    assert.deepEqual(requests.at(-1), { method: 'PATCH', url: settings, payload: { profile: 'Profile 14' } });
+    assert.equal(get('playwrightProfile'), undefined);
     assert.equal(get('playwrightClearToken').hidden, false);
+    await emit('playwrightClearToken');
+    assert.equal(get('savePlaywright').disabled, false);
+    assert.equal(get('testPlaywright').disabled, true);
+    await emit('playwrightClearToken');
+    assert.equal(get('savePlaywright').disabled, true);
+    assert.equal(get('testPlaywright').disabled, false);
+    await emit('playwrightSettingsForm', 'submit');
+    assert.equal(requests.some(r => r.method === 'PATCH'), false);
     await emit('closeSettings');
     assert.ok(get('collectionDialog').open);
 });
@@ -406,7 +434,8 @@ test('桌面版的乘方商品、业绩汇总能打开采集窗口，系统设�
     await emit('openSettings');
     assert.equal(get('playwrightCategory').hidden, false);
     await emit('playwrightCategory');
-    assert.equal(get('playwrightProfile').value, 'Profile 7');
+    assert.equal(get('playwrightPairing').textContent, '已配置');
+    assert.equal(get('savePlaywright').disabled, true);
     assert.equal(get('testPlaywright').disabled, false);
 });
 

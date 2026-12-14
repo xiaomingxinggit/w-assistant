@@ -103,7 +103,21 @@ function nativeTemplate(record, scope) {
     return { record, startKeys, endKeys, date };
 }
 
-function livePage({ action, names, switched, preferred, opened, account }) {
+function livePage({ action, names, switched, preferred, opened, account, press }) {
+    async function click(node, result) {
+        const pointer = window[Symbol.for('w-assistant.pointer')];
+        const target = typeof result === 'string' ? result : 'plan-' + (result.planId ?? '');
+        if (!press) {
+            node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+            await pointer?.move(node);
+            return { pointed: target };
+        }
+        if (press !== target) return;
+        // 详情页沿用 DOM 点击，不会产生 Playwright 的 pointerdown。
+        pointer?.press();
+        node.click();
+        return result;
+    }
     function displayed(node) {
         if (!node?.isConnected) return false;
         for (let current = node; current; current = current.parentElement) {
@@ -165,8 +179,7 @@ function livePage({ action, names, switched, preferred, opened, account }) {
         if (!tabs) return;
         const { live, product, panel } = tabs;
         if (!selected(live) && selected(product) && !switched && enabled(live)) {
-            live.click();
-            return 'switched';
+            return click(live, 'switched');
         }
         if (!selected(live) || selected(product)) return;
         const table = liveTable(panel);
@@ -199,8 +212,7 @@ function livePage({ action, names, switched, preferred, opened, account }) {
                 || (plans.length && (plans.length !== 1 || !/^\d+$/.test(plans[0])))) return 'invalid';
             planId = plans[0];
         }
-        title.click();
-        return { planId };
+        return click(title, { planId });
     }
 
     const titles = all('[class*="detailHeader-"] [class*="titleRow-"] [class^="title-"]').filter(visible);
@@ -212,24 +224,28 @@ function livePage({ action, names, switched, preferred, opened, account }) {
         const day = choices.some(item => label(item) === preferred) ? preferred : '昨天';
         const matches = choices.filter(item => label(item) === day);
         const shortcut = matches.find(item => item.matches('.ovui-shortcut, button, [role="button"]')) ?? matches.at(-1);
-        if (shortcut) {
-            shortcut.click();
-            return 'triggered';
-        }
+        if (shortcut) return click(shortcut, 'triggered');
     }
     if (opened) return;
     const control = all('.aurora-qc-picker-range input[date-range="start"], input[placeholder="请选择开始日期"]')
         .find(input => visible(input) && enabled(input))
         ?? all('#app-container .oc-promotion-tool-bar .oc-space.oc-space-horizontal')
             .find(item => visible(item) && /\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(label(item)));
-    if (control) {
-        control.click();
-        return 'opened';
-    }
+    if (control) return click(control, 'opened');
+}
+
+async function liveAction(page, params, check, beforeClick) {
+    const state = await page.evaluate(livePage, params);
+    if (!state?.pointed) return state;
+    // 移动期间可能需要人工验证，恢复后重新匹配当前控件再点击。
+    await check();
+    beforeClick?.();
+    return page.evaluate(livePage, { ...params, press: state.pointed });
 }
 
 async function openPlan({ page, account, verify, signal }, names, beforeClick) {
     signal?.throwIfAborted();
+    await page.bringToFront();
     await verify(page);
     const current = new URL(page.url());
     if (current.origin !== origin || current.pathname !== '/overall-prom' || current.searchParams.get('aavid') !== account) {
@@ -237,6 +253,11 @@ async function openPlan({ page, account, verify, signal }, names, beforeClick) {
     }
     const deadline = Date.now() + 12000;
     let switched = false;
+    async function check() {
+        signal?.throwIfAborted();
+        await verify(page);
+        signal?.throwIfAborted();
+    }
     while (Date.now() < deadline) {
         signal?.throwIfAborted();
         if (page.isClosed()) throw new ReportError('千川页面已关闭');
@@ -245,14 +266,13 @@ async function openPlan({ page, account, verify, signal }, names, beforeClick) {
         if (list.origin === origin && /^\/(?:overall-prom|uni-prom\/overall)\/?$/.test(list.pathname)
             && await hasAccountOrChallenge(page)) {
             await verify(page);
-            const state = await page.evaluate(livePage, { action: 'list', names, switched });
+            const state = await liveAction(page, { action: 'list', names, switched }, check);
             if (state === 'multiple') throw new ReportError('直播计划列表中存在多个同名计划');
             if (state === 'switched') switched = true;
             if (state === 'ready') {
                 await verify(page);
                 signal?.throwIfAborted();
-                beforeClick();
-                const target = await page.evaluate(livePage, { action: 'open', names, switched: true, account });
+                const target = await liveAction(page, { action: 'open', names, switched: true, account }, check, beforeClick);
                 if (!target || typeof target !== 'object') throw new ReportError('直播计划列表已变化，请重新采集');
                 return target;
             }
@@ -262,8 +282,9 @@ async function openPlan({ page, account, verify, signal }, names, beforeClick) {
     throw new ReportError('未确认乘方列表中的直播计划');
 }
 
-async function waitDetail({ account, signal, verify }, getPage, names, target) {
+async function waitDetail({ account, signal, verify, page: mainPage, attachPage }, getPage, names, target) {
     const deadline = Date.now() + 12000;
+    let attached = mainPage;
     while (Date.now() < deadline) {
         signal?.throwIfAborted();
         const page = getPage();
@@ -273,6 +294,11 @@ async function waitDetail({ account, signal, verify }, getPage, names, target) {
         if (scope) {
             target.planId ??= scope.planId;
             if (scope.planId !== target.planId) throw new ReportError('千川直播计划已切换');
+            if (page !== attached) {
+                attachPage?.(page);
+                await prepareReportPage(page);
+                attached = page;
+            }
         }
         if (scope && await hasAccountOrChallenge(page)) {
             await verify(page);
@@ -398,8 +424,8 @@ async function collectPerformance(ctx) {
         }
         const scope = await waitDetail(ctx, () => popup ?? page, names, stageState.target);
         stopListening();
-        if (popup) await prepareReportPage(popup);
         const detail = popup ?? page;
+        await detail.bringToFront();
         async function verifyDetail() {
             signal?.throwIfAborted();
             if (popup) await verify(page);
@@ -409,7 +435,7 @@ async function collectPerformance(ctx) {
             }
             signal?.throwIfAborted();
         }
-        const trigger = (preferred, opened) => detail.evaluate(livePage, { action: 'trigger', names, preferred, opened });
+        const trigger = (preferred, opened) => liveAction(detail, { action: 'trigger', names, preferred, opened }, verifyDetail);
         const template = await ensureTemplate(observer.records, scope, verifyDetail, trigger, progress);
         const data = await fetchDays(job, template, verifyDetail, progress);
         await verifyDetail();

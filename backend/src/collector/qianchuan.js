@@ -135,7 +135,7 @@ function isJsonSnapshotRequest(req, res) {
     return true;
 }
 
-async function handleQianchuanRequest(req, res, url, store, beforeClear) {
+async function handleQianchuanRequest(req, res, url, store, beforeClear, onSaved) {
     const { host = '', origin } = req.headers;
     const fetchSite = req.headers['sec-fetch-site'];
     const dashboardClear = origin === `http://${host}` && (fetchSite === undefined || fetchSite === 'same-origin');
@@ -172,7 +172,9 @@ async function handleQianchuanRequest(req, res, url, store, beforeClear) {
             return;
         }
         try {
-            writeJson(res, 200, { status: 'ok', saved: store.save(snapshot) });
+            const saved = store.save(snapshot);
+            if (saved) onSaved?.(snapshot.date);
+            writeJson(res, 200, { status: 'ok', saved });
         } catch {
             writeJson(res, 500, { error: 'Could not save Qianchuan snapshot' });
         }
@@ -189,7 +191,7 @@ async function handleQianchuanRequest(req, res, url, store, beforeClear) {
     }
 }
 
-async function handleLivePerformanceRequest(req, res, url, store) {
+async function handleLivePerformanceRequest(req, res, url, store, onSaved) {
     if (!isLocalQianchuanRequest(req)) {
         writeJson(res, 403, { error: 'Qianchuan data is available on the local collector only' });
         return;
@@ -221,7 +223,9 @@ async function handleLivePerformanceRequest(req, res, url, store) {
             return;
         }
         try {
-            writeJson(res, 200, { status: 'ok', ...store.save(snapshot) });
+            const result = store.save(snapshot);
+            if (result.saved) onSaved?.();
+            writeJson(res, 200, { status: 'ok', ...result });
         } catch {
             writeJson(res, 500, { error: 'Could not save live performance snapshot' });
         }

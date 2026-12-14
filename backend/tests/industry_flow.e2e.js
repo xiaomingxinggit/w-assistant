@@ -88,6 +88,16 @@ function fixture(product, path, source, initialCategory = category) {
         button.classList.add('aurora-tabs-tab-active')
         if (button.textContent === '近1天' && cascader.textContent === '${category}') loadRank()
       }
+      function checkPointer(event) {
+        const button = event.target.closest('button')
+        if (!button || button.id === 'captcha_container') return
+        const pointer = document.querySelector('[data-compass-glow] [data-compass-pointer]')?.getBoundingClientRect()
+        if (!pointer || Math.hypot(pointer.left + 3 - event.clientX, pointer.top + 3 - event.clientY) > 2) {
+          record('指针未对准' + button.textContent)
+        }
+      }
+      document.addEventListener('pointermove', checkPointer, true)
+      document.addEventListener('pointerdown', checkPointer, true)
       document.addEventListener('click', event => {
         const button = event.target.closest('button')
         if (button) record(event.isTrusted ? button.textContent : '非真实点击')
@@ -137,7 +147,7 @@ async function offlinePage(t, html, rankResponse) {
         args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-background-networking']
     });
     t.after(() => browser.close());
-    const context = await browser.newContext({ serviceWorkers: 'block' });
+    const context = await browser.newContext({ serviceWorkers: 'block', reducedMotion: 'reduce' });
     const page = await context.newPage();
     const actions = [], failures = [];
     await page.exposeBinding('record', (_, action) => actions.push(action));
@@ -219,6 +229,7 @@ async function runFlow(t, query, initialCategory = category) {
         const valid = params.get('category_id') === source.category_id && !fromUI;
         return rankData(product, total, pageSize, pageNo, valid);
     });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
     const result = await collectRanking({
         page,
         target,
@@ -267,6 +278,45 @@ test('商家榜加载失败且未捕获请求时，点击时间选项再取原�
     assert.equal(result.rows[0].values[0], '商家1');
 });
 
+async function openIndustryDashboard(t, page) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'industry-dashboard-'));
+    const server = new CollectorServer({
+        port: 0, dataDir: dir, settingsDir: dir,
+        browserCollection: { connect: async () => ({ page, close: async () => {} }), collectRanking }
+    });
+    t.after(async () => {
+        await new Promise(resolve => server.stop(resolve));
+        assert.equal(path.dirname(dir), os.tmpdir());
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const { port } = await new Promise((resolve, reject) => server.start((err, address) => err ? reject(err) : resolve(address)));
+    const dashboard = await page.context().newPage();
+    dashboard.setDefaultTimeout(8500);
+    await dashboard.goto('http://127.0.0.1:' + port + '/#industry');
+    return dashboard;
+}
+
+test('行业榜单筛选栏的控件垂直居中，窄屏换行后上下留白相等', async t => {
+    const { page } = await offlinePage(t);
+    const dashboard = await openIndustryDashboard(t, page);
+    const bar = dashboard.locator('.industry-controls');
+    await bar.getByRole('button', { name: '开始采集' }).waitFor();
+    for (const width of [1282, 390]) {
+        await dashboard.setViewportSize({ width, height: 982 });
+        const { top, bottom, offsets } = await bar.evaluate(element => {
+            const bounds = element.getBoundingClientRect();
+            const items = Array.from(element.children, child => child.getBoundingClientRect()).filter(rect => rect.height);
+            return {
+                top: Math.min(...items.map(rect => rect.top)) - bounds.top,
+                bottom: bounds.bottom - Math.max(...items.map(rect => rect.bottom)),
+                offsets: items.map(rect => (rect.top + rect.bottom - bounds.top - bounds.bottom) / 2)
+            };
+        });
+        assert.equal(top, bottom);
+        if (width === 1282) assert.ok(offsets.every(offset => Math.abs(offset) < 1));
+    }
+});
+
 test('Web 总控在其他选项卡也显示罗盘滑块提醒，人工完成后继续，也可直接停止', async t => {
     const target = rankTarget({ kind: 'merchant', period: '近7天' });
     const params = {
@@ -286,20 +336,7 @@ test('Web 总控在其他选项卡也显示罗盘滑块提醒，人工完成后�
           }
         </script>`;
     const { page, actions, failures } = await offlinePage(t, html, () => rankData(false, 5, 20, 1, true));
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'industry-verification-'));
-    const server = new CollectorServer({
-        port: 0, dataDir: dir, settingsDir: dir,
-        browserCollection: { connect: async () => ({ page, close: async () => {} }), collectRanking }
-    });
-    t.after(async () => {
-        await new Promise(resolve => server.stop(resolve));
-        assert.equal(path.dirname(dir), os.tmpdir());
-        fs.rmSync(dir, { recursive: true, force: true });
-    });
-    const { port } = await new Promise((resolve, reject) => server.start((err, address) => err ? reject(err) : resolve(address)));
-    const dashboard = await page.context().newPage();
-    dashboard.setDefaultTimeout(8500);
-    await dashboard.goto('http://127.0.0.1:' + port + '/#industry');
+    const dashboard = await openIndustryDashboard(t, page);
     const title = await dashboard.title();
     const alert = dashboard.getByRole('alert').filter({ hasText: '滑块验证码' });
     await dashboard.getByRole('button', { name: '商家榜单' }).click();
@@ -307,6 +344,9 @@ test('Web 总控在其他选项卡也显示罗盘滑块提醒，人工完成后�
         await dashboard.getByRole('button', { name: '开始采集' }).click();
         await dashboard.getByRole('tab', { name: '直播监控' }).click();
         await alert.waitFor();
+        const overlay = page.locator('#w-assistant-collection-status');
+        await overlay.getByText('待验证').waitFor({ timeout: 2000 });
+        assert.equal(await dashboard.locator('#w-assistant-collection-status').count(), 0);
         assert.equal(await dashboard.title(), '【待验证】' + title);
         assert.match(await alert.textContent(), /Chrome.*罗盘/);
         assert.equal(actions.filter(name => name === '商家榜单').length, cancel ? 1 : 0);
@@ -316,6 +356,7 @@ test('Web 总控在其他选项卡也显示罗盘滑块提醒，人工完成后�
         assert.equal(await dashboard.title(), title);
         await dashboard.getByRole('tab', { name: '行业榜单' }).click();
         await dashboard.locator('#industryStatus').filter({ hasText: cancel ? '采集已停止' : '已采集 5 条' }).waitFor();
+        await overlay.waitFor({ state: 'detached', timeout: 2000 });
     }
     assert.deepEqual(failures, []);
     assert.equal(actions.filter(name => name === '商家榜单').length, 1);
@@ -370,7 +411,9 @@ for (const board of boards.slice(4)) {
         const period = board === '实时爆品挖掘榜' ? '实时' : '近7天';
         const target = rankTarget({ kind: 'product', board, period });
         const { page, actions, failures } = await offlinePage(t, boardFixture());
-        const result = await collectRanking({ page, target, signal: AbortSignal.timeout(12000) });
+        const progress = [];
+        const result = await collectRanking({ page, target, signal: AbortSignal.timeout(12000), progress: line => progress.push(line) });
+        assert.deepEqual(progress.slice(-2), ['第 1 页 已采集 10/12 条', '第 2 页 已采集 12/12 条']);
         assert.deepEqual(failures, []);
         assert.deepEqual(actions, ['商品榜单', board, ...(period === '实时' ? [] : [period]), '下一页']);
         assert.equal(page.listenerCount('request'), 0);
@@ -433,8 +476,7 @@ test('表格商品榜第二页加载失败后只刷新当前页', async t => {
     const { page, actions } = await offlinePage(t, html);
     const result = await collectRanking({ page, target, signal: AbortSignal.timeout(7000) });
     assert.equal(result.rows.length, 12);
-    assert.equal(actions.filter(name => name === '刷新').length, 1);
-    assert.equal(actions.filter(name => name === '商品榜单').length, 1);
+    assert.deepEqual(actions, ['商品榜单', '短视频榜', '近7天', '下一页', '刷新']);
 });
 
 test('页面未显示加载动画时，等待周期变更的在途请求再读取表格', async t => {

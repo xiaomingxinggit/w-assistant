@@ -3,6 +3,7 @@ const { ReportError } = require('../qianchuan-browser/network');
 const { decodeRankPage, observedTarget, rankingCategory, matchesAccount } = require('./report');
 const { collectProductTable, previousTable } = require('./product-table');
 const { watchNoticeOverlays } = require('../notice-overlays');
+const { installPointer, pointAt } = require('../automation-pointer');
 
 const origin = 'https://compass.jinritemai.com';
 const accountPath = '/ecomauth/loginv1/get_account_info';
@@ -202,8 +203,14 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         }
     }
 
-    async function click(control) {
+    async function point(control, timeout) {
         await visible(control);
+        await pointAt(page, control, timeout);
+        await ready();
+    }
+
+    async function click(control) {
+        await point(control);
         await control.click({ timeout: 10000 });
     }
 
@@ -343,7 +350,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
     async function openBoard() {
         stage = 'route';
         const menu = header.filter({ hasText: /^\s*商品卡\s*$/ }).first();
-        await visible(menu);
+        await point(menu);
         await menu.hover({ timeout: 10000 });
         await click(text(page.locator('#compass-shop-header .ecom-dropdown:visible'), product ? '商品榜单' : '商家榜单'));
         if (product && !await active(board).isVisible()) {
@@ -365,7 +372,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
             for (const [i, name] of rankingCategory.split(' / ').entries()) {
                 const option = text(menus.nth(i), name);
                 if (i < 2) {
-                    await visible(option);
+                    await point(option, 8000);
                     await option.hover({ timeout: 8000 });
                 } else await click(option);
             }
@@ -506,6 +513,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
     }
     try {
         await page.addInitScript(watchNoticeOverlays);
+        await page.addInitScript(installPointer);
         const result = useTable ? await withVerification(collectVisibleBoard) : await collectPages();
         const deadline = Date.now() + 5000;
         while (pendingAccounts) {

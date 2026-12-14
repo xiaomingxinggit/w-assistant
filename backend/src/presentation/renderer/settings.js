@@ -319,7 +319,6 @@
     function setupBrowserSettings() {
         const endpoint = '/api/settings/playwright';
         const fields = byId('playwrightFields');
-        const profile = byId('playwrightProfile');
         const token = byId('playwrightToken');
         const clear = byId('playwrightClearToken');
         const save = byId('savePlaywright');
@@ -337,7 +336,7 @@
         }
 
         function render() {
-            const changed = profile.value !== settings?.profile || Boolean(token.value) || clearing;
+            const changed = Boolean(token.value) || clearing;
             fields.disabled = busy || !settings;
             save.disabled = fields.disabled || !changed;
             test.disabled = fields.disabled || changed;
@@ -354,7 +353,6 @@
         function resetDraft() {
             token.value = '';
             clearing = false;
-            profile.value = settings?.profile || '';
             if (!busy) message();
             render();
         }
@@ -364,7 +362,7 @@
             busy = true;
             const testing = method === 'POST';
             const saving = method === 'PATCH';
-            const patch = { profile: profile.value };
+            const patch = {};
             if (saving && token.value) patch.token = token.value;
             else if (saving && clearing) patch.clearToken = true;
             if (method === 'GET') settings = null;
@@ -379,17 +377,15 @@
                     if (data?.ok !== true) throw new Error('无法连接 Chrome，请检查扩展和配置。');
                     message('连接成功。', 'success');
                 } else {
-                    if (typeof data?.hasToken !== 'boolean' || !/^(Default|Profile [1-9]\d{0,3})$/.test(data.profile)) {
-                        throw new Error('连接设置无效。');
-                    }
-                    settings = { profile: data.profile, hasToken: data.hasToken };
+                    if (typeof data?.hasToken !== 'boolean') throw new Error('连接设置无效。');
+                    settings = { hasToken: data.hasToken };
                     resetDraft();
                     if (saving) message('已保存。', 'success');
                     else message();
                 }
             } catch (error) {
                 if (error.status === 404) message('本机服务未启用自动采集。', 'error');
-                else if (patch.token) message('保存失败，请检查 Token 和 Chrome 配置。', 'error');
+                else if (patch.token) message('保存失败，请检查 Token。', 'error');
                 else message(requestError(error), 'error');
             } finally {
                 busy = false;
@@ -403,7 +399,6 @@
             render();
         }
 
-        profile.addEventListener('input', edited);
         token.addEventListener('input', edited);
         clear.addEventListener('click', () => {
             token.value = '';
