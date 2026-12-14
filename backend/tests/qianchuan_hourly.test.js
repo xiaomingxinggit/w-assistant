@@ -166,7 +166,7 @@ function fixture(t, options = {}) {
         let done = false;
         const pending = collectPerformance({
             page, shop, account, job, signal: controller.signal, progress: message => messages.push(message),
-            stageState: options.stageState, attachPage: options.attachPage,
+            stageState: options.stageState, attachPage: options.attachPage, log: options.log,
             async verify(current) {
                 assert.equal(new URL(current.url()).searchParams.get('aavid'), account);
                 assert.equal(current.isClosed(), false);
@@ -381,6 +381,21 @@ test('only the detail popup is used and closed when an unrelated tab also opens'
     assert.equal(f.unrelated.guards, undefined);
     assert.deepEqual(f.detail.guards, ['guardDispatch', 'watchNoticeOverlays', 'installPointer']);
     assert.equal(f.detail.isClosed(), true);
+});
+
+test('直播详情意外关闭时记录关页事件并移除监听', async t => {
+    const events = [];
+    const f = fixture(t, {
+        popup: true,
+        log: (event, fields) => events.push({ event, ...fields }),
+        async replay(_, detail) {
+            await detail.close();
+            detail.emit('close');
+        }
+    });
+    await assert.rejects(f.run(), /切换/);
+    assert.ok(events.some(row => row.event === 'page_closed' && row.page === 'detail' && row.closing === false));
+    assert.equal(f.detail.listenerCount('close') + f.detail.listenerCount('crash'), 0);
 });
 
 test('abort closes a popup while the page is still waiting on the day query', async t => {

@@ -101,6 +101,18 @@ node --test backend/tests/*.test.js
 
 完整榜单按批次保存。独立服务使用数据目录中的 `industry_rankings.db`，缺少 `node:sqlite` 的运行环境（包括 Electron 34）使用同目录下的 `industry_rankings/`，其中 `index.json` 保存历史索引，其余 JSON 文件按批次保存详情。通过 `GET /api/industry/reports` 查询批次，`GET /api/industry/reports/{id}` 预览，追加 `/csv` 或 `/json` 下载。清空千川数据不会删除榜单。榜单采集逻辑与离线测试参考 MyTest，见[许可说明](src/collector/industry/NOTICE.txt)。
 
+### 千川自动采集日志
+
+启动或继续「商品统计」「直播业绩」后，桌面版在 `%APPDATA%\w-assistant\data\logs\qianchuan.log` 追加日志，Web 版写入 `backend/data/logs/qianchuan.log`。每行是一条 UTF-8 JSON 记录，时间为北京时间。文件达到 5 MiB 后轮换，保留一份 `qianchuan.log.1`。日志与任务进度文件分开保存，停止或重启后仍可查看。
+
+遇到「HTTP 无响应」，在文件末尾找到 `paused`，向上查看同一 `taskId` 的记录。
+
+- `query` 中的 `stage` 是采集步骤，`path` 是接口路径，`durationMs` 是耗时毫秒数。状态 `status` 为 0 表示未取得 HTTP 状态码。查看 `reason` 和 Chrome 提供的 `networkError`，有时网络错误码会稍后出现在 `request_failed` 中。
+- `reason` 为 `timeout` 表示请求超时，`fetch_failed` 表示页面发起的请求失败，`context_destroyed` 表示页面执行环境已失效。
+- `session_close` 标记程序开始清理会话。若之前出现 `page_closed` 或 `disconnected` 且 `closing` 为 `false`，表示任务尚在运行时已观察到关页或断连。
+
+日志含采集日期、进度和店铺提示。分享前可截取相关任务的末尾记录。日志不保存请求头、网址参数、请求体、响应正文或原始异常文本。
+
 ### 千川数据
 
 总控按归档日期和店铺展示推商品素材、素材关联商品、乘方商品及计划。油猴脚本中，素材和乘方计划共用采集区间，默认选中截至归档日期的近 3 天。后台按指定归档日期保存数据，素材视图显示实际采集区间并保留千川返回顺序。

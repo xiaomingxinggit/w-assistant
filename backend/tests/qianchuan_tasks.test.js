@@ -7,6 +7,8 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { CollectorServer } = require('../src/collector/server');
 const { shops } = require('../src/collector/qianchuan-browser/shop');
+const { responseData } = require('../src/collector/qianchuan-browser/product-report');
+const { paths } = require('../src/collector/qianchuan-browser/network');
 
 const route = '/api/qianchuan/collection';
 const settings = '/api/settings/playwright';
@@ -75,6 +77,105 @@ async function fixture(t, overrides = {}) {
     return { call, wait, get server() { return server; }, dir, restart: async () => { await close(); await open(); },
         stats: () => ({ opened, closed }) };
 }
+
+function readLog(dir) {
+    return fs.readFileSync(path.join(dir, 'logs', 'qianchuan.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+test('商品查询无响应时先记录失败再关闭会话，重启和继续后仍能追溯同一任务', async t => {
+    const browser = new EventEmitter();
+    const page = taskPage('qianchuan');
+    page.context = () => ({ browser: () => browser });
+    let failed = false;
+    const env = await fixture(t, {
+        connect: async () => ({
+            page, enter: async () => {},
+            async close() {
+                page.emit('close');
+                browser.emit('disconnected');
+            }
+        }),
+        materials: async ctx => {
+            if (failed) return stages.materials();
+            failed = true;
+            ctx.progress('素材 100/123');
+            ctx.log?.('query', { source: 'replay', path: paths.material, status: 0, durationMs: 20001, reason: 'timeout' });
+            responseData({ status: 0 });
+        }
+    });
+    const { id } = await (await env.call(route + '/start', products)).json();
+    assert.equal((await env.wait('paused')).message, '千川查询失败（HTTP 无响应）');
+    const rows = readLog(env.dir);
+    const events = rows.map(row => row.event);
+    assert.equal(events[0], 'start');
+    assert.ok(rows.some(row => row.event === 'progress' && row.message === '素材 100/123'));
+    const query = rows.find(row => row.event === 'query');
+    assert.equal(query.taskId, id);
+    assert.equal(query.shopNumber, 1);
+    assert.equal(query.stage, '推商品素材');
+    assert.equal(query.durationMs, 20001);
+    assert.equal(query.reason, 'timeout');
+    assert.ok(events.indexOf('query') < events.indexOf('session_close'));
+    assert.equal(rows.find(row => row.event === 'session_close').reason, 'error');
+    assert.equal(events.at(-1), 'paused');
+    assert.match(rows.at(-1).message, /HTTP 无响应/);
+    assert.equal(page.listenerCount('close'), 0);
+    assert.equal(browser.listenerCount('disconnected'), 0);
+    await env.restart();
+    await env.call(route + '/resume', { id });
+    await env.wait('completed');
+    const all = readLog(env.dir);
+    assert.ok(all.every(row => row.taskId === id && Number.isFinite(Date.parse(row.time))));
+    assert.ok(all.some(row => row.event === 'resume'));
+    assert.ok(all.some(row => row.event === 'paused'));
+    assert.equal(all.at(-1).event, 'completed');
+    assert.ok(!JSON.stringify(all).includes('secret'));
+});
+
+test('直播业绩区分采集中页面关闭和程序清理，不落盘异常原文或敏感字段', async t => {
+    const browser = new EventEmitter();
+    const page = taskPage('qianchuan');
+    page.context = () => ({ browser: () => browser });
+    const env = await fixture(t, {
+        connect: async () => ({ page, enter: async () => {}, close: async () => {} }),
+        performance: async ctx => {
+            ctx.progress('直播业绩 1/3 天');
+            ctx.warn('Cookie: secret');
+            page.emit('close');
+            browser.emit('disconnected');
+            throw new Error('page.goto: https://example.test/?token=secret');
+        }
+    });
+    const { id } = await (await env.call(route + '/start', live)).json();
+    await env.wait('paused');
+    await env.call(route + '/stop', { id });
+    const rows = readLog(env.dir);
+    assert.equal(rows.find(row => row.event === 'page_closed').closing, false);
+    assert.equal(rows.find(row => row.event === 'disconnected').closing, false);
+    assert.equal(rows[0].type, 'performance');
+    assert.equal(rows.at(-1).event, 'stopped');
+    assert.doesNotMatch(JSON.stringify(rows), /secret|example\.test|Cookie/);
+});
+
+test('日志目录不可写时任务仍能完成，轮换只影响本次采集日志', async t => {
+    const env = await fixture(t);
+    const dir = path.join(env.dir, 'logs');
+    fs.writeFileSync(dir, 'blocked');
+    await env.call(route + '/start', products);
+    await env.wait('completed');
+    assert.equal(fs.readFileSync(dir, 'utf8'), 'blocked');
+    fs.unlinkSync(dir);
+    fs.mkdirSync(dir);
+    const file = path.join(dir, 'qianchuan.log');
+    fs.writeFileSync(file, 'old');
+    fs.truncateSync(file, 5 * 1024 * 1024);
+    fs.writeFileSync(file + '.1', 'previous');
+    await env.call(route + '/start', products);
+    await env.wait('completed');
+    assert.equal(fs.statSync(file + '.1').size, 5 * 1024 * 1024);
+    assert.equal(readLog(env.dir)[0].event, 'start');
+    assert.equal(readLog(env.dir).at(-1).event, 'completed');
+});
 
 test('千川等待滑块时并发进度不会覆盖提醒，验证完成继续同一任务', async t => {
     const waiting = Promise.withResolvers();

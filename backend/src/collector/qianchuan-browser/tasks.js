@@ -4,6 +4,7 @@ const path = require('node:path');
 const { parseSnapshot, parseLivePerformance, isDate, isLivePerformanceRange } = require('../qianchuan');
 const { Busy } = require('../browser-operations');
 const { createCollectionStatus } = require('../collection-status');
+const { createCollectionLog, watchSession } = require('./collection-log');
 const { shops, openShops } = require('./shop');
 const { ReportError } = require('./network');
 
@@ -78,6 +79,7 @@ class CollectionTasks {
         this.drivers = { ...collect, openShops, ...overrides };
         this.file = path.join(store.dataDir, 'qianchuan-task.json');
         this.task = restore(this.file);
+        if (this.task) this.log = createCollectionLog(store.dataDir, this.task);
         this.state = this.task ? 'paused' : 'idle';
         this.message = this.task ? '上次采集未完成，可继续采集' : '';
         this.warnings = this.task?.warnings || [];
@@ -111,19 +113,20 @@ class CollectionTasks {
         const job = parameters(input);
         this.task = { id: randomUUID(), job, order: [], index: 0, pending: {}, saved: [], retry: [] };
         this.warnings = [];
-        return this.run();
+        return this.run('start');
     }
 
     resume(id) {
         this.browser.assertFree();
         if (id !== this.task?.id || this.state !== 'paused') throw new Busy('任务已变化，请刷新状态');
-        return this.run();
+        return this.run('resume');
     }
 
     stop(id) {
         if (id !== this.task?.id || !['paused', 'running'].includes(this.state)) throw new Busy('任务已变化，请刷新状态');
         this.state = this.state === 'paused' ? 'stopped' : 'stopping';
         this.message = this.state === 'stopped' ? '采集已停止' : '正在停止采集';
+        this.log(this.state);
         this.task.pending = {};
         this.task.retry = [];
         if (this.state === 'stopping') this.controller.abort();
@@ -135,7 +138,11 @@ class CollectionTasks {
         if (this.task?.job.type === 'products' && ['running', 'paused'].includes(this.state)) this.stop(this.task.id);
     }
 
-    run() {
+    run(event) {
+        const { startDate, endDate, concurrency, audienceScope } = this.task.job;
+        const log = this.log = createCollectionLog(this.store.dataDir, this.task);
+        const startedAt = Date.now();
+        log(event, { startDate, endDate, concurrency, audienceScope });
         this.checkpoint();
         this.state = 'running';
         this.waitingForVerification = false;
@@ -153,6 +160,7 @@ class CollectionTasks {
             fs.rmSync(this.file, { force: true });
             this.state = 'completed';
             this.message = this.warnings.length ? '三店采集完成，部分数据需检查' : '三店采集完成';
+            log('completed', { durationMs: Date.now() - startedAt, message: this.message });
         }).catch(error => {
             if (this.state === 'stopping') {
                 this.state = 'stopped';
@@ -161,6 +169,7 @@ class CollectionTasks {
                 this.state = 'paused';
                 this.message = error instanceof ReportError ? display(error.message) : '采集暂停，请检查千川页面、登录和网络后继续';
             }
+            log(this.state, { durationMs: Date.now() - startedAt, message: this.message });
         });
         return this.view();
     }
@@ -178,6 +187,7 @@ class CollectionTasks {
 
     warn(value) {
         const message = display(value);
+        this.log('warning', { message });
         if (!this.warnings.includes(message)) this.warnings = [...this.warnings.slice(-9), message];
     }
 
@@ -186,11 +196,14 @@ class CollectionTasks {
         const { job } = task;
         const overlay = createCollectionStatus();
         const name = job.type === 'performance' ? '直播业绩' : '千川商品';
+        const log = this.log;
+        const monitor = watchSession(log, signal);
         let session, browser;
         const progress = (message, waitingForVerification) => {
             if (signal.aborted || (this.waitingForVerification && waitingForVerification === undefined)) return;
             this.waitingForVerification = waitingForVerification === true;
             this.message = display(message);
+            log('progress', { message: this.message, waitingForVerification });
             const title = task.order[task.index] ? name + ' ' + (task.index + 1) + '/' + task.order.length + ' 店' : name;
             overlay.update({ title, message: this.message, state: this.waitingForVerification ? 'waiting' : 'running' });
         };
@@ -209,6 +222,7 @@ class CollectionTasks {
                     if (retry >= 2) throw new ReportError('千川标签页连接反复断开，请检查 Chrome 扩展后继续');
                     progress('正在等待 Chrome 重新连接千川标签页', false);
                     await session.recover();
+                    monitor.watch(session.page, 'qianchuan');
                     progress('正在重新核对千川账户');
                     overlay.attach(session.page);
                     await browser?.reattach(session.page);
@@ -219,14 +233,17 @@ class CollectionTasks {
             if (browser) return browser;
             session = await this.browser.open(signal, progress);
             ensureActive();
+            monitor.watch(session.page, 'doudian');
             overlay.attach(session.page);
             await session.enter(progress);
             ensureActive();
+            monitor.watch(session.page, 'qianchuan');
             overlay.attach(session.page);
             browser = await withPage('正在核对千川账户', () => this.drivers.openShops(session.page, job.type, signal, progress));
             ensureActive();
             return browser;
         };
+        let outcome = 'error';
         try {
             if (!task.order.length) {
                 const { order, plansFirst } = await open();
@@ -248,8 +265,10 @@ class CollectionTasks {
                     task.account = identity.account;
                     for (const stage of missing) {
                         const stageState = {};
+                        const shopNumber = task.index + 1;
                         const result = await withPage('正在采集' + stageNames[stage], () => this.drivers[stage]({
                             ...identity, page: session.page, job, shop, signal, progress, warn, stageState,
+                            log: (event, fields) => log(event, { ...fields, stage: stageNames[stage], shopNumber }),
                             attachPage: overlay.attach
                         }));
                         ensureActive();
@@ -296,9 +315,15 @@ class CollectionTasks {
                 task.retry.shift();
                 this.checkpoint();
             }
+            outcome = 'completed';
         } finally {
             overlay.dispose();
-            await session?.close();
+            try {
+                if (session) monitor.closing(signal.aborted ? 'aborted' : outcome);
+                await session?.close();
+            } finally {
+                monitor.dispose();
+            }
         }
     }
 }

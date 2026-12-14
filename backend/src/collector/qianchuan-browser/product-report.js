@@ -66,7 +66,7 @@ function samePage(url, target) {
 
 async function runReport(ctx, url, collect) {
     await verify(ctx);
-    const listener = (ctx.observe || observe)(ctx.page, ctx.account, ctx.signal);
+    const listener = (ctx.observe || observe)(ctx.page, ctx.account, ctx.signal, ctx.log);
     const report = {
         ...ctx,
         warn: message => (ctx.warn || ctx.progress)(ctx.shop + ' ' + message),

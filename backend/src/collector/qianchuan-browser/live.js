@@ -1,4 +1,5 @@
 const { origin, paths, ReportError, observe } = require('./network');
+const { watchPage } = require('./collection-log');
 const { prepareReportPage } = require('./entry');
 const { readIdentity, shopName, isLogin } = require('./shop');
 
@@ -389,19 +390,23 @@ async function fetchDays({ startDate, endDate }, template, verifyDetail, progres
 async function collectPerformance(ctx) {
     const { page, account, shop, job, verify, signal, stageState = {}, progress = () => {} } = ctx;
     const names = [shop, shopName(shop, 'performance')];
-    let popup, closing;
-    let observer = observe(page, account, signal);
+    let popup, closing, unwatch;
+    let observer = observe(page, account, signal, ctx.log);
     const blankPopups = new Map();
     function closePopup() {
-        if (popup && !popup.isClosed()) closing ??= popup.close().catch(() => {});
+        if (popup && !popup.isClosed() && !closing) {
+            ctx.log?.('detail_close');
+            closing = popup.close().catch(() => {});
+        }
         return closing;
     }
     function onPopup(child) {
         const inspect = () => {
             if (popup || !isDetail(new URL(child.url()))) return;
             popup = child;
+            unwatch = watchPage(popup, 'detail', ctx.log, () => Boolean(signal?.aborted));
             observer.dispose();
-            observer = observe(child, account, signal);
+            observer = observe(child, account, signal, ctx.log);
             signal?.addEventListener('abort', closePopup, { once: true });
         };
         if (child.url() === 'about:blank') {
@@ -444,6 +449,7 @@ async function collectPerformance(ctx) {
         stopListening();
         observer.dispose();
         signal?.removeEventListener('abort', closePopup);
+        unwatch?.();
         await closePopup();
     }
 }

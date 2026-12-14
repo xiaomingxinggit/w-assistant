@@ -6,6 +6,7 @@
 /backend/data/qianchuan_live_performance/
 /backend/data/qianchuan_live_performance.db*
 /backend/data/qianchuan-task.json*
+/backend/data/logs/
 /backend/data/industry_rankings.db*
 /backend/node_modules/
 /backend/dist/

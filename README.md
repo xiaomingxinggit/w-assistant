@@ -86,6 +86,8 @@ node backend/src/index.js
 
 自动配对 Token 仅用当前 Windows 用户的 DPAPI 加密保存在 `%APPDATA%\w-assistant\settings\playwright-token.dpapi`。可在连接设置替换或清除后保存。切换 Windows 用户请重新配对。请勿把 Token 发给他人或写入项目文件。
 
+千川自动采集暂停时，可在出问题的电脑上按 `Win + R`，输入 `%APPDATA%\w-assistant\data\logs`，用记事本打开 `qianchuan.log`。Web 版日志位于 `backend/data/logs/`。[如何查看失败原因](backend/README.md#千川自动采集日志)
+
 ### 3. 采集行业榜单
 
 1. 行业榜单和千川共用连接设置。首次使用请按上方「连接千川」的前两步完成连接。请先在 Chrome 登录 chikoku 官方、鞋类或女鞋旗舰店之一，确认可以访问电商罗盘「商品卡」下的榜单。
@@ -142,7 +144,7 @@ node --test frontend/tests/*.test.js backend/tests/*.test.js
 已安装 Google Chrome 时，可另行验证采集页的状态卡、指针和蓝光，以及千川油猴数据同步、行业榜单采集和通知遮罩处理。测试启动独立的无头 Chrome，使用模拟数据，无需登录或安装扩展。
 
 ```powershell
-node --test backend/tests/collection_status.e2e.js backend/tests/qianchuan_script_sync.e2e.js backend/tests/industry_flow.e2e.js backend/tests/notice_overlays.e2e.js
+node --test backend/tests/collection_status.e2e.js backend/tests/qianchuan_script_sync.e2e.js backend/tests/qianchuan_log.e2e.js backend/tests/industry_flow.e2e.js backend/tests/notice_overlays.e2e.js
 node --test backend/tests/automation_pointer.e2e.js
 ```
 
