@@ -19,7 +19,8 @@ const { FeishuSettings } = require('../storage/settings');
 const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qianchuan');
 const { localRequestOrigin, hasDashboardOrigin } = require('./local-request');
 const { handleFeishuSettings } = require('./settings');
-const { controlPath, pollPath, ScriptCommands, handleCommandRequest } = require('./commands');
+const { controlPath, pollPath, liveControlPath, discoveryPath, ScriptCommands, handleCommandRequest } = require('./commands');
+const { LiveMonitor } = require('./live-monitor');
 const { servePerformance } = require('../presentation/performance');
 const { BrowserOperations } = require('./browser-operations');
 const { IndustryTasks } = require('./industry/tasks');
@@ -29,6 +30,8 @@ const { CollectionTasks } = require('./qianchuan-browser/tasks');
 const { handleBrowserRequest } = require('./qianchuan-browser/routes');
 const dashboardAssetTypes = new Map([
     ['/theme.css', 'text/css'],
+    ['/live-monitor.css', 'text/css'],
+    ['/live-monitor.js', 'text/javascript'],
     ['/settings.css', 'text/css'],
     ['/settings.js', 'text/javascript'],
     ['/verification.js', 'text/javascript'],
@@ -47,15 +50,17 @@ class CollectorServer {
         this.settings = new FeishuSettings(options.settingsDir);
         if (options.browserCollection && ['127.0.0.1', 'localhost', '::1'].includes(this.host)) {
             const drivers = options.browserCollection;
+            this.liveMonitor = new LiveMonitor(options.settingsDir, drivers.openLiveBrowser);
             this.browser = new BrowserOperations(options.settingsDir, drivers.connect);
             this.collection = new CollectionTasks(this.store, this.browser, drivers);
             this.industry = new IndustryTasks(new IndustryReports(this.store.dataDir), this.browser, drivers.collectRanking);
         }
         this.feishuFetch = options.feishuFetch;
-        this.scriptCommands = new ScriptCommands();
+        this.scriptCommands = new ScriptCommands(Date.now, this.liveMonitor);
         this.serverInstanceId = options.serverInstanceId || randomUUID();
         this.server = null;
         this.sseClients = new Map();
+        this.lastLiveStatus = '';
         this.pendingArchives = new Map();
         this.broadcastInterval = null;
         this.refreshRequest = {
@@ -96,6 +101,7 @@ class CollectorServer {
         this.server.listen(this.port, this.host, () => {
             const address = this.server.address();
             const actualPort = address?.port ?? this.port;
+            void this.liveMonitor?.restore();
             console.log(`[CollectorServer] 本地总控服务已启动: http://${this.host}:${actualPort}`);
             if (callback) callback(null, { host: this.host, port: actualPort });
         });
@@ -141,6 +147,13 @@ class CollectorServer {
         const snapshot = this.calculator.getDashboardSnapshot();
         const data = `data: ${JSON.stringify(snapshot)}\n\n`;
         let changes = '';
+        if (this.liveMonitor) {
+            const status = JSON.stringify(this.liveMonitor.view());
+            if (status !== this.lastLiveStatus) {
+                this.lastLiveStatus = status;
+                changes += 'event: live:monitor\ndata: ' + status + '\n\n';
+            }
+        }
         for (const [type, date] of this.pendingArchives) {
             changes += `event: qianchuan:archive\ndata: ${JSON.stringify({ type, date })}\n\n`;
         }
@@ -162,7 +175,7 @@ class CollectorServer {
             void handleBrowserRequest(req, res, pathname, this);
             return;
         }
-        if (pathname === controlPath || pathname === pollPath) {
+        if (pathname === controlPath || pathname === pollPath || pathname === liveControlPath || pathname === discoveryPath) {
             void handleCommandRequest(req, res, pathname, this.scriptCommands);
             return;
         }
@@ -376,7 +389,11 @@ class CollectorServer {
         res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
 
         const origin = localRequestOrigin(req, '/api/stream/subscribe');
-        this.sseClients.set(res, hasDashboardOrigin(req, origin));
+        const isDashboard = hasDashboardOrigin(req, origin);
+        this.sseClients.set(res, isDashboard);
+        if (isDashboard && this.liveMonitor) {
+            res.write('event: live:monitor\ndata: ' + JSON.stringify(this.liveMonitor.view()) + '\n\n');
+        }
 
         req.on('close', () => {
             this.sseClients.delete(res);

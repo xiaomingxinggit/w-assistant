@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.22.0
+// @version      1.23.0
 // @description  监控抖音电商罗盘大屏，采集千川直播业绩、推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
+// @match        https://compass.jinritemai.com/shop*
 // @match        https://qianchuan.jinritemai.com/*
 // @noframes
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/w-assistant/main/frontend/src/douyin_sentinel.user.js
@@ -114,32 +115,123 @@ function showCollectionStatus(status, owner) {
     }
 }
 
-const startCollectionCommands = ({ kind, label, active, handlers }) => {
+function getLiveLaunchToken(hash = new URL(window.location.href).hash) {
+    const prefix = '#w-assistant-live=';
+    if (!hash.startsWith(prefix)) return '';
+    const token = hash.slice(prefix.length);
+    return /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(token) ? token : '';
+}
+
+(async function discoverLiveRoom() {
+    const origin = 'https://compass.jinritemai.com';
+    const onHome = () => window.location.origin === origin && /^\/shop\/?$/.test(window.location.pathname);
+    if (window.self !== window.top || !onHome()) return;
+    const token = getLiveLaunchToken();
+    if (!token) return;
+    const active = () => onHome() && getLiveLaunchToken() === token;
+    const title = '直播罗盘';
+
+    function visibleRooms() {
+        const rooms = new Set();
+        const shop = document.querySelector('#compass-shop-header .ecom-dropdown-trigger')?.innerText?.trim();
+        for (const node of document.querySelectorAll('a[href*="live_room_id"], [data-live-room-id], [data-room-id]')) {
+            if (node.closest('[hidden], [aria-hidden="true"], [class*="recommend" i], [class*="history" i], [class*="replay" i]')) continue;
+            if (!node.getClientRects().length || node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
+
+            const card = node.closest('li, tr, article, [role="listitem"], [class*="card" i]') || node.parentElement;
+            const heading = node.closest('section')?.querySelector('h1, h2, h3, [role="heading"]');
+            const context = [node.innerText, node.title, node.getAttribute('aria-label'),
+                card === document.body ? '' : card?.innerText, heading?.innerText].join(' ');
+            if (/推荐|同行|竞店|其他店铺|历史|回放|已结束|已下播|未开播|复盘|往期/.test(context)) continue;
+            if (!/正在直播|直播中(?!控)|开播中/.test(context)) continue;
+            if (!/本店|当前店铺|店铺自播|自播直播间/.test(context) && !(shop && context.includes(shop))) continue;
+            const link = node.closest('a[href]');
+            let id;
+            if (link) {
+                let url;
+                try { url = new URL(link.href); } catch { continue; }
+                if (url.origin !== origin || url.pathname !== '/screen/live/shop' || url.username || url.password) continue;
+                const ids = url.searchParams.getAll('live_room_id');
+                if (ids.length !== 1) continue;
+                id = ids[0];
+            } else {
+                id = node.dataset.liveRoomId || node.dataset.roomId;
+            }
+            if (!/^[1-9]\d{0,29}$/.test(id)) continue;
+            rooms.add(id);
+        }
+        return rooms;
+    }
+
+    try {
+        if (await reportLiveDiscovery(token, '', '') !== true || !active()) return;
+        renderCollectionStatus({ title, state: 'waiting', message: '正在查找本店直播间' });
+        const deadline = Date.now() + 40000;
+        const notFound = '未找到本店大屏，请在监控设置填写房间号';
+        let previous = '', error = notFound;
+        while (active() && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 800));
+            if (!active()) return;
+            if (Date.now() > deadline) break;
+            if (document.readyState === 'loading' || !document.body) continue;
+            const rooms = visibleRooms();
+            const offline = /(?:本店|当前店铺|当前)暂?(?:未开播|无直播|未直播)/.test(document.body.innerText);
+            const roomId = !offline && rooms.size === 1 ? [...rooms][0] : '';
+            if (roomId && roomId === previous) {
+                const accepted = await reportLiveDiscovery(token, roomId, '');
+                if (!active()) return;
+                if (accepted === true) window.location.replace(origin + '/screen/live/shop?live_room_id=' + roomId + '#w-assistant-live=' + token);
+                else renderCollectionStatus({ title, state: 'error', message: '总控未确认直播间' });
+                return;
+            }
+            previous = roomId;
+            if (offline) error = '当前店铺未开播';
+            else if (rooms.size > 1) error = '发现多个直播间，请指定直播间 ID';
+            else error = notFound;
+        }
+        if (!active()) return;
+        renderCollectionStatus({ title, state: 'error', message: error });
+        await reportLiveDiscovery(token, '', error);
+    } catch {
+        if (active()) renderCollectionStatus({ title, state: 'error', message: '查找直播间失败' });
+    }
+})();
+
+function localCommandUrl(pathname) {
+    try {
+        const base = new URL(GM_getValue('backend_url', 'http://127.0.0.1:28888'));
+        if (!['127.0.0.1', 'localhost'].includes(base.hostname) || !['http:', 'https:'].includes(base.protocol)
+            || base.username || base.password) return '';
+        return new URL(pathname, base.origin).href;
+    } catch { return ''; }
+}
+
+function postLocalCommand(url, data) {
+    return new Promise((resolve, reject) => GM_xmlhttpRequest({
+        method: 'POST', url, headers: { 'Content-Type': 'application/json', 'X-W-Assistant-Client': '1' },
+        data: JSON.stringify(data), anonymous: true, redirect: 'error', timeout: 4500,
+        onload(response) {
+            if (response.status !== 200 || (response.finalUrl && response.finalUrl !== url)) return reject();
+            try { resolve(JSON.parse(response.responseText)); } catch { reject(); }
+        },
+        onerror: reject, ontimeout: reject, onabort: reject
+    }));
+}
+
+async function reportLiveDiscovery(token, roomId, error) {
+    const url = localCommandUrl('/api/sentinel/live-monitor');
+    if (!url) return false;
+    const response = await postLocalCommand(url, { token, roomId, error });
+    return response?.accepted === true;
+}
+
+const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
     if (typeof GM_xmlhttpRequest !== 'function' || typeof crypto === 'undefined' || !crypto.randomUUID) return;
     let peer;
     let polling = false;
     const clean = (value, limit) => String(value || '').replace(/[\u0000-\u001f\u007f\u00b7]/g, ' ').trim().slice(0, limit);
 
-    function endpoint() {
-        try {
-            const base = new URL(GM_getValue('backend_url', 'http://127.0.0.1:28888'));
-            if (!['127.0.0.1', 'localhost'].includes(base.hostname) || !['http:', 'https:'].includes(base.protocol)
-                || base.username || base.password) return '';
-            return new URL('/api/sentinel/commands/poll', base.origin).href;
-        } catch { return ''; }
-    }
-
-    function post(url, data) {
-        return new Promise((resolve, reject) => GM_xmlhttpRequest({
-            method: 'POST', url, headers: { 'Content-Type': 'application/json', 'X-W-Assistant-Client': '1' },
-            data: JSON.stringify(data), anonymous: true, redirect: 'error', timeout: 4500,
-            onload(response) {
-                if (response.status !== 200 || (response.finalUrl && response.finalUrl !== url)) return reject();
-                try { resolve(JSON.parse(response.responseText)); } catch { reject(); }
-            },
-            onerror: reject, ontimeout: reject, onabort: reject
-        }));
-    }
+    const endpoint = () => localCommandUrl('/api/sentinel/commands/poll');
 
     function launchPendingJob(channel) {
         const launch = channel?.afterReport;
@@ -188,8 +280,9 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
         polling = true;
         let reply;
         try {
-            reply = await post(url, {
+            reply = await postLocalCommand(url, {
                 clientId: channel.clientId, clientKey: channel.clientKey, kind, label: clean(label(), 120),
+                launch: launch?.(channel.clientId),
                 actions: active() ? Object.keys(handlers) : [], ...(receipt ? { receipt } : {})
             });
             if (receipt && typeof reply?.receiptAccepted === 'boolean') channel.receipt = null;
@@ -219,6 +312,43 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
     const browserWindow = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
     const roomId = getLivePageRoomId(window.location.href);
     if (!roomId || browserWindow.self !== browserWindow.top) return;
+    const launch = liveLaunch();
+
+    function liveLaunch() {
+        const key = 'w-assistant:live:tab';
+        let token = getLiveLaunchToken();
+        let previousClientId;
+        try {
+            // 商品页签会替换 URL 片段。仅在原标签刷新同一房间时恢复自动配置。
+            if (!token && window.performance?.getEntriesByType('navigation')[0]?.type === 'reload') {
+                const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
+                if (saved?.roomId === roomId) {
+                    token = getLiveLaunchToken('#w-assistant-live=' + saved.token);
+                    previousClientId = saved.clientId;
+                }
+            }
+            if (!token) sessionStorage.removeItem(key);
+        } catch {}
+        if (!token) return;
+        let savedClient;
+        return clientId => {
+            if (savedClient !== clientId) {
+                savedClient = clientId;
+                try {
+                    sessionStorage.setItem(key, JSON.stringify({ token, roomId, clientId }));
+                    if (getLiveLaunchToken()) {
+                        const clean = new URL(window.location.href);
+                        clean.hash = '';
+                        window.history.replaceState(window.history.state, '', clean.href);
+                    }
+                } catch {}
+            }
+            return {
+                token, roomId, previousClientId,
+                ready: hasCurrentCompassPreset() || Boolean(document.querySelector('[class*="topBtn--"] > [class*="config--"]'))
+            };
+        };
+    }
 
     function isActiveLivePage() {
         return getLivePageRoomId(window.location.href) === roomId;
@@ -228,7 +358,7 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.22.0',
+        version: '1.23.0',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -577,7 +707,7 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
                 eventId: `evt_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
                 timestampIso: new Date().toISOString(),
                 sourceChannel: channel,
-                pageUrl: window.location.href,
+                pageUrl: launch ? window.location.href.split('#')[0] : window.location.href,
                 ...parsedPayload
             };
             if (route.id === 'productList') {
@@ -2298,6 +2428,7 @@ const startCollectionCommands = ({ kind, label, active, handlers }) => {
 
     startCollectionCommands({
         kind: 'compass', active: isActiveLivePage,
+        launch,
         label: () => [state.shopName, `直播间 ${roomId}`].filter(Boolean).join(' '),
         handlers: {
             'compass.metrics.start': () => startFromDashboard(false),

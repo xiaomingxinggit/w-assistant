@@ -1073,6 +1073,7 @@
             }
         }
     </style>
+    <link rel="stylesheet" href="/live-monitor.css">
 </head>
 <body>
 
@@ -1099,14 +1100,6 @@
                 </button>
             </div>
 
-            <button class="refresh-now-btn" id="refreshNowBtn" type="button" data-state="idle" onclick="requestImmediateRefresh()" aria-label="立即刷新全部直播间数据">
-                <svg class="refresh-now-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7"/>
-                </svg>
-                <span id="refreshNowLabel">立即刷新</span>
-            </button>
-            <div class="room-counter" id="activeCountLabel">当前监控: 0 个直播间</div>
-            <button class="toggle-all-btn" id="toggleAllBtn" onclick="toggleAllRooms()">全部展开商品 ▼</button>
             <button class="refresh-now-btn settings-entry" id="openCommands" type="button" aria-haspopup="dialog" aria-controls="commandsDialog">
                 <svg class="refresh-now-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m7 4 13 8-13 8z"/></svg>
                 <span>脚本控制</span>
@@ -1156,18 +1149,78 @@
             <button class="settings-save" id="collectionResume" type="button" hidden>继续</button>
         </div>
         <section id="livePanel" role="tabpanel" aria-labelledby="liveTab">
+        <section class="live-launcher" aria-labelledby="liveLaunchTitle" id="liveLauncher" hidden>
+            <div class="live-toolbar">
+                <h2 id="liveLaunchTitle">大屏连接</h2>
+                <span id="liveAutoLabel" hidden>随总控启动</span>
+                <div class="live-actions">
+                    <button id="liveSettings" type="button" class="settings-quiet" aria-haspopup="dialog" aria-controls="liveDialog">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.3"/><circle cx="15" cy="17" r="2.3"/></svg>
+                        监控设置
+                    </button>
+                    <button id="startLive" type="button" class="settings-save">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 5.4q0-2 1.8-1L20 11q1.6 1 0 2L8.8 19.6Q7 20.6 7 18.6Z"/></svg>
+                        <span>一键启动</span>
+                    </button>
+                </div>
+            </div>
+            <div class="live-browsers">
+                <div class="live-browser" data-browser="chrome">
+                    <svg class="browser-mark" viewBox="0 0 40 40" aria-hidden="true">
+                        <circle cx="20" cy="20" r="19" fill="#e94236"/>
+                        <path fill="#32a653" d="M3.55 10.5 20 39A19 19 0 0 1 3.55 10.5Z"/>
+                        <path fill="#f9bb04" d="M20 11.5H37a19 19 0 0 1-17 27.5L12.65 24.25Z"/>
+                        <path fill="#32a653" d="M3.55 10.5 20 39l7.36-14.75H12.65Z"/>
+                        <circle cx="20" cy="20" r="8.4" fill="#2583ed" stroke="#fff" stroke-width="2"/>
+                    </svg>
+                    <strong>Chrome</strong>
+                </div>
+                <div class="live-browser" data-browser="edge">
+                    <svg class="browser-mark" viewBox="0 0 40 40" aria-hidden="true">
+                        <linearGradient id="edgeSea" x2=".85" y2=".35"><stop stop-color="#048bea"/><stop offset="1" stop-color="#28d095"/></linearGradient>
+                        <path fill="#0955ab" d="M36.5 28A19 19 0 0 1 1 20l17-8c-11 15 9 20 18.5 16Z"/>
+                        <path fill="#088ad6" d="M1 20c0-7 12-15 21-7C10 12 3 29 17 38 7 37 1 29 1 20Z"/>
+                        <path fill="url(#edgeSea)" d="M1 20A19 19 0 0 1 39 19c0 10-16 10-21 2 11 2 10-9 1-10C12 10 5 13 1 20Z"/>
+                    </svg>
+                    <strong>Edge</strong>
+                </div>
+                <div class="live-browser" data-browser="firefox">
+                    <svg class="browser-mark" viewBox="0 0 40 40" aria-hidden="true">
+                        <linearGradient id="fireGlow" x2=".3" y2="1"><stop stop-color="#ffcd34"/><stop offset=".53" stop-color="#ff7123"/><stop offset="1" stop-color="#fb3357"/></linearGradient>
+                        <circle cx="20" cy="21" r="16" fill="#7544d6"/>
+                        <path fill="url(#fireGlow)" d="M26 1c-2 7 15 9 12 24C35 41 12 44 4 30c-5-9-1-17 2-20l2 4c2-3 4-4 8-4l-2 5 6 3-6 4c-5 0-3 7 4 8 11 2 15-9 10-15C23 10 22 6 26 1Z"/>
+                        <path fill="#ff9d22" d="M5 10c-2 12 10 18 19 13C15 33 4 26 3 20Z"/>
+                    </svg>
+                    <strong>Firefox</strong>
+                </div>
+            </div>
+            <p class="live-error" id="liveError" role="alert"></p>
+        </section>
+        <div class="live-toolbar live-table-heading">
+            <h2>实时指标</h2>
+            <div class="room-counter" id="activeCountLabel">0 个直播间</div>
+            <div class="live-actions">
+                <button class="toggle-all-btn" id="toggleAllBtn" type="button" onclick="toggleAllRooms()" disabled>展开全部商品</button>
+                <button class="refresh-now-btn" id="refreshNowBtn" type="button" data-state="idle" onclick="requestImmediateRefresh()" aria-label="立即刷新全部直播间数据">
+                    <svg class="refresh-now-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7"/>
+                    </svg>
+                    <span id="refreshNowLabel">立即刷新</span>
+                </button>
+            </div>
+        </div>
         <div class="table-card" id="tableCard">
-            <table class="monitoring-table">
+            <table class="monitoring-table" aria-label="直播间实时指标">
                 <thead>
                     <tr>
                         <th style="padding-left: 20px;">直播间</th>
-                        <th style="text-align: right; color: var(--gpm-color);">千次</th>
-                        <th style="text-align: right; color: var(--ratio-color);">观看成交率(人数)</th>
+                        <th style="text-align: right; color: var(--gpm-color);">千次观看成交</th>
+                        <th style="text-align: right; color: var(--ratio-color);">观看成交率 (人数)</th>
                         <th style="text-align: right;">人均观看时长</th>
                         <th style="text-align: right;">投放消耗</th>
                         <th style="text-align: right;">成交老粉占比</th>
-                        <th style="text-align: right;">观看互动率(人数)</th>
-                        <th style="text-align: right;">观看关注率(人数)</th>
+                        <th style="text-align: right;">观看互动率 (人数)</th>
+                        <th style="text-align: right;">观看关注率 (人数)</th>
                         <th style="text-align: right;">退款金额占比</th>
                         <th style="text-align: right; padding-right: 20px;">更新时间</th>
                     </tr>
@@ -1179,9 +1232,10 @@
         </div>
 
         <div class="empty-view" id="emptyView" style="display:none;">
-            <svg fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/></svg>
-            <h3>暂无活跃大屏接入</h3>
-            <p style="margin-top:6px;font-size:13px;">请在浏览器中打开抖音电商罗盘大屏并启用油猴哨兵脚本</p>
+            <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 48 48">
+                <rect x="4" y="7" width="40" height="28" rx="7"/><path d="M24 35v6m-8 0h16M11 22h6l4-9 6 16 4-7h6"/>
+            </svg>
+            <h3>等待直播间接入</h3>
         </div>
         </section>
 
@@ -1303,6 +1357,31 @@
             </div>
         </div>
     </main>
+
+    <dialog class="app-settings" id="liveDialog" aria-labelledby="liveDialogTitle">
+        <div class="settings-header">
+            <h2 id="liveDialogTitle">监控设置</h2>
+            <button class="settings-close" id="closeLiveDialog" type="button" aria-label="关闭监控设置">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+        </div>
+        <form id="liveForm" class="settings-content" autocomplete="off">
+            <fieldset>
+                <legend>大屏链接或房间号</legend>
+                <label>Chrome<input name="chrome" placeholder="自动查找当前店铺" maxlength="1024" spellcheck="false"></label>
+                <label>Edge<input name="edge" placeholder="自动查找当前店铺" maxlength="1024" spellcheck="false"></label>
+                <label>Firefox<input name="firefox" placeholder="自动查找当前店铺" maxlength="1024" spellcheck="false"></label>
+            </fieldset>
+            <div class="live-options">
+                <label>随总控启动<input name="autoStart" type="checkbox" role="switch"></label>
+                <label>自动采集商品<input name="products" type="checkbox" role="switch"></label>
+            </div>
+            <div class="live-toolbar">
+                <p class="live-error" id="liveFormError" role="alert"></p>
+                <button type="submit" class="settings-save">保存</button>
+            </div>
+        </form>
+    </dialog>
 
     <dialog class="app-settings command-dialog" id="commandsDialog" aria-labelledby="commandsTitle">
         <div class="settings-header">
@@ -2090,7 +2169,6 @@
             }
 
             retryWorkspace.addEventListener('click', showPerformance);
-            const liveActions = ['refreshNowBtn', 'activeCountLabel', 'toggleAllBtn'].map(get);
             const clearData = get('qianchuanClearData');
             const date = get('qianchuanDate');
             const shop = get('qianchuanShop');
@@ -3333,12 +3411,6 @@
                     tab.tabIndex = position === index ? 0 : -1;
                     panels[position].hidden = position !== index;
                 }
-                for (const entry of liveActions) {
-                    const inactive = index !== 0;
-                    entry.classList.toggle('is-tab-hidden', inactive);
-                    entry.setAttribute('aria-hidden', String(inactive));
-                    if (entry.tagName === 'BUTTON') entry.tabIndex = inactive ? -1 : 0;
-                }
                 const tabId = tabs[index].id;
                 if (tabId === 'qianchuanTab' && !loading) void load(true);
                 if (tabId === 'performanceTab') void showPerformance();
@@ -3470,7 +3542,8 @@
         } catch (e) {}
         setTheme(initialTheme);
 
-        const prevValues = {};
+        const prevValues = new Map();
+        let previousTableMarkup = '';
         let refreshResetTimer = null;
         let refreshToastTimer = null;
 
@@ -3587,6 +3660,11 @@
             return ts ? formatTime(ts) : '-';
         }
 
+        function liveText(value) {
+            return String(value).replaceAll('\u00b7', ' ').replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+        }
+
         const DEFAULT_PRODUCT_SORT = Object.freeze({
             key: 'product_pay_amount_yuan',
             direction: 'desc'
@@ -3681,7 +3759,11 @@
 
         tableBody.addEventListener('click', event => {
             const sortButton = event.target.closest('.product-sort-button');
-            if (!sortButton) return;
+            if (!sortButton) {
+                const row = event.target.closest('.main-row');
+                if (row) toggleRoom(row.dataset.roomId);
+                return;
+            }
             event.preventDefault();
             event.stopPropagation();
             const roomId = decodeURIComponent(sortButton.dataset.roomId || '');
@@ -3689,7 +3771,14 @@
         });
 
         const expandedRooms = new Set();
-        let allExpanded = false;
+
+        function updateExpandButton() {
+            const button = document.getElementById('toggleAllBtn');
+            const allExpanded = latestRooms.length > 0 && latestRooms.every(room => expandedRooms.has(room.roomId));
+            button.disabled = latestRooms.length === 0;
+            button.textContent = allExpanded ? '收起全部商品' : '展开全部商品';
+            return allExpanded;
+        }
 
         function setRoomExpanded(room, expanded, animate = false) {
             const roomId = room.roomId;
@@ -3697,6 +3786,8 @@
             const mainRow = document.getElementById(`row-${roomId}`);
             const cardRow = document.getElementById(`card-${roomId}`);
             if (!mainRow || !cardRow) return;
+            previousTableMarkup = '';
+            mainRow.querySelector?.('button')?.setAttribute('aria-expanded', String(expanded));
             if (expanded) {
                 expandedRooms.add(roomId);
                 cardRow.innerHTML = renderProductCells(room);
@@ -3717,15 +3808,15 @@
         }
 
         function toggleRoom(roomId) {
-            const room = latestRooms.find(item => item.roomId === roomId);
-            if (room) setRoomExpanded(room, !expandedRooms.has(roomId), true);
+            const room = latestRooms.find(item => String(item.roomId) === String(roomId));
+            if (room) setRoomExpanded(room, !expandedRooms.has(room.roomId), true);
+            updateExpandButton();
         }
 
         function toggleAllRooms() {
-            allExpanded = !allExpanded;
-            const btn = document.getElementById('toggleAllBtn');
-            btn.textContent = allExpanded ? '全部收起商品 ▲' : '全部展开商品 ▼';
-            for (const room of latestRooms) setRoomExpanded(room, allExpanded);
+            const expand = !updateExpandButton();
+            for (const room of latestRooms) setRoomExpanded(room, expand);
+            updateExpandButton();
         }
 
         function renderProductCells(room) {
@@ -3755,11 +3846,12 @@
             const productRowsHtml = sortedProducts.length > 0 ? sortedProducts.map((prod, pIdx) => {
                 const showCnt = formatCount(prod.product_show_users_count);
                 const clickCnt = formatCount(prod.product_click_users_count);
+                const productName = liveText(prod.productName || '商品名称缺失');
                 return `
                     <tr>
-                        <td><span class="cart-tag">#${prod.cartIndex || (pIdx + 1)}</span></td>
+                        <td><span class="cart-tag">#${liveText(prod.cartIndex || (pIdx + 1))}</span></td>
                         <td>
-                            <div class="prod-name" title="${prod.productName || '商品名称缺失'}">${prod.productName || '商品名称缺失'}</div>
+                            <div class="prod-name" title="${productName}">${productName}</div>
                         </td>
                         <td style="text-align: right;"><div class="num-cell" style="color:var(--gpm-color);">${formatCurrency(prod.product_pay_amount_yuan)}</div></td>
                         <td style="text-align: right;"><div class="num-cell">${showCnt}</div></td>
@@ -3807,7 +3899,8 @@
         function updateTable(rooms) {
             const list = rooms || [];
             latestRooms = list;
-            activeCountLabel.textContent = `当前监控: ${list.length} 个直播间`;
+            activeCountLabel.textContent = `${list.length} 个直播间`;
+            updateExpandButton();
 
             if (list.length === 0) {
                 emptyElement.style.display = 'block';
@@ -3818,7 +3911,7 @@
             emptyElement.style.display = 'none';
             tableCard.style.display = 'block';
 
-            tableBody.innerHTML = list.map(room => {
+            const markup = list.map(room => {
                 const m = room.latestMetrics || {};
                 const isOnline = room.isOnline;
                 const timeStr = formatOptionalTime(room.lastDataAt);
@@ -3835,18 +3928,19 @@
                 const isExpanded = expandedRooms.has(room.roomId);
 
                 // 检测是否变动以触发高亮
-                const prev = prevValues[room.roomId];
+                const id = liveText(room.roomId);
+                const prev = prevValues.get(room.roomId);
                 const hasChanged = prev && (prev.gpm !== gpm || prev.watchPayRatio !== watchPayRatio);
-                prevValues[room.roomId] = { gpm, watchPayRatio };
+                prevValues.set(room.roomId, { gpm, watchPayRatio });
 
                 return `
-                    <tr class="main-row ${hasChanged ? 'flash-update' : ''} ${isExpanded ? 'is-expanded' : ''}" id="row-${room.roomId}" data-room-id="${room.roomId}" onclick="toggleRoom('${room.roomId}')">
+                    <tr class="main-row ${hasChanged ? 'flash-update' : ''} ${isExpanded ? 'is-expanded' : ''}" id="row-${id}" data-room-id="${id}">
                         <td style="padding-left: 20px;">
-                            <div class="room-cell">
-                                <span class="expand-caret">▶</span>
-                                <span class="status-dot ${isOnline ? 'online' : 'offline'}"></span>
-                                <div class="room-name-text">${room.shopName || room.roomId}</div>
-                            </div>
+                            <button type="button" class="room-cell" aria-expanded="${isExpanded}" aria-controls="card-${id}">
+                                <svg class="expand-caret" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg>
+                                <span class="status-dot ${isOnline ? 'online' : 'offline'}" role="img" aria-label="${isOnline ? '在线' : '离线'}"></span>
+                                <span class="room-name-text">${liveText(room.shopName || room.roomId)}<small>${id}</small></span>
+                            </button>
                         </td>
                         <td style="text-align: right;">
                             <div class="num-cell val-gpm">${formatCurrency(gpm)}</div>
@@ -3876,15 +3970,27 @@
                             <div class="val-time">${timeStr}</div>
                         </td>
                     </tr>
-                    <tr class="card-row ${isExpanded ? '' : 'hidden'}" id="card-${room.roomId}">
+                    <tr class="card-row ${isExpanded ? '' : 'hidden'}" id="card-${id}">
                         ${isExpanded ? renderProductCells(room) : ''}
                     </tr>
                 `;
             }).join('');
+            if (markup === previousTableMarkup) return;
+            previousTableMarkup = markup;
+            const focused = document.activeElement;
+            const row = focused && tableBody.contains(focused) ? focused.closest('tr[id]') : null;
+            tableBody.innerHTML = markup;
+            if (row) {
+                const selector = focused.dataset.sortKey ? `[data-sort-key="${focused.dataset.sortKey}"]` : '.room-cell';
+                document.getElementById(row.id)?.querySelector(selector)?.focus({ preventScroll: true });
+            }
         }
 
         function connectSse() {
             const es = new EventSource('/api/stream/subscribe');
+            es.addEventListener('live:monitor', event => {
+                window.dispatchEvent(new CustomEvent('live:monitor', { detail: JSON.parse(event.data) }));
+            });
             es.addEventListener('qianchuan:archive', event => {
                 window.dispatchEvent(new CustomEvent('qianchuan:archive', { detail: JSON.parse(event.data) }));
             });
@@ -3892,12 +3998,14 @@
                 try {
                     const snapshot = JSON.parse(e.data);
                     updateTable(snapshot.rooms || []);
+                    window.dispatchEvent(new CustomEvent('live:rooms', { detail: latestRooms }));
                 } catch (err) {
                     console.error('SSE Error:', err);
                 }
             };
             es.onerror = function () {
                 es.close();
+                window.dispatchEvent(new Event('live:disconnected'));
                 setTimeout(connectSse, 3000);
             };
         }
@@ -3907,6 +4015,7 @@
         });
     </script>
     <script src="/settings.js" defer></script>
+    <script src="/live-monitor.js" defer></script>
     <script src="/verification.js" defer></script>
     <script src="/collection.js" defer></script>
     <script src="/industry.js" defer></script>

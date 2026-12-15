@@ -1,0 +1,225 @@
+#livePanel, #liveDialog {
+    --live-spring: linear(0, .17 8%, .54 20%, .83 32%, .98 45%, 1.022 57%, 1.012 72%, 1);
+    --live-font: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    --live-muted: color-mix(in srgb, var(--text-muted) 82%, var(--text-main));
+    --live-error: #b12532;
+    font-family: var(--live-font);
+    font-variant-numeric: tabular-nums;
+}
+[data-theme="dark"] :is(#livePanel, #liveDialog) { --live-error: #ffabb0; }
+
+.live-launcher {
+    padding: 18px 20px 20px;
+    background: linear-gradient(115deg, var(--glass-rim), transparent 62%), var(--glass-card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 24px;
+    box-shadow: var(--card-shadow);
+    backdrop-filter: blur(22px) saturate(150%);
+}
+[data-theme="dark"] .live-launcher {
+    background: linear-gradient(115deg, #ffffff09, transparent 62%), var(--glass-card-bg);
+}
+
+.live-toolbar, .live-actions, .live-actions button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.live-toolbar { gap: 12px; flex-wrap: wrap; }
+.live-toolbar h2 { font-size: 17px; font-weight: 680; letter-spacing: .01em; }
+.live-actions, #liveForm .settings-save { margin-left: auto; }
+.live-actions button { font-family: inherit; }
+#livePanel button { transition: transform .31s var(--live-spring); }
+#livePanel button:active:not(:disabled) { transform: scale(.96); transition-duration: .1s; }
+#livePanel button:disabled { opacity: .55; cursor: default; }
+#livePanel button:focus-visible, #liveDialog :is(input, button):focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 3px;
+}
+.live-actions svg {
+    flex-shrink: 0;
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+}
+#startLive { padding-inline: 17px 20px; box-shadow: inset 0 1px #ffffff38, 0 3px 9px #0068d42e; }
+#startLive:disabled { background: var(--seg-bg); color: var(--text-main); box-shadow: none; opacity: .8; }
+#liveAutoLabel, #livePanel .room-counter {
+    font: 500 12px/1.55 var(--live-font);
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: var(--seg-bg);
+    color: var(--live-muted);
+    border: 0;
+}
+#liveAutoLabel { background: var(--pulse-bg); color: var(--pulse-color); }
+
+.live-browsers {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 17px;
+}
+.live-browser {
+    display: grid;
+    grid-template-columns: 38px minmax(0, auto) 1fr auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 16px;
+    border-radius: 17px;
+    border: 1px solid var(--border-color);
+    background: var(--btn-bg);
+    box-shadow: inset 0 1px 0 var(--glass-rim), 0 3px 12px #11204705;
+}
+.live-browser strong { font-size: 15px; font-weight: 650; }
+.browser-mark { grid-row: 1 / 3; width: 34px; height: 34px; }
+.browser-target {
+    grid-area: 2 / 2 / 3 / 4;
+    color: var(--live-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+.browser-status {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    width: fit-content;
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--cost-color);
+    white-space: nowrap;
+}
+.browser-status::before {
+    content: "";
+    height: 6px;
+    width: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.live-browser[data-state="ready"] .browser-status { color: var(--pulse-color); }
+.live-browser[data-state="idle"] .browser-status { color: var(--live-muted); }
+.live-browser[data-state="error"] :is(.browser-target, .browser-status), .live-error { color: var(--live-error); }
+.live-browser[data-state="error"] .browser-target { white-space: normal; overflow-wrap: anywhere; }
+.browser-start {
+    grid-area: 1 / 4 / 3 / 5;
+    padding: 7px 13px;
+    border-radius: 99px;
+    border: 1px solid transparent;
+    font: 600 12px/1.2 var(--live-font);
+    cursor: pointer;
+    color: var(--cost-color);
+    background: var(--accent-blue-subtle);
+}
+.browser-start:hover { border-color: currentColor; }
+.live-error { font-size: 13px; }
+.live-error:empty { display: none; }
+#liveError { margin-top: 12px; }
+.live-table-heading { margin: 24px 3px 12px; }
+#livePanel .toggle-all-btn:disabled { background: var(--btn-bg); color: var(--live-muted); border-color: var(--btn-border); }
+#livePanel .room-cell {
+    appearance: none;
+    border: 0;
+    background: none;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+    border-radius: 5px;
+}
+#livePanel .room-name-text { max-width: 220px; text-overflow: ellipsis; overflow: hidden; }
+#livePanel .room-name-text small {
+    display: block;
+    font-size: 11px;
+    font-weight: 450;
+    margin-top: 4px;
+    letter-spacing: .03em;
+    color: var(--live-muted);
+}
+#livePanel .table-card { border-radius: 20px; }
+#livePanel .monitoring-table > thead th { padding: 15px clamp(8px, 1vw, 16px); color: var(--live-muted); }
+#livePanel .main-row > td { padding: 17px clamp(8px, 1vw, 16px); }
+#livePanel .main-row { transition: none; }
+#livePanel .num-cell, #livePanel .val-time { font-family: var(--live-font); }
+#livePanel .val-time { color: var(--live-muted); }
+#livePanel .main-row :is(.val-gpm, .val-watch-ratio) { font-size: 17px; }
+#livePanel .subtable-wrap { padding: 8px 16px 16px; }
+#livePanel .subtable-container { border-left: 1px solid var(--border-color); }
+#livePanel .expand-caret { transition: transform .33s var(--live-spring); }
+#livePanel .flash-update { animation: none; }
+#livePanel .flash-update :is(.val-gpm, .val-watch-ratio) { animation: live-value .42s var(--live-spring); }
+#livePanel .empty-view { padding: 70px 18px; color: var(--live-muted); }
+#livePanel .empty-view h3 { font-size: 14px; font-weight: 520; }
+#livePanel .empty-view svg { width: 46px; height: 46px; margin-bottom: 10px; stroke: currentColor; }
+
+#liveDialog { width: min(480px, 100% - 32px); }
+#liveForm { display: grid; gap: 20px; padding: 21px 22px; }
+#liveForm fieldset { border: 0; min-width: 0; }
+#liveForm legend { font-weight: 620; margin-bottom: 12px; }
+#liveForm label { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+#liveForm label + label { margin-top: 10px; }
+#liveForm fieldset label { display: grid; grid-template-columns: 65px minmax(0, 1fr); }
+#liveForm input:not([type="checkbox"]) {
+    font: inherit;
+    color: var(--text-main);
+    width: 100%;
+    min-width: 0;
+    height: 36px;
+    border-radius: 11px;
+    padding: 0 12px;
+    border: 1px solid var(--border-color);
+    background: var(--glass-subcard-bg);
+}
+#liveForm input::placeholder { color: var(--live-muted); }
+.live-options { padding: 14px 16px; background: var(--seg-bg); border-radius: 15px; }
+.live-options input {
+    appearance: none;
+    cursor: pointer;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--text-muted) 46%, transparent);
+    width: 41px;
+    height: 24px;
+    padding: 3px;
+}
+.live-options input::before {
+    content: "";
+    display: block;
+    width: 18px;
+    height: 18px;
+    background: white;
+    border-radius: 50%;
+    box-shadow: 0 1px 4px #0003;
+    transition: transform .32s var(--live-spring);
+}
+.live-options input:checked { background: #16834e; }
+.live-options input:checked::before { transform: translateX(17px); }
+#liveFormError { flex: 1 1 160px; }
+@keyframes live-value {
+    from { transform: translateY(2px); opacity: .58; }
+    to { transform: none; opacity: 1; }
+}
+@media (max-width: 1120px) {
+    .live-browser { padding: 14px 12px; gap: 4px 8px; grid-template-columns: 32px auto 1fr auto; }
+    .browser-mark { width: 28px; height: 28px; }
+    .browser-start { padding-inline: 10px; }
+}
+@media (max-width: 910px) {
+    .live-browsers { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .live-launcher { padding: 14px; }
+    .live-toolbar { gap: 8px; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    .live-launcher, [data-theme="dark"] .live-launcher, #liveDialog {
+        backdrop-filter: none;
+        background: var(--bg-base);
+    }
+}
+@media (forced-colors: active) {
+    .live-options input { appearance: auto; }
+    .live-options input::before { display: none; }
+}

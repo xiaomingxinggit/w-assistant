@@ -30,7 +30,7 @@
 
 ### 1. 前置准备
 
-- 使用 Google Chrome 或 Microsoft Edge，并安装 [Tampermonkey（油猴）扩展](https://www.tampermonkey.net/)。
+- 使用 Google Chrome、Microsoft Edge 或 Firefox，并安装 [Tampermonkey（油猴）扩展](https://www.tampermonkey.net/)。
 - 启动本地总控以接收采集数据。[本地总控启动指南](../backend/README.md#本地启动与运行指南)
 
 ### 2. 安装哨兵脚本
@@ -43,7 +43,9 @@
 2. 将 [douyin_sentinel.user.js](src/douyin_sentinel.user.js) 中的全部代码复制并粘贴到编辑器中。
 3. 按 `Ctrl + S` 保存脚本。
 
-采集直播数据时，打开带有效 `live_room_id` 的罗盘大屏，在「罗盘哨兵」中点击「开始采集」应用八项指标预设。如需采集商品列表，点击「开始商品采集」。
+Windows 三店监控需要在三个浏览器里分别安装 v1.23.0 或更新版的脚本，登录各自店铺，再从本机总控「直播监控」一键启动。脚本仅对本次总控唤醒的罗盘首页执行查找。找到唯一明确的本店在播房间后，在原窗口进入大屏。若无法识别，可在总控「监控设置」里填入该浏览器的房间号或大屏链接。
+
+手动打开带有效 `live_room_id` 的罗盘大屏时，仍可在「罗盘哨兵」中点击「开始采集」应用八项指标预设。如需采集商品列表，点击「开始商品采集」。
 
 ### 3. 配置本地总控地址
 

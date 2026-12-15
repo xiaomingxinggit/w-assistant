@@ -920,6 +920,28 @@ test('Start skips the native core metric dialog when the latest response already
     assert.deepEqual(nativePicker.actions, []);
 });
 
+test('a launched screen reports its own room and waits for a preset without exposing the token in events', async () => {
+    const token = '550716d3-299d-4bdb-975f-2884cb5e864f';
+    const polls = [];
+    const sentinel = startSentinel({
+        address: pageUrl + '#w-assistant-live=' + token,
+        commandRequest(options) {
+            polls.push(JSON.parse(options.data));
+            options.onload({ status: 200, responseText: '{"command":null}' });
+        }
+    });
+    await sentinel.pollCommands();
+    assert.deepEqual(polls[0].launch, { token, roomId, ready: false });
+    sentinel.capture(presetMetricsResponse());
+    assert.equal(sentinel.eventRequests[0].events[0].pageUrl, pageUrl);
+    sentinel.navigate('#product');
+    await sentinel.pollCommands();
+    assert.deepEqual(polls[1].launch, { token, roomId, ready: true });
+    sentinel.navigate(shopScreenUrl + '?live_room_id=' + otherRoomId);
+    await sentinel.pollCommands();
+    assert.equal(polls.length, 2);
+});
+
 test('dashboard commands use the two Compass presets and report the native picker outcome', async () => {
     const requests = [];
     const sentinel = startSentinel({ commandRequest: options => requests.push(options) });
@@ -933,6 +955,7 @@ test('dashboard commands use the two Compass presets and report the native picke
     const payload = () => JSON.parse(requests.at(-1).data);
     assert.deepEqual(payload().actions, ['compass.metrics.start', 'compass.products.start']);
     assert.equal(payload().kind, 'compass');
+    assert.equal(payload().launch, undefined);
     assert.ok(payload().label.includes(roomId));
 
     await next({ id: 'metrics', action: 'compass.metrics.start' });

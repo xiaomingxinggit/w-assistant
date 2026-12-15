@@ -45,8 +45,8 @@ w-assistant/
 ## 前置环境要求
 
 - Node.js 22.13 或更高版本，用于本地开发、测试和 SQLite 归档
-- 自动采集需要在日常使用的 Google Chrome 配置中安装 [Playwright 扩展](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)，登录抖店并确认有对应的千川或电商罗盘榜单权限
-- 罗盘监控和旧版千川脚本需要 Chrome 或 Edge 上的 [Tampermonkey（油猴）](https://www.tampermonkey.net/)
+- 千川和行业榜单自动采集需要在日常使用的 Google Chrome 配置中安装 [Playwright 扩展](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)，登录抖店并确认有对应的千川或电商罗盘榜单权限
+- 直播监控使用 [Tampermonkey（油猴）](https://www.tampermonkey.net/)。Windows 三店并行监控需要在 Chrome、Edge 和 Firefox 各安装一份[本地脚本](frontend/src/douyin_sentinel.user.js)
 
 ---
 
@@ -118,6 +118,17 @@ npm start
 - 发布版本递增 `@version` 后，Tampermonkey 会按设置检查更新，也可以从管理面板手动检查。
 
 ### 6. 罗盘监控和旧版千川操作
+
+#### 三个浏览器同时监控直播
+
+1. 在 Windows 宿主机的 Chrome、Edge、Firefox 中分别启用本项目的 v1.23.0 或更新版油猴脚本。使用各浏览器通常打开的用户配置登录罗盘，分别选好一家店，保持三家店不同。使用自定义端口时，请在三个脚本中分别设置相同的[本机总控地址](frontend/README.md#3-配置本地总控地址)。
+2. 在桌面版或本机 Web 版的「直播监控」点击「一键启动」。总控并行打开三个窗口，每个窗口只查找当前店铺正在直播的大屏。接入后自动配置八项指标，默认继续采集商品。也可以单独启动或重试某个浏览器。
+3. 首页没有明确的大屏入口、存在多个直播间或需要指定场次时，在「监控设置」里给对应浏览器粘贴罗盘大屏链接或房间号，保存后点击启动。换场时需更新房间号或清空输入恢复自动查找。
+4. 在「监控设置」开启「随总控启动」后，下次启动总控服务时自动执行。默认关闭。刷新页面不会重新打开窗口。只需要核心指标时，可在启动前关闭「自动采集商品」。
+
+三个浏览器各自保留登录状态。监控期间请勿在同一浏览器内切换店铺。登录或验证过期时，在相应窗口手动完成后重试。程序不会代为登录、关闭其他窗口或转用默认浏览器。
+
+#### 手动操作
 
 千川油猴可独立向本机 Web 或桌面总控上传数据，无需配置 Playwright。保持总控运行，脚本的总控地址默认是 `http://127.0.0.1:28888`。上传成功后，已打开的「乘方商品」或「业绩汇总」会自动更新，手选的小时明细优先保留。
 
