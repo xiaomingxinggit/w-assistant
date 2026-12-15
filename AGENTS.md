@@ -1,5 +1,12 @@
 # Repository Guidelines
 
+## Superpowers 开发工作流
+
+- 本项目默认使用仓库内的 Superpowers。先遵循当前目录适用的 `AGENTS.md` 或 `AGENTS.override.md`，项目约定优先于技能中的通用流程。
+- 开始开发任务时先读取 [using-superpowers](.agents/skills/using-superpowers/SKILL.md)，再按任务选择技能。技能文档中的 `superpowers:<名称>` 对应仓库根目录下的 `.agents/skills/<名称>/SKILL.md`。有同名全局技能或插件时，优先使用仓库内的版本。
+- 新功能或较大改动先用 `brainstorming` 明确需求，再用 `writing-plans` 制定计划。缺陷排查使用 `systematic-debugging`。实现时按项目约定使用 `test-driven-development`，需要时使用子代理、工作树和代码审查技能。
+- 交付前使用 `verification-before-completion`，通过实际入口或项目规定的检查验证结果。简单改动按规模采用相应步骤，分支、工作树、文档和提交按项目约定及任务授权处理。
+
 ## Project Structure
 
 `w-assistant` collects Douyin Compass and Qianchuan data and displays it in a
