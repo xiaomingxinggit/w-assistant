@@ -1,0 +1,34 @@
+{
+  "$schema": "./rule.schema.json",
+  "version": 1,
+  "name": "商品总榜历史",
+  "source": { "connector": "local.archive", "dataset": "industry.productRank.v1" },
+  "target": {
+    "connector": "feishu.bitable",
+    "resourceId": "demo-ranking",
+    "tableId": "tblHistoryDemo",
+    "keyFieldId": "fldSyncKey"
+  },
+  "scope": {
+    "dateField": "to",
+    "window": { "lastDays": 7 },
+    "where": [
+      { "field": "board", "in": ["总榜"] },
+      { "field": "period", "in": ["近7天"] }
+    ]
+  },
+  "mode": "appendOnce",
+  "key": ["reportId", "rank"],
+  "mapping": [
+    { "from": "reportId", "to": "fldReport", "codec": "text" },
+    { "from": "board", "to": "fldBoard", "codec": "text" },
+    { "from": "period", "to": "fldPeriod", "codec": "text" },
+    { "from": "from", "to": "fldFrom", "codec": "dateText" },
+    { "from": "to", "to": "fldTo", "codec": "dateText" },
+    { "from": "rank", "to": "fldRank", "codec": "integer" },
+    { "from": "productId", "to": "fldProductId", "codec": "text" },
+    { "from": "productName", "to": "fldProductName", "codec": "text" }
+  ],
+  "trigger": { "type": "archive" },
+  "maxAutoChanges": 200
+}

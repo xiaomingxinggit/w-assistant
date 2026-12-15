@@ -1,0 +1,125 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "W 小助手同步规则 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "source", "target", "scope", "mode", "key", "mapping", "trigger", "maxAutoChanges"],
+  "properties": {
+    "$schema": { "const": "./rule.schema.json" },
+    "version": { "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^(?!.*[\\u0000-\\u001f\\u007f\\u00b7])\\S(?:.*\\S)?$" },
+    "source": { "oneOf": [{ "$ref": "#/definitions/archive" }, { "$ref": "#/definitions/table" }] },
+    "target": { "oneOf": [{ "$ref": "#/definitions/staging" }, { "$ref": "#/definitions/table" }] },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dateField", "window", "where"],
+      "properties": {
+        "dateField": { "$ref": "#/definitions/field" },
+        "window": {
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false, "required": ["lastDays"],
+              "properties": { "lastDays": { "type": "integer", "minimum": 1, "maximum": 366 } }
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["from", "to"],
+              "properties": {
+                "from": { "$ref": "#/definitions/day" },
+                "to": { "$ref": "#/definitions/day" }
+              }
+            }
+          ]
+        },
+        "where": {
+          "type": "array", "maxItems": 12,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["field", "in"],
+            "properties": {
+              "field": { "$ref": "#/definitions/field" },
+              "in": {
+                "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "mode": { "enum": ["upsert", "appendOnce", "stage"] },
+    "key": {
+      "type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": true,
+      "items": { "$ref": "#/definitions/field" }
+    },
+    "mapping": {
+      "type": "array", "minItems": 1, "maxItems": 100,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["from", "to", "codec"],
+        "properties": {
+          "from": { "$ref": "#/definitions/field" },
+          "to": { "$ref": "#/definitions/field" },
+          "codec": { "enum": ["text", "integer", "decimal", "ratio", "dateText", "timeText", "centsToYuan"] },
+          "write": { "enum": ["managed", "onCreate"], "default": "managed" },
+          "onNull": { "enum": ["reject", "omit"], "default": "reject" }
+        }
+      }
+    },
+    "trigger": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["type"],
+          "properties": { "type": { "enum": ["manual", "archive"] } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "at"],
+          "properties": {
+            "type": { "const": "daily" },
+            "at": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+          }
+        }
+      ]
+    },
+    "maxAutoChanges": { "type": "integer", "minimum": 0, "maximum": 100000 }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "source": { "$ref": "#/definitions/archive" },
+        "target": { "required": ["keyFieldId"] },
+        "mode": { "enum": ["upsert", "appendOnce"] }
+      }
+    },
+    {
+      "properties": {
+        "source": { "allOf": [{ "$ref": "#/definitions/table" }, { "not": { "required": ["keyFieldId"] } }] },
+        "target": { "$ref": "#/definitions/staging" },
+        "mode": { "const": "stage" },
+        "key": { "const": ["recordId"] },
+        "mapping": { "items": { "properties": { "write": { "const": "managed" } } } },
+        "trigger": { "properties": { "type": { "enum": ["manual", "daily"] } } }
+      }
+    }
+  ],
+  "definitions": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,256}$" },
+    "field": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,95}$" },
+    "day": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "archive": {
+      "type": "object", "additionalProperties": false, "required": ["connector", "dataset"],
+      "properties": { "connector": { "const": "local.archive" }, "dataset": { "$ref": "#/definitions/field" } }
+    },
+    "staging": {
+      "type": "object", "additionalProperties": false, "required": ["connector", "dataset"],
+      "properties": { "connector": { "const": "local.staging" }, "dataset": { "$ref": "#/definitions/field" } }
+    },
+    "table": {
+      "type": "object", "additionalProperties": false, "required": ["connector", "resourceId", "tableId"],
+      "properties": {
+        "connector": { "const": "feishu.bitable" },
+        "resourceId": { "$ref": "#/definitions/id" },
+        "tableId": { "$ref": "#/definitions/id" },
+        "keyFieldId": { "$ref": "#/definitions/id" }
+      }
+    }
+  }
+}

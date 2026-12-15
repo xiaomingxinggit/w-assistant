@@ -1,0 +1,29 @@
+{
+  "$schema": "./rule.schema.json",
+  "version": 1,
+  "name": "直播小时业绩",
+  "source": { "connector": "local.archive", "dataset": "qianchuan.liveHourly.v1" },
+  "target": {
+    "connector": "feishu.bitable",
+    "resourceId": "demo-live",
+    "tableId": "tblLiveDemo",
+    "keyFieldId": "fldSyncKey"
+  },
+  "scope": {
+    "dateField": "businessDate",
+    "window": { "lastDays": 32 },
+    "where": [{ "field": "shop", "in": ["示例店铺"] }]
+  },
+  "mode": "upsert",
+  "key": ["shop", "businessDate", "hour"],
+  "mapping": [
+    { "from": "shop", "to": "fldShop", "codec": "text" },
+    { "from": "businessDate", "to": "fldDate", "codec": "dateText" },
+    { "from": "hour", "to": "fldHour", "codec": "timeText" },
+    { "from": "cost", "to": "fldCost", "codec": "decimal" },
+    { "from": "gmv", "to": "fldGmv", "codec": "decimal" },
+    { "from": "refundRate1h", "to": "fldRefund", "codec": "ratio" }
+  ],
+  "trigger": { "type": "archive" },
+  "maxAutoChanges": 100
+}

@@ -1,0 +1,24 @@
+{
+  "$schema": "./rule.schema.json",
+  "version": 1,
+  "name": "排班待核对",
+  "source": { "connector": "feishu.bitable", "resourceId": "demo-shifts", "tableId": "tblShiftsDemo" },
+  "target": { "connector": "local.staging", "dataset": "performance.shifts.v1" },
+  "scope": {
+    "dateField": "fldShiftDate",
+    "window": { "from": "2026-12-01", "to": "2026-12-31" },
+    "where": []
+  },
+  "mode": "stage",
+  "key": ["recordId"],
+  "mapping": [
+    { "from": "fldShiftDate", "to": "date", "codec": "dateText" },
+    { "from": "fldStore", "to": "store", "codec": "text" },
+    { "from": "fldPerson", "to": "person", "codec": "text" },
+    { "from": "fldRole", "to": "role", "codec": "text" },
+    { "from": "fldStart", "to": "start", "codec": "timeText" },
+    { "from": "fldEnd", "to": "end", "codec": "timeText" }
+  ],
+  "trigger": { "type": "daily", "at": "08:30" },
+  "maxAutoChanges": 50
+}
