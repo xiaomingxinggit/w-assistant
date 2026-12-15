@@ -716,9 +716,7 @@
             border-bottom: 1px solid var(--border-color);
         }
 
-        .qianchuan-header h2 { font-size: 19px; margin: 0; }
-        .qc-title-group { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-        .qc-compare-bar { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+        .qc-compare-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
         .qc-compare-bar[hidden] { display: none; }
         .qc-cmp-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--pill-border); background: var(--glass-subcard-bg); font-size: 12px; font-weight: 500; color: var(--text-main); cursor: pointer; transition: all .16s ease; }
         .qc-cmp-pill:hover { border-color: rgba(0, 113, 227, 0.35); background: var(--pill-bg); }
@@ -737,8 +735,9 @@
             gap: 8px 12px;
         }
 
-        .qianchuan-filters { margin: 12px 0; }
+        .qianchuan-filters { margin-bottom: 12px; }
         .qianchuan-filters label { display: grid; gap: 3px; color: var(--text-muted); font-size: 12px; }
+        .qianchuan-filters label > span { padding-inline-start: 10px; }
         .qianchuan-filters select, .qianchuan-filters input {
             color: var(--text-main);
             background: var(--glass-subcard-bg);
@@ -1143,6 +1142,19 @@
             <button type="button" id="performanceTab" role="tab" aria-selected="false" aria-controls="performancePanel" tabindex="-1">业绩汇总</button>
             <button type="button" id="industryTab" role="tab" aria-selected="false" aria-controls="industryPanel" tabindex="-1" hidden data-industry="<!--INDUSTRY_ENABLED-->">行业榜单</button>
         </div>
+        <div id="collectionFeedback" hidden>
+            <div class="collection-feedback-text">
+                <p class="settings-status" id="collectionStatus" role="status"></p>
+                <div id="collectionProgress" role="status" aria-atomic="true" hidden>
+                    <strong id="collectionShop"></strong>
+                    <span id="collectionState"></span>
+                    <span id="collectionMessage"></span>
+                    <span id="collectionWarnings"></span>
+                </div>
+            </div>
+            <button class="settings-quiet" id="collectionStop" type="button" hidden>停止采集</button>
+            <button class="settings-save" id="collectionResume" type="button" hidden>继续</button>
+        </div>
         <section id="livePanel" role="tabpanel" aria-labelledby="liveTab">
         <div class="table-card" id="tableCard">
             <table class="monitoring-table">
@@ -1175,20 +1187,35 @@
 
         <section id="qianchuanPanel" class="qianchuan-shell" role="tabpanel" aria-labelledby="qianchuanTab" hidden>
             <div class="qianchuan-header">
-                <div class="qc-title-group">
-                    <h2>乘方商品卡数据</h2>
-                    <div class="qc-compare-bar" id="qianchuanCompareBar" role="group" aria-label="较昨日素材增减对比" hidden></div>
-                </div>
+                <div class="qc-compare-bar" id="qianchuanCompareBar" role="group" aria-label="较昨日素材增减对比" hidden></div>
                 <div class="qianchuan-filters">
-                    <label>统计日期<select id="qianchuanDate"></select></label>
-                    <label>店铺<select id="qianchuanShop"></select></label>
-                    <label id="qianchuanPeriodField" hidden>HAR 统计区间<select id="qianchuanPeriod"></select></label>
-                    <label>搜索<input type="search" id="qianchuanSearch" placeholder="输入名称或 ID"></label>
+                    <label><span>统计日期</span><select id="qianchuanDate"></select></label>
+                    <label><span>店铺</span><select id="qianchuanShop"></select></label>
+                    <label id="qianchuanPeriodField" hidden><span>HAR 统计区间</span><select id="qianchuanPeriod"></select></label>
+                    <label><span>搜索</span><input type="search" id="qianchuanSearch" placeholder="输入名称或 ID"></label>
                     <button type="button" class="toggle-all-btn" id="qianchuanReload">刷新归档</button>
                     <div class="qianchuan-actions">
-                        <button type="button" class="collection-entry" id="openProductCollection" aria-haspopup="dialog" aria-controls="collectionDialog" hidden>自动采集</button>
+                        <div class="collection-controls">
+                            <button type="button" class="collection-entry" id="openProductCollection" title="采集三店商品统计" disabled>自动采集</button>
+                            <button type="button" class="collection-options" id="productCollectionOptions" aria-label="商品统计采集选项" title="采集选项与导出" aria-controls="productCollectionPanel" aria-expanded="false">
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                            </button>
+                        </div>
                         <button type="button" class="refresh-now-btn qianchuan-clear-btn" id="qianchuanClearData">清空数据</button>
                     </div>
+                </div>
+                <div class="collection-panel" id="productCollectionPanel" hidden>
+                    <fieldset class="settings-fields collection-fields" id="collectionProductFields" aria-label="商品统计">
+                        <label class="settings-field"><span>归档日期</span><input id="collectionDate" type="date" required></label>
+                        <label class="settings-field"><span>开始日期</span><input id="collectionStartDate" type="date" required></label>
+                        <label class="settings-field"><span>结束日期</span><input id="collectionEndDate" type="date" required></label>
+                        <button id="collectionRecent" type="button" class="settings-quiet">近 3 天</button>
+                        <label class="settings-field"><span>人群范围</span>
+                            <select id="collectionAudience"><option value="groups">仅八大人群</option><option value="full">完整人群</option></select>
+                        </label>
+                        <label class="settings-field"><span>并发数</span><input id="collectionConcurrency" type="number" min="1" max="10" value="10" required></label>
+                    </fieldset>
+                    <button id="exportCollectionJson" class="settings-quiet" type="button">导出当日归档 JSON</button>
                 </div>
                 <div class="qianchuan-views" role="group" aria-label="千川数据类别">
                     <button type="button" data-qianchuan-view="overview" aria-pressed="true">总览</button>
@@ -1307,70 +1334,6 @@
                 <ol id="commandHistory" class="command-history"></ol>
             </section>
         </div>
-    </dialog>
-
-    <dialog class="app-settings collection-dialog" id="collectionDialog" aria-labelledby="collectionTitle">
-        <div class="settings-header">
-            <h2 id="collectionTitle">自动采集</h2>
-            <button class="settings-close" id="closeCollection" type="button" aria-label="关闭自动采集" autofocus>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
-            </button>
-        </div>
-        <form id="collectionForm" class="settings-form" novalidate>
-            <div class="settings-content">
-                <div class="collection-toolbar">
-                    <div class="collection-types" role="group" aria-label="采集类型">
-                        <button id="collectionProducts" type="button" aria-pressed="true" aria-controls="collectionProductFields">商品统计</button>
-                        <button id="collectionPerformance" type="button" aria-pressed="false" aria-controls="collectionLiveFields">直播业绩</button>
-                    </div>
-                    <button class="settings-quiet" id="openCollectionSettings" type="button" aria-haspopup="dialog" aria-controls="settingsDialog">连接设置</button>
-                </div>
-                <section class="settings-card">
-                    <fieldset class="settings-fields" id="collectionProductFields" aria-label="商品统计">
-                        <div class="collection-dates">
-                            <label class="settings-field"><span>归档日期</span><input id="collectionDate" type="date" required></label>
-                            <label class="settings-field"><span>开始日期</span><input id="collectionStartDate" type="date" required></label>
-                            <label class="settings-field"><span>结束日期</span><input id="collectionEndDate" type="date" required></label>
-                        </div>
-                        <div class="collection-dates">
-                            <button id="collectionRecent" type="button" class="settings-quiet">近 3 天</button>
-                            <label class="settings-field"><span>人群范围</span>
-                                <select id="collectionAudience"><option value="groups">仅八大人群</option><option value="full">完整人群</option></select>
-                            </label>
-                            <label class="settings-field"><span>并发数</span><input id="collectionConcurrency" type="number" min="1" max="10" value="10" required></label>
-                        </div>
-                    </fieldset>
-                    <fieldset class="settings-fields" id="collectionLiveFields" aria-label="直播业绩" hidden>
-                        <div class="collection-dates">
-                            <label class="settings-field"><span>月份</span><input id="collectionMonth" type="month"></label>
-                            <label class="settings-field"><span>开始日期</span><input id="collectionLiveStart" type="date" required></label>
-                            <label class="settings-field"><span>结束日期</span><input id="collectionLiveEnd" type="date" required></label>
-                        </div>
-                    </fieldset>
-                    <div class="collection-exports">
-                        <button id="exportCollectionJson" class="settings-quiet" type="button">导出当日归档 JSON</button>
-                        <label class="settings-field" id="collectionExportField" hidden>
-                            <select id="collectionExportShop" aria-label="导出明细的店铺"></select>
-                        </label>
-                        <button id="exportCollectionCsv" class="settings-quiet" type="button" hidden>导出小时明细 CSV</button>
-                    </div>
-                </section>
-                <div id="collectionProgress" role="status" aria-atomic="true" hidden>
-                    <div class="collection-toolbar">
-                        <strong id="collectionShop"></strong>
-                        <span id="collectionState"></span>
-                    </div>
-                    <p class="settings-status" id="collectionMessage"></p>
-                    <p class="settings-status" id="collectionWarnings"></p>
-                </div>
-            </div>
-            <footer class="settings-footer">
-                <p class="settings-status" id="collectionStatus" role="status"></p>
-                <button class="settings-quiet" id="collectionStop" type="button" hidden>停止</button>
-                <button class="settings-save" id="collectionResume" type="button" hidden>继续</button>
-                <button class="settings-save" id="collectionStart" type="submit" disabled>一键采集三店</button>
-            </footer>
-        </form>
     </dialog>
 
     <dialog class="app-settings" id="settingsDialog" aria-labelledby="settingsTitle">

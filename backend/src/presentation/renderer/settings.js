@@ -441,16 +441,15 @@
         }
     }
 
-    function open(browser = false) {
+    function open() {
         if (dialog.open) return;
         const active = document.activeElement;
         returnFocus = active instanceof HTMLElement && active !== document.body ? active : trigger;
         dialog.showModal();
-        showCategory(browser, true);
+        showCategory(false, true);
     }
 
-    trigger.addEventListener('click', () => open());
-    byId('openCollectionSettings').addEventListener('click', () => open(true));
+    trigger.addEventListener('click', open);
     feishuCategory.addEventListener('click', () => showCategory(false));
     browserCategory.addEventListener('click', () => showCategory(true));
     byId('closeSettings').addEventListener('click', () => dialog.close());

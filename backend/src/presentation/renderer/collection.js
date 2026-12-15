@@ -2,9 +2,10 @@
     const get = id => document.getElementById(id);
     const endpoint = '/api/qianchuan/collection';
     const showVerification = window.bindVerification('千川', '抖店或千川', () => action('stop'));
-    const dialog = get('collectionDialog');
-    const products = get('collectionProducts');
-    const performance = get('collectionPerformance');
+    const entries = [
+        { type: 'products', trigger: get('openProductCollection'), options: get('productCollectionOptions'), panel: get('productCollectionPanel') },
+        { type: 'performance', trigger: get('openPerformanceCollection'), options: get('performanceCollectionOptions'), panel: get('performanceCollectionPanel') }
+    ];
     const archive = get('collectionDate');
     const start = get('collectionStartDate');
     const end = get('collectionEndDate');
@@ -16,7 +17,6 @@
     const exportShop = get('collectionExportShop');
     const exportJson = get('exportCollectionJson');
     const exportCsv = get('exportCollectionCsv');
-    const submit = get('collectionStart');
     const stop = get('collectionStop');
     const resume = get('collectionResume');
     const status = get('collectionStatus');
@@ -28,7 +28,6 @@
     const clean = value => String(value || '').replace(/\u00b7/g, ' ');
     const day = 86400000;
     const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
-    let type = 'products';
     let task;
     let timer;
     let reading;
@@ -52,18 +51,22 @@
         liveEnd.value = boundary < today() ? boundary : today();
     }
 
-    function defaults() {
-        archive.max = archive.value = liveStart.max = liveEnd.max = today();
-        audience.value = 'groups';
-        concurrency.value = '10';
-        recent();
-        month.max = month.value = archive.value.slice(0, 7);
-        selectMonth();
+    function defaults(type) {
+        const date = today();
+        if (type === 'products') {
+            archive.max = archive.value = date;
+            audience.value = 'groups';
+            concurrency.value = '10';
+            recent();
+        } else {
+            liveStart.max = liveEnd.max = date;
+            month.max = month.value = date.slice(0, 7);
+            selectMonth();
+        }
     }
 
     function showJob(job) {
-        type = job.type;
-        if (type === 'products') {
+        if (job.type === 'products') {
             archive.value = start.max = end.max = job.date;
             start.value = job.startDate;
             end.value = job.endDate;
@@ -76,7 +79,7 @@
         }
     }
 
-    function jobValues() {
+    function jobValues(type) {
         const live = type === 'performance';
         const startDate = live ? liveStart.value : start.value;
         const endDate = live ? liveEnd.value : end.value;
@@ -100,38 +103,31 @@
 
     function render() {
         const locked = active() || posting;
-        const live = type === 'performance';
         const unavailable = !task || Boolean(connectionError);
-        products.setAttribute('aria-pressed', String(!live));
-        performance.setAttribute('aria-pressed', String(live));
-        products.disabled = performance.disabled = locked;
-        get('collectionProductFields').hidden = exportJson.hidden = live;
-        get('collectionLiveFields').hidden = get('collectionExportField').hidden = exportCsv.hidden = !live;
-        get('collectionProductFields').disabled = locked || live;
-        get('collectionLiveFields').disabled = locked || !live;
+        get('collectionProductFields').disabled = get('collectionLiveFields').disabled = locked;
         exportCsv.disabled = exportJson.disabled = downloading;
-        submit.hidden = active();
         stop.hidden = !active();
         resume.hidden = task?.state !== 'paused';
         stop.disabled = posting || task?.state === 'stopping';
         resume.disabled = posting || unavailable;
-        submit.disabled = locked || unavailable;
-        status.textContent = clean(connectionError || notice) || (!task ? '正在读取任务…' : '');
+        status.textContent = clean(connectionError || notice);
         status.dataset.state = connectionError || notice ? 'error' : '';
 
         const state = task?.state;
         const waiting = state === 'running' && task.waitingForVerification;
         showVerification(task, posting, connectionError || notice);
         const stateLabel = waiting ? '等待验证' : labels[state];
-        const taskLabel = active() ? stateLabel : '';
-        get('openProductCollection').textContent = taskLabel || '自动采集';
-        get('openPerformanceCollection').textContent = taskLabel || '自动采集';
-        progress.hidden = !task?.job || task.job.type !== type || state === 'idle';
+        for (const { type, trigger } of entries) {
+            trigger.disabled = locked || unavailable;
+            trigger.textContent = active() && task.job.type === type ? stateLabel : '自动采集';
+        }
+        progress.hidden = !task?.job || state === 'idle' || (!active() && Boolean(status.textContent));
+        get('collectionFeedback').hidden = progress.hidden && !status.textContent;
         if (progress.hidden) return;
         progress.dataset.state = waiting ? 'waiting' : state;
         const index = Math.min(task.shopIndex + 1, task.total);
-        const shop = task.shop ? '第 ' + index + ' / ' + task.total + ' 家  ' + clean(task.shop) : live ? '直播业绩' : '商品统计';
-        get('collectionShop').textContent = shop;
+        const name = task.job.type === 'performance' ? '直播业绩' : '商品统计';
+        get('collectionShop').textContent = task.shop ? name + '  第 ' + index + ' / ' + task.total + ' 家  ' + clean(task.shop) : name;
         get('collectionState').textContent = stateLabel;
         get('collectionMessage').textContent = clean(task.message);
         get('collectionWarnings').textContent = (task.warnings || []).slice(-2).map(clean).join(' ');
@@ -166,7 +162,7 @@
 
     function schedule() {
         render();
-        timer = setTimeout(refresh, active() ? 1200 : dialog.open ? 3000 : 15000);
+        timer = setTimeout(refresh, active() ? 1200 : connectionError ? 3000 : 15000);
     }
 
     async function refresh() {
@@ -188,14 +184,17 @@
         }
     }
 
-    async function action(name) {
-        if (posting || (!dialog.open && !(name === 'stop' && task?.waitingForVerification))) return;
+    async function action(name, type) {
+        if (posting || !task) return;
+        if (name === 'start' && (active() || connectionError)) return;
+        if (name === 'stop' && !['running', 'paused'].includes(task.state)) return;
+        if (name === 'resume' && (task.state !== 'paused' || connectionError)) return;
         cancelPoll();
         posting = true;
         notice = '';
         let awaitingResult = false;
         try {
-            const payload = name === 'start' ? jobValues() : { id: task.id };
+            const payload = name === 'start' ? jobValues(type) : { id: task.id };
             render();
             awaitingResult = true;
             accept(await request(endpoint + '/' + name, {
@@ -233,7 +232,7 @@
     }
 
     async function downloadLive() {
-        const { startDate, endDate } = jobValues();
+        const { startDate, endDate } = jobValues('performance');
         const shop = exportShop.value;
         const query = new URLSearchParams({ shop, startDate, endDate });
         const { snapshots } = await request('/api/qianchuan/live-performance?' + query);
@@ -247,14 +246,13 @@
         download(shop + '_' + startDate + '_至_' + endDate + '.csv', '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8');
     }
 
-    async function exportArchive() {
+    async function exportArchive(downloadArchive) {
         if (downloading) return;
         downloading = true;
         notice = '';
         render();
         try {
-            if (type === 'products') await downloadProducts();
-            else await downloadLive();
+            await downloadArchive();
         } catch (error) {
             notice = error.name === 'Error' ? error.message : '导出失败，请重试。';
         } finally {
@@ -268,42 +266,29 @@
         option.value = option.textContent = shop;
         exportShop.append(option);
     }
-    for (const [name, trigger, tab] of [
-        ['products', get('openProductCollection'), products],
-        ['performance', get('openPerformanceCollection'), performance]
-    ]) {
-        trigger.hidden = false;
+    for (const { type, trigger, options, panel } of entries) {
+        defaults(type);
         trigger.addEventListener('click', () => {
-            type = name;
-            notice = '';
-            defaults();
-            if (active()) showJob(task.job);
-            render();
-            dialog.showModal();
-            void refresh();
+            if (trigger.disabled) return;
+            if (panel.hidden) defaults(type);
+            void action('start', type);
         });
-        tab.addEventListener('click', () => {
-            type = name;
+        options.addEventListener('click', () => {
+            panel.hidden = !panel.hidden;
+            options.setAttribute('aria-expanded', String(!panel.hidden));
+            if (!panel.hidden && !active()) defaults(type);
             notice = '';
             render();
         });
+        panel.addEventListener('input', () => { notice = ''; render(); });
     }
     archive.addEventListener('change', recent);
     get('collectionRecent').addEventListener('click', recent);
     month.addEventListener('change', selectMonth);
     for (const input of [liveStart, liveEnd]) input.addEventListener('change', () => { month.value = ''; });
-    get('collectionForm').addEventListener('input', () => { notice = ''; render(); });
-    get('collectionForm').addEventListener('submit', event => {
-        event.preventDefault();
-        if (!submit.disabled) void action('start');
-    });
     stop.addEventListener('click', () => void action('stop'));
     resume.addEventListener('click', () => void action('resume'));
-    exportJson.addEventListener('click', exportArchive);
-    exportCsv.addEventListener('click', exportArchive);
-    get('closeCollection').addEventListener('click', () => dialog.close());
-    dialog.addEventListener('keydown', event => {
-        if (event.key === 'Escape') event.stopPropagation();
-    });
+    exportJson.addEventListener('click', () => void exportArchive(downloadProducts));
+    exportCsv.addEventListener('click', () => void exportArchive(downloadLive));
     void refresh();
 })();

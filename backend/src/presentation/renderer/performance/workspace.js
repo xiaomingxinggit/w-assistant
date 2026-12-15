@@ -546,6 +546,7 @@
         get('report').hidden = partTime;
         get('vault').hidden = partTime;
         document.getElementById('openPerformanceCollection').hidden = partTime;
+        document.getElementById('performanceCollectionOptions').hidden = partTime;
         get('parttime').hidden = !partTime;
         resolvedVersion++;
         if (partTime) void refreshPartTime();

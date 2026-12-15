@@ -39,11 +39,11 @@ class Element extends EventTarget {
     replaceChildren(...items) { this.children = []; this.append(...items); }
 }
 
-async function dashboard(reply, { electron = false, performance = false } = {}) {
+async function dashboard(reply, { electron = false, performance = false, now = '2026-12-31T16:05:00Z' } = {}) {
     const elements = new Map([...html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => {
         const element = new Element();
         element.id = id;
-        for (const [, key, value] of tag.matchAll(/(role|aria-controls|aria-selected)="([^"]+)"/g)) element.setAttribute(key, value);
+        for (const [, key, value] of tag.matchAll(/(role|aria-controls|aria-selected|aria-expanded)="([^"]+)"/g)) element.setAttribute(key, value);
         element.hidden = /\shidden\b/.test(tag);
         element.disabled = /\sdisabled\b/.test(tag);
         element.value = tag.match(/\bvalue="([^"]*)"/)?.[1] || '';
@@ -69,7 +69,7 @@ async function dashboard(reply, { electron = false, performance = false } = {}) 
         },
         crypto: { randomUUID }, URLSearchParams, Blob,
         URL: class extends URL { static createObjectURL(blob) { return blob; } static revokeObjectURL() {} },
-        Date: class extends Date { static now() { return Date.parse('2026-12-31T16:05:00Z'); } },
+        Date: class extends Date { static now() { return Date.parse(now); } },
         setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
         async fetch(url, { method = 'GET', body } = {}) {
             const payload = body && JSON.parse(body);
@@ -114,7 +114,7 @@ async function dashboard(reply, { electron = false, performance = false } = {}) 
     return { get, emit, change, tick, requests, archives, downloads, document: context.document };
 }
 
-test('千川在弹窗和总控提醒滑块，恢复自动撤下，关闭弹窗后仍可停止等待', async () => {
+test('千川在页面和总控提醒滑块，恢复自动撤下，收起选项仍可停止等待', async () => {
     let task = { ...idle, state: 'running', id: 'job-1', waitingForVerification: true,
         job: { type: 'performance', startDate: '2026-12-01', endDate: '2026-12-02' },
         message: '遇到滑块验证码，请在 Chrome 完成千川验证' };
@@ -123,10 +123,10 @@ test('千川在弹窗和总控提醒滑块，恢复自动撤下，关闭弹窗�
     assert.equal(get('verificationNotice').hidden, false);
     assert.match(get('verificationTitle').textContent, /千川.*滑块验证码/);
     assert.match(get('verificationHint').textContent, /Chrome.*千川/);
-    await emit('openPerformanceCollection');
+    assert.ok(get('performanceCollectionPanel').hidden);
+    assert.equal(get('collectionProgress').hidden, false);
     assert.equal(get('collectionState').textContent, '等待验证');
     assert.match(get('collectionMessage').textContent, /滑块验证码/);
-    await emit('closeCollection');
     task = { ...task, waitingForVerification: false, message: '正在核对账户' };
     await tick();
     assert.ok(get('verificationNotice').hidden);
@@ -187,38 +187,90 @@ test('连接设置只提交 Token 变更，保留飞书草稿，切换或失败�
     assert.equal(get('playwrightToken').value, '');
 });
 
-test('切换后重新打开自动采集，乘方商品默认商品统计，业绩汇总默认直播业绩', async () => {
-    const { get, emit, change, requests } = await dashboard(() => idle, { electron: true });
-    assert.equal(get('openProductCollection').textContent, '自动采集');
-    await emit('openProductCollection');
-    await change('collectionAudience', 'full');
-    await change('collectionConcurrency', '4');
-    await emit('collectionPerformance');
-    await emit('closeCollection');
-    await emit('openProductCollection');
-    assert.equal(get('collectionProducts').attributes.get('aria-pressed'), 'true');
-    assert.equal(get('collectionProductFields').hidden, false);
-    assert.equal(get('collectionLiveFields').hidden, true);
-    assert.equal(get('collectionAudience').value, 'groups');
-    assert.equal(get('collectionConcurrency').value, '10');
-    assert.equal(get('exportCollectionJson').hidden, false);
-    await emit('closeCollection');
-    await emit('openPerformanceCollection');
-    await emit('collectionProducts');
-    await emit('closeCollection');
-    await emit('openPerformanceCollection');
-    assert.equal(get('collectionPerformance').attributes.get('aria-pressed'), 'true');
-    assert.equal(get('collectionLiveFields').hidden, false);
-    assert.equal(get('collectionProductFields').hidden, true);
-    assert.equal(get('exportCollectionCsv').hidden, false);
+for (const electron of [false, true]) {
+    test((electron ? '桌面端' : '网页端') + '点击自动采集直接启动所在页的三店任务，不弹出选择窗口', async () => {
+        const jobs = [
+            ['openProductCollection', {
+                type: 'products', date: '2027-01-14', startDate: '2027-01-12', endDate: '2027-01-14',
+                concurrency: 10, audienceScope: 'groups'
+            }],
+            ['openPerformanceCollection', { type: 'performance', startDate: '2027-01-01', endDate: '2027-01-14' }]
+        ];
+        for (const [id, payload] of jobs) {
+            const { get, emit, requests } = await dashboard(
+                (url, method, job) => method === 'GET' ? idle : { ...idle, state: 'running', id: 'started', job },
+                { electron, now: '2027-01-13T16:05:00Z' }
+            );
+            assert.equal(get(id).hidden, false);
+            assert.equal(get(id).textContent, '自动采集');
+            await emit(id);
+            assert.deepEqual(requests.filter(r => r.method === 'POST'), [
+                { method: 'POST', url: endpoint + '/start', payload }
+            ]);
+            assert.equal(get('collectionDialog'), undefined);
+            assert.ok(!get('settingsDialog').open);
+            assert.ok(get('openProductCollection').disabled);
+            assert.ok(get('openPerformanceCollection').disabled);
+        }
+    });
+}
+
+test('两页的采集选项只展开本页字段，收起后使用默认日期和人群', async () => {
+    const { get, emit, change, requests } = await dashboard(() => idle);
+    for (const prefix of ['product', 'performance']) {
+        const trigger = prefix + 'CollectionOptions';
+        const panel = prefix + 'CollectionPanel';
+        assert.equal(get(trigger).getAttribute('aria-controls'), panel);
+        assert.ok(get(panel).hidden);
+        await emit(trigger);
+        assert.equal(get(trigger).getAttribute('aria-expanded'), 'true');
+        assert.equal(get(panel).hidden, false);
+        if (prefix === 'product') {
+            assert.equal(get('collectionProductFields').hidden, false);
+            assert.ok(get('performanceCollectionPanel').hidden);
+            await change('collectionDate', '2026-12-20');
+            await change('collectionAudience', 'full');
+            await change('collectionConcurrency', '4');
+        } else {
+            assert.equal(get('collectionLiveFields').hidden, false);
+            assert.ok(get('productCollectionPanel').hidden);
+            await change('collectionMonth', '2026-12');
+        }
+        await emit(trigger);
+        assert.equal(get(trigger).getAttribute('aria-expanded'), 'false');
+        assert.ok(get(panel).hidden);
+    }
     assert.ok(requests.every(request => request.method === 'GET'));
+    await emit('openProductCollection');
+    assert.deepEqual(requests.at(-1).payload, {
+        type: 'products', date: '2027-01-01', startDate: '2026-12-30', endDate: '2027-01-01',
+        concurrency: 10, audienceScope: 'groups'
+    });
+    await emit('openPerformanceCollection');
+    assert.deepEqual(requests.at(-1).payload, {
+        type: 'performance', startDate: '2027-01-01', endDate: '2027-01-01'
+    });
+});
+
+test('等待启动响应和采集期间，重复点击或切到另一页不会再启动任务', async () => {
+    const pending = Promise.withResolvers();
+    const { get, emit, requests } = await dashboard((url, method) => method === 'POST' ? pending.promise : idle);
+    await emit('openProductCollection');
+    assert.ok(get('openProductCollection').disabled);
+    assert.ok(get('openPerformanceCollection').disabled);
+    await emit('openProductCollection');
+    await emit('openPerformanceCollection');
+    pending.resolve({ ...idle, id: 'products', state: 'running', job: requests.find(r => r.method === 'POST').payload });
+    await flush();
+    await emit('openProductCollection');
+    await emit('openPerformanceCollection');
+    assert.equal(requests.filter(r => r.method === 'POST').length, 1);
 });
 
 test('products default to three Beijing days across a year boundary and send a separate archive day', async () => {
     const { get, emit, change, requests } = await dashboard((url, method, job) =>
         method === 'GET' ? idle : { ...idle, id: 'job1', state: 'running', job });
-    await emit('openProductCollection');
-    assert.ok(get('collectionDialog').open);
+    await emit('productCollectionOptions');
     assert.equal(get('collectionDate').value, '2027-01-01');
     assert.equal(get('collectionStartDate').value, '2026-12-30');
     assert.equal(get('collectionEndDate').value, '2027-01-01');
@@ -226,17 +278,17 @@ test('products default to three Beijing days across a year boundary and send a s
     await change('collectionDate', '2026-12-01');
     assert.equal(get('collectionStartDate').value, '2026-11-29');
     await change('collectionEndDate', '2026-12-02');
-    await emit('collectionForm', 'submit');
+    await emit('openProductCollection');
     assert.equal(requests.filter(r => r.method === 'POST').length, 0);
     await change('collectionEndDate', '2026-11-30');
     await change('collectionAudience', 'full');
     await change('collectionConcurrency', '4');
-    await emit('collectionForm', 'submit');
+    await emit('openProductCollection');
     assert.deepEqual(requests.at(-1), { method: 'POST', url: endpoint + '/start', payload: {
         type: 'products', date: '2026-12-01', startDate: '2026-11-29', endDate: '2026-11-30',
         concurrency: 4, audienceScope: 'full'
     } });
-    assert.ok(get('collectionStart').hidden);
+    assert.ok(get('openProductCollection').disabled);
     assert.equal(get('collectionStop').hidden, false);
 });
 
@@ -245,7 +297,8 @@ test('业绩汇总只保留一组切换，自动采集紧跟切换栏且位于�
     assert.equal(view.match(/id="openPerformanceCollection"/g)?.length, 1);
     assert.equal(view.match(/role="tablist"/g)?.length, 1);
     const controls = view.slice(0, view.indexOf('<form'));
-    assert.match(controls, /role="tablist"[\s\S]*?兼职计费<\/button>\s*<\/div>\s*<button type="button"[^>]+id="openPerformanceCollection"[^>]*>自动采集<\/button>/);
+    assert.match(controls, /兼职计费<\/button>\s*<\/div>\s*<div class="collection-controls">/);
+    assert.match(controls, /<button type="button"[^>]+id="openPerformanceCollection"[^>]*>自动采集<\/button>/);
 });
 
 test('两种汇总方式共用计算表单和暂存区，兼职计费独立展示且可以切回', async () => {
@@ -254,7 +307,7 @@ test('两种汇总方式共用计算表单和暂存区，兼职计费独立展�
         await emit(id);
         const partTime = id === 'wp-parttime-tab';
         assert.equal(get('wp-parttime').hidden, !partTime);
-        for (const control of ['wp-report', 'wp-vault', 'openPerformanceCollection']) {
+        for (const control of ['wp-report', 'wp-vault', 'openPerformanceCollection', 'performanceCollectionOptions']) {
             assert.equal(get(control).hidden, partTime);
         }
         const selected = ['wp-report-tab', 'wp-stores-tab', 'wp-parttime-tab']
@@ -273,40 +326,42 @@ test('任务结束后，业绩汇总和乘方商品的入口都恢复为自动�
     await tick();
     assert.equal(get('openPerformanceCollection').textContent, '自动采集');
     assert.equal(get('openProductCollection').textContent, '自动采集');
+    assert.equal(get('openPerformanceCollection').disabled, false);
+    assert.equal(get('openProductCollection').disabled, false);
 });
 
 test('performance includes next month day one for historical months and rejects more than 32 days', async () => {
     const { get, emit, change, requests } = await dashboard((url, method, job) =>
         method === 'GET' ? idle : { ...idle, id: 'job2', state: 'running', job });
-    await emit('openPerformanceCollection');
+    await emit('performanceCollectionOptions');
     assert.equal(get('collectionMonth').value, '2027-01');
     assert.equal(get('collectionLiveEnd').value, '2027-01-01');
     await change('collectionMonth', '2026-12');
     assert.equal(get('collectionLiveStart').value, '2026-12-01');
     assert.equal(get('collectionLiveEnd').value, '2027-01-01');
     await change('collectionLiveStart', '2026-11-30');
-    await emit('collectionForm', 'submit');
+    await emit('openPerformanceCollection');
     assert.equal(requests.filter(r => r.method === 'POST').length, 0);
     await change('collectionLiveStart', '2026-12-01');
-    await emit('collectionForm', 'submit');
+    await emit('openPerformanceCollection');
     assert.deepEqual(requests.at(-1).payload, { type: 'performance', startDate: '2026-12-01', endDate: '2027-01-01' });
 });
 
-test('paused jobs take precedence, resume by ID and refresh once per archive change even after close', async () => {
+test('paused jobs take precedence, resume by ID and refresh once per archive change with options collapsed', async () => {
     const job = { type: 'performance', startDate: '2026-10-01', endDate: '2026-10-08' };
     let task = { ...idle, job, state: 'paused', id: 'live', shop: shops[1], shopIndex: 1, message: '登录\u00b7失效' };
     const { get, emit, tick, requests, archives } = await dashboard(url => {
         if (url === endpoint + '/resume') task = { ...task, state: 'running', message: '采集中' };
         return task;
     });
-    await emit('openProductCollection');
+    assert.ok(get('openProductCollection').disabled);
+    assert.ok(get('openPerformanceCollection').disabled);
     assert.equal(get('collectionLiveStart').value, job.startDate);
     assert.match(get('collectionMessage').textContent, /登录 失效/);
     assert.match(get('collectionShop').textContent, /2.*3.*chikoku女鞋旗舰店/);
     assert.equal(get('collectionResume').hidden, false);
     await emit('collectionResume');
     assert.deepEqual(requests.at(-1), { method: 'POST', url: endpoint + '/resume', payload: { id: 'live' } });
-    await emit('closeCollection');
     task = { ...task, revision: 1 };
     await tick();
     await tick();
@@ -315,8 +370,7 @@ test('paused jobs take precedence, resume by ID and refresh once per archive cha
     await tick();
     assert.deepEqual(JSON.parse(JSON.stringify(archives)), [job, job]);
     assert.equal(requests.filter(r => r.method === 'POST').length, 1);
-    await emit('openPerformanceCollection');
-    assert.equal(get('collectionStart').hidden, false);
+    assert.equal(get('openPerformanceCollection').disabled, false);
     assert.equal(archives.length, 2);
 });
 
@@ -329,14 +383,15 @@ test('stop waits for the server before allowing another job and never resumes au
         if (url === endpoint + '/stop') task = { ...task, state: 'stopping' };
         return task;
     });
-    await emit('openPerformanceCollection');
     await emit('collectionStop');
     assert.deepEqual(requests.at(-1), { method: 'POST', url: endpoint + '/stop', payload: { id: 'current' } });
-    assert.ok(get('collectionStart').hidden);
+    assert.ok(get('openProductCollection').disabled);
+    assert.ok(get('openPerformanceCollection').disabled);
     assert.ok(get('collectionStop').disabled);
     task = { ...task, state: 'stopped' };
     await tick();
-    assert.equal(get('collectionStart').hidden, false);
+    assert.equal(get('openProductCollection').disabled, false);
+    assert.equal(get('openPerformanceCollection').disabled, false);
     assert.ok(get('collectionResume').hidden);
 });
 
@@ -355,24 +410,24 @@ test('a rejected start checks for another active job immediately and ignores a l
         };
         return reload ? pending.promise : idle;
     });
-    await emit('openProductCollection');
     reload = true;
     await tick();
-    await emit('collectionForm', 'submit');
+    await emit('openProductCollection');
     pending.resolve(idle);
     await flush();
     assert.equal(get('collectionStop').hidden, false);
-    assert.equal(get('collectionStart').hidden, true);
+    assert.ok(get('openProductCollection').disabled);
+    assert.ok(get('openPerformanceCollection').disabled);
     assert.equal(get('collectionWarnings').textContent, '部分人群缺失');
     assert.equal(get('collectionLiveStart').value, '2026-11-01');
 });
 
-test('从采集窗口打开连接设置只显示 Token，撤销清除后不提交改动', async () => {
+test('从系统设置进入连接设置只显示 Token，撤销清除后不提交改动', async () => {
     const { emit, requests, get } = await dashboard(url =>
         url === endpoint ? idle : { profile: 'Profile 14', hasToken: true });
-    await emit('openProductCollection');
-    await emit('openCollectionSettings');
-    assert.equal(requests.some(r => r.url.includes('feishu')), false);
+    assert.equal(get('openCollectionSettings'), undefined);
+    await emit('openSettings');
+    await emit('playwrightCategory');
     assert.equal(get('playwrightSettingsForm').hidden, false);
     assert.equal(get('playwrightProfile'), undefined);
     assert.equal(get('playwrightClearToken').hidden, false);
@@ -385,7 +440,7 @@ test('从采集窗口打开连接设置只显示 Token，撤销清除后不提�
     await emit('playwrightSettingsForm', 'submit');
     assert.equal(requests.some(r => r.method === 'PATCH'), false);
     await emit('closeSettings');
-    assert.ok(get('collectionDialog').open);
+    assert.equal(get('settingsDialog').open, false);
 });
 
 test('manual testing keeps the Chrome confirmation prompt visible until pairing finishes', async () => {
@@ -410,9 +465,12 @@ test('manual testing keeps the Chrome confirmation prompt visible until pairing 
 });
 
 test('unavailable APIs prevent starting a job', async () => {
-    const { get, emit } = await dashboard(() => Response.json({ error: '服务未启用' }, { status: 404 }));
-    await emit('openProductCollection');
-    assert.ok(get('collectionStart').disabled);
+    const { get, emit, requests } = await dashboard(() => Response.json({ error: '服务未启用' }, { status: 404 }));
+    for (const id of ['openProductCollection', 'openPerformanceCollection']) {
+        assert.ok(get(id).disabled);
+        await emit(id);
+    }
+    assert.ok(requests.every(request => request.method === 'GET'));
     assert.equal(get('collectionStatus').dataset.state, 'error');
     await emit('openSettings');
     await emit('playwrightCategory');
@@ -420,16 +478,16 @@ test('unavailable APIs prevent starting a job', async () => {
     assert.equal(get('playwrightStatus').dataset.state, 'error');
 });
 
-test('桌面版的乘方商品、业绩汇总能打开采集窗口，系统设置可读取连接配置', async () => {
+test('桌面版的乘方商品和业绩汇总能展开采集选项，系统设置可读取连接配置', async () => {
     const { get, emit } = await dashboard(url => url === settings ? { profile: 'Profile 7', hasToken: true } : idle,
         { electron: true });
-    for (const [id, live] of [['openProductCollection', false], ['openPerformanceCollection', true]]) {
-        assert.equal(get(id).hidden, false);
-        await emit(id);
-        assert.ok(get('collectionDialog').open);
-        assert.equal(get('collectionLiveFields').hidden, !live);
-        assert.equal(get('collectionStart').disabled, false);
-        await emit('closeCollection');
+    for (const prefix of ['product', 'performance']) {
+        const trigger = prefix + 'CollectionOptions';
+        assert.equal(get(trigger).hidden, false);
+        await emit(trigger);
+        assert.equal(get(prefix + 'CollectionPanel').hidden, false);
+        await emit(trigger);
+        assert.ok(get(prefix + 'CollectionPanel').hidden);
     }
     await emit('openSettings');
     assert.equal(get('playwrightCategory').hidden, false);
@@ -468,7 +526,7 @@ test('the performance workspace reloads after overlapping archive changes withou
 });
 
 test('exports original product JSON and store-specific hourly CSV using archived data', async () => {
-    const { emit, change, requests, downloads } = await dashboard(url => {
+    const { get, emit, change, requests, downloads } = await dashboard(url => {
         if (url === endpoint) return idle;
         if (url.startsWith('/api/qianchuan/snapshots?')) return { snapshots: [
             { shop: shops[0], kind: 'products', data: { products: [1] } },
@@ -479,17 +537,20 @@ test('exports original product JSON and store-specific hourly CSV using archived
             rows: [{ date: '2027-01-01', time: '00:00:00', cost: 0, gmv: 9.5, refundRate1h: 0.021 }]
         } }] };
     });
-    await emit('openProductCollection');
+    await emit('productCollectionOptions');
+    assert.equal(get('exportCollectionJson').hidden, false);
     await emit('exportCollectionJson');
     assert.equal(requests.at(-1).url, '/api/qianchuan/snapshots?date=2027-01-01');
     assert.equal(downloads[0].name, 'w-小助手-千川商品统计-2027-01-01.json');
     assert.deepEqual(JSON.parse(await downloads[0].file.text())[0], {
         shop: shops[0], materials: { items: [2] }, ranking: { products: [1] }, associations: null
     });
-    await emit('collectionPerformance');
+    await emit('performanceCollectionOptions');
+    assert.equal(get('exportCollectionCsv').hidden, false);
     await change('collectionExportShop', shops[1]);
     await emit('exportCollectionCsv');
     const query = new URL(requests.at(-1).url, 'http://localhost');
+    assert.ok(requests.every(request => request.method === 'GET'));
     assert.equal(query.pathname, '/api/qianchuan/live-performance');
     assert.deepEqual(Object.fromEntries(query.searchParams), { shop: shops[1], startDate: '2027-01-01', endDate: '2027-01-01' });
     assert.equal(downloads[1].name, shops[1] + '_2027-01-01_至_2027-01-01.csv');

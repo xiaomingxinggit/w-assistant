@@ -5,10 +5,26 @@
             <button type="button" role="tab" id="wp-stores-tab" aria-controls="wp-report" aria-selected="false" tabindex="-1">汇总分直播间</button>
             <button type="button" role="tab" id="wp-parttime-tab" aria-controls="wp-parttime" aria-selected="false" tabindex="-1">兼职计费</button>
         </div>
-        <button type="button" class="collection-entry" id="openPerformanceCollection" aria-haspopup="dialog" aria-controls="collectionDialog" hidden>自动采集</button>
+        <div class="collection-controls">
+            <button type="button" class="collection-entry" id="openPerformanceCollection" title="采集三店直播业绩" disabled>自动采集</button>
+            <button type="button" class="collection-options" id="performanceCollectionOptions" aria-label="直播业绩采集选项" title="采集选项与导出" aria-controls="performanceCollectionPanel" aria-expanded="false">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+        </div>
     </div>
 
     <section id="wp-report" role="tabpanel" aria-labelledby="wp-report-tab">
+        <div class="collection-panel" id="performanceCollectionPanel" hidden>
+            <fieldset class="settings-fields collection-fields" id="collectionLiveFields" aria-label="直播业绩">
+                <label class="settings-field"><span>月份</span><input id="collectionMonth" type="month"></label>
+                <label class="settings-field"><span>开始日期</span><input id="collectionLiveStart" type="date" required></label>
+                <label class="settings-field"><span>结束日期</span><input id="collectionLiveEnd" type="date" required></label>
+            </fieldset>
+            <div class="collection-exports">
+                <select id="collectionExportShop" aria-label="导出明细的店铺"></select>
+                <button id="exportCollectionCsv" class="settings-quiet" type="button">导出小时明细 CSV</button>
+            </div>
+        </div>
         <form class="wp-report-form" id="wp-report-form">
             <div class="wp-schedule-fields">
                 <div class="wp-field-section">
