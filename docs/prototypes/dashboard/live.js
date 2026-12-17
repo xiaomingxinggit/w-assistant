@@ -40,7 +40,9 @@
         let seed = 7381 + room.i;
         const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
         const profile = profiles[room.i];
-        const weights = Array.from({length:181},(_,j) => {
+        const sampleCount = Math.min(181,Math.floor(room.duration/60)+1);
+        const weights = Array.from({length:sampleCount},(_,offset) => {
+            const j = offset+181-sampleCount;
             const target = profile[Math.floor(j/6)];
             const traffic = target*(.79+random()*.39);
             const buyers = traffic*(.65+random()*.7);
@@ -48,16 +50,16 @@
         });
         const totals = [sales(room),room.viewers,room.buyers,room.cost];
         const scale = totals.map((n,k) => n/total(weights,row=>row[k]));
-        return weights.map(row => row.map((n,k) => n*scale[k]));
+        return [...Array(181-sampleCount).fill(null), ...weights.map(row => row.map((n,k) => n*scale[k]))];
     }
     const history = rooms.map(minuteSeries);
     function drawChart() {
         const {metric,minutes,selected} = state;
-        const values = history.map(samples => samples.slice(-minutes-1).map(row => metric===2 ? row[2]/row[1]*100 : row[metric]));
+        const values = history.map(samples => samples.slice(-minutes-1).map(row => !row ? null : metric===2 ? row[2]/row[1]*100 : row[metric]));
         const maxValue = Math.max(...values.flat());
         const step = [1,2,5,10,20,25,40,50,75,100,150,200,250,300,400,500].find(n=>4*n>=maxValue) || Math.ceil(maxValue/4);
         const max = step*4;
-        const format = n => metric===2 ? +n.toFixed(2)+'%' : number(Math.round(n));
+        const format = n => n===null ? '—' : metric===2 ? +n.toFixed(2)+'%' : number(Math.round(n));
         const ref = Math.max(...rooms.map(r => r.updated.getTime()));
         const label = index => time(new Date(ref-(minutes-index)*60000)).slice(0,5);
         const chart = $('chart');
@@ -68,8 +70,8 @@
                     ${[0,50,100,150,200].map(y => `<path d="M0 ${y} H1000" stroke="var(--line)" vector-effect="non-scaling-stroke"/>`).join('')}
                     ${values.map((line,i) => {
                         if (!selected.has(i)) return '';
-                        const path = line.map((v,j) => `${j*1000/minutes} ${200-v/max*200}`).join(' L');
-                        return `<path d="M${path}" stroke="${colors[i]}" stroke-linejoin="round" stroke-linecap="round" fill="none" stroke-width="1.65" vector-effect="non-scaling-stroke"/>`;
+                        const path = line.map((v,j) => v===null ? '' : `${line[j-1]==null?'M':'L'}${j*1000/minutes} ${200-v/max*200}`).join('');
+                        return `<path d="${path}" stroke="${colors[i]}" stroke-linejoin="round" stroke-linecap="round" fill="none" stroke-width="1.65" vector-effect="non-scaling-stroke"/>`;
                     }).join('')}
                 </svg>
                 <div class="x-labels">${Array.from({length:7},(_,i) => `<span>${label(minutes*i/6)}</span>`).join('')}</div>
@@ -84,7 +86,7 @@
             const x = index/minutes;
             cursor.hidden = tip.hidden = false;
             cursor.style.left = (x*100)+'%';
-            cursor.innerHTML = values.map((line,i) => selected.has(i) ? `<i class="end-point" style="color:${colors[i]};bottom:${line[index]/max*100}%"></i>` : '').join('');
+            cursor.innerHTML = values.map((line,i) => selected.has(i) && line[index]!=null ? `<i class="end-point" style="color:${colors[i]};bottom:${line[index]/max*100}%"></i>` : '').join('');
             tip.innerHTML = `<b>${label(index)}　${metrics[metric][0]}${[0,3].includes(metric) ? '（元）':''}</b>` +
                 values.map((line,i) => selected.has(i) ? `<div class="between"><span><i style="background:${colors[i]}"></i>${roomNames[i]}</span>${format(line[index])}</div>` : '').join('');
             tip.style.left = Math.min(plot.clientWidth-tip.offsetWidth+6,Math.max(-22,x*plot.clientWidth+(x>.57 ? -tip.offsetWidth-12 : 12)))+'px';
@@ -194,6 +196,13 @@
             r.cost+=12+r.i;
             r.buyers++;
             const now = new Date();
+            const elapsed = Math.floor(now/60000)-Math.floor(r.updated/60000);
+            if (elapsed>0) {
+                const samples = history[r.i];
+                samples.splice(0,Math.min(181,elapsed));
+                while (samples.length < 180) samples.push(null);
+                samples.push([0,0,0,0]);
+            }
             r.duration += Math.round((now-r.updated)/1000);
             r.updated = now;
             const latest = history[r.i].at(-1);

@@ -21,7 +21,7 @@ function fixture(t, log) {
     const emit = (body, overrides) => page.emit('request', request(body, overrides));
     function evaluate(sandbox) {
         page.evaluate = async (fn, arg) => vm.runInNewContext('(' + fn + ')(arg)', {
-            arg, location: new URL(page.url()), Request, URL, AbortSignal, ...sandbox
+            arg, location: new URL(page.url()), Request, Blob, URL, AbortSignal, ...sandbox
         });
     }
     emit({ Params: { PageParams: { Page: '3' } }, private: 'secret' });
@@ -58,7 +58,7 @@ test('无响应区分超时、请求构造、网络、页面执行和账户变�
         fetch: async () => { throw new DOMException('secret', 'TimeoutError'); } });
     await attempt('timeout');
     assert.equal(deadline, 20000);
-    evaluate({ Request: class { constructor() { throw new Error('secret'); } } });
+    evaluate({ Blob: class { constructor() { throw new Error('secret'); } } });
     await attempt('request_build_failed');
     evaluate({ fetch: async () => { throw new TypeError('secret'); } });
     await attempt('fetch_failed');
@@ -83,7 +83,8 @@ test('原生请求和重放请求记录 Chrome 网络错误，重放不产生重
     emit({}, { response: async () => null, failure: () => ({ errorText: 'net::ERR_CONNECTION_RESET' }) });
     await listener.records.at(-1).done;
     assert.equal(entries.at(-1).networkError, 'net::ERR_CONNECTION_RESET');
-    evaluate({ fetch: async req => {
+    evaluate({ fetch: async (input, options) => {
+        const req = new Request(input, options);
         const failed = request(await req.json(), { failure: () => ({ errorText: 'net::ERR_BLOCKED_BY_CLIENT.Inspector' }) });
         page.emit('request', failed);
         page.emit('requestfailed', failed);

@@ -78,7 +78,10 @@ main { min-width:0; padding-bottom:20px }
 .glass { min-width:0 }
 .pad { padding:var(--pad) }
 .pad+.pad,.pad+.report { border-top:1px solid var(--line) }
-#page > .stack { gap:0 }
+#page > .stack:not(.pad) { gap:0 }
+#page > .stack.pad { flex-direction:row; align-items:center; gap:20px; flex-wrap:wrap }
+#page > .stack.pad .report-tools { display:contents }
+#page > .stack.pad .report-tools > .muted { order:1; margin-left:auto }
 #collectOptions:not(:empty), #progress:not(:empty) { background:var(--wash); border-bottom:1px solid var(--line) }
 .btn,.seg button,.text-btn { font-weight:450; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; line-height:1.35 }
 .btn {
@@ -138,6 +141,7 @@ thead button:hover { color:var(--blue) }
 #perfMain .perf-name { font-weight:500 }
 #sync-rules .row .blue { color:var(--muted) }
 #sync-rules h3 { font-weight:500 }
+.perf-person .btn.small { border:0; box-shadow:none; background:transparent; color:var(--muted) }
 button.product-meta:hover b { color:var(--blue) }
 dialog { margin:auto; color:var(--ink); background:color-mix(in srgb,var(--paper) 93%,transparent); width:min(640px,94%); border:1px solid var(--line); backdrop-filter:blur(24px); border-radius:16px; padding:0; max-height:88dvh; box-shadow:0 28px 100px #04163035,inset 0 1px 0 var(--rim) }
 dialog[open] { display:flex; flex-direction:column; animation:enter .36s var(--spring) }

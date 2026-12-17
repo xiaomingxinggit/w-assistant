@@ -1,10 +1,11 @@
 const { randomUUID } = require('node:crypto');
 const { localRequestOrigin, hasDashboardOrigin } = require('./local-request');
-const { LiveMonitorError } = require('./live-monitor');
+const { LiveMonitorError } = require('./live-settings');
 
 const controlPath = '/api/control/commands';
 const pollPath = '/api/sentinel/commands/poll';
 const liveControlPath = '/api/control/live-monitor';
+const previewPath = '/api/control/live-preview';
 const discoveryPath = '/api/sentinel/live-monitor';
 const onlineMs = 75_000;
 const receiptDeadlineMs = 120_000;
@@ -47,9 +48,30 @@ class ScriptCommands {
         this.commands = new Map();
     }
 
+    currentClient(client, now) {
+        if (this.liveMonitor && client.info.kind === 'compass') {
+            if (!this.liveMonitor.bindPage) return false;
+            if (client.launch) return this.liveMonitor.ownsPage(client.launch, client.info.id);
+            if (this.liveMonitor.managed()) return false;
+        }
+        return now - client.lastSeen < onlineMs;
+    }
+
+    acceptsStream(stream, roomId, eventType) {
+        if (this.liveMonitor && !this.liveMonitor.bindPage) return false;
+        if (stream === undefined) return !this.liveMonitor?.managed();
+        if (!hasOnlyFields(stream, ['clientId', 'clientKey'])) return false;
+        const client = this.clients.get(stream.clientId);
+        if (!client || client.key !== stream.clientKey || client.launch?.protocol !== 2
+            || client.launch.roomId !== roomId || !this.currentClient(client, this.now())) return false;
+        if (eventType === undefined) return true;
+        return typeof eventType === 'string' && eventType.length > 0
+            && (client.launch.role === 'products') === (eventType === 'PRODUCT_LIST');
+    }
+
     expire(now) {
         for (const [id, client] of this.clients) {
-            if (now - client.lastSeen >= onlineMs) this.clients.delete(id);
+            if (!this.currentClient(client, now)) this.clients.delete(id);
         }
         for (const command of this.commands.values()) {
             if (command.status === 'queued' && now - command.queuedAt >= onlineMs) {
@@ -101,7 +123,9 @@ class ScriptCommands {
             throw new CommandError(400, '油猴客户端信息无效。');
         }
         const { clientId, clientKey, kind, label, actions, receipt, launch } = input;
-        if (launch !== undefined && (kind !== 'compass' || !hasOnlyFields(launch, ['token', 'roomId', 'ready', 'previousClientId'])
+        if (launch !== undefined && (kind !== 'compass' || !hasOnlyFields(launch, ['token', 'roomId', 'ready', 'previousClientId', 'role', 'protocol'])
+            || (launch.protocol !== undefined && (launch.protocol !== 2 || !launch.role))
+            || (launch.role !== undefined && !['metrics', 'products'].includes(launch.role))
             || (launch.previousClientId !== undefined && (typeof launch.previousClientId !== 'string' || !uuid.test(launch.previousClientId)))
             || typeof launch.token !== 'string' || !uuid.test(launch.token) || typeof launch.ready !== 'boolean'
             || typeof launch.roomId !== 'string' || !/^[1-9]\d{0,29}$/.test(launch.roomId))) {
@@ -114,6 +138,7 @@ class ScriptCommands {
             throw new CommandError(400, '油猴客户端信息或指令类型无效。');
         }
         if (platformOrigins.has(origin) && platformOrigins.get(origin) !== kind) throw new CommandError(403, '页面类型与来源不符。');
+        if (kind === 'compass' && this.liveMonitor && !this.liveMonitor.bindPage) return { command: null, streamAccepted: false };
         if (receipt !== undefined && (!hasOnlyFields(receipt, ['id', 'status', 'message']) || typeof receipt.id !== 'string'
             || !uuid.test(receipt.id) || !['succeeded', 'failed'].includes(receipt.status) || typeof receipt.message !== 'string')) {
             throw new CommandError(400, '执行回执无效。');
@@ -121,11 +146,21 @@ class ScriptCommands {
         const now = this.now();
         this.expire(now);
         const client = this.clients.get(clientId);
-        if (client && (client.key !== clientKey || client.info.kind !== kind)) throw new CommandError(403, '页面身份已变更。');
+        if (client && (client.key !== clientKey || client.info.kind !== kind || client.launch?.token !== launch?.token
+            || client.launch?.roomId !== launch?.roomId || client.launch?.role !== launch?.role)) {
+            throw new CommandError(403, '页面身份已变更。');
+        }
         if (!client && this.clients.size >= 64) throw new CommandError(429, '在线页面过多，请稍后再试。');
-        const info = { id: clientId, kind, label: displayText(label, 128), actions: [...new Set(actions)] };
-        this.clients.set(clientId, { key: clientKey, lastSeen: now, info });
+        const available = launch?.role ? actions.filter(action => action === 'compass.' + launch.role + '.start') : actions;
         const result = { command: null };
+        if (launch && (this.liveMonitor || launch.protocol === 2)) {
+            result.streamAccepted = Boolean(this.liveMonitor && (available.length || client) && this.liveMonitor.bindPage(input));
+            if (!result.streamAccepted) return result;
+        } else if (kind === 'compass' && this.liveMonitor?.managed()) {
+            return { command: null, streamAccepted: false };
+        }
+        const info = { id: clientId, kind, label: displayText(label, 128), actions: [...new Set(available)] };
+        this.clients.set(clientId, { key: clientKey, lastSeen: now, info, launch: launch && { ...launch } });
         if (receipt) {
             const entry = this.commands.get(receipt.id);
             const owned = entry && entry.clientId === clientId && entry.key === clientKey;
@@ -135,10 +170,12 @@ class ScriptCommands {
             }
             result.receiptAccepted = Boolean(owned && entry.status === receipt.status);
         }
-        if (launch && actions.length) this.liveMonitor?.onPoll(input, result.receiptAccepted, task => this.submit(task));
+        if (launch && available.length) {
+            Object.assign(result, this.liveMonitor?.onPoll(input, result.receiptAccepted, task => this.submit(task)));
+        }
         const next = [...this.commands.values()].find(entry => entry.clientId === clientId && entry.key === clientKey && active(entry));
         if (next) {
-            if (next.status === 'queued' && !actions.includes(next.action)) {
+            if (next.status === 'queued' && !available.includes(next.action)) {
                 next.status = 'failed';
                 next.message = '目标页面当前无法执行这项操作。';
             } else {
@@ -167,9 +204,8 @@ function allowedRequest(req, pathname) {
     return hasDashboardOrigin(req, localOrigin, req.method === 'POST');
 }
 
-async function readBody(req) {
+async function readBody(req, limit = 4096) {
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) throw new CommandError(415, '指令接口只接受 JSON。');
-    const limit = 4096;
     if (Number(req.headers['content-length']) > limit) throw new CommandError(413, '指令内容过长。');
     const chunks = [];
     let bytes = 0;
@@ -199,15 +235,36 @@ async function handleCommandRequest(req, res, pathname, commands) {
             res.setHeader('Allow', pathname === controlPath || pathname === liveControlPath ? 'GET, POST' : 'POST');
             throw new CommandError(405, '请求方式不支持。');
         }
-        const body = await readBody(req);
+        const body = await readBody(req, pathname === previewPath ? 32768 : 4096);
+        if (pathname === previewPath) {
+            if (!monitor?.preview) throw new CommandError(404, '请先启用 Chrome 直播监控');
+            if (!hasOnlyFields(body, ['action', 'browser', 'roomId', 'id', 'offer'])
+                || typeof body.id !== 'string' || !uuid.test(body.id)) throw new CommandError(400, '画面请求无效');
+            const cancel = new AbortController();
+            const abort = () => cancel.abort();
+            res.once('close', abort);
+            try {
+                const result = await monitor.preview(body, cancel.signal);
+                if (!res.destroyed) res.end(JSON.stringify(result));
+            } finally {
+                res.off('close', abort);
+            }
+            return;
+        }
         if (pathname === pollPath) return res.end(JSON.stringify(commands.poll(body, req.headers.origin)));
         if (pathname === discoveryPath) {
-            if (!hasOnlyFields(body, ['token', 'roomId', 'error'])) throw new CommandError(400, '大屏信息无效');
-            return res.end(JSON.stringify({ accepted: monitor.discover(body) }));
+            if (!monitor.discoveryResponse) return res.end(JSON.stringify({ accepted: false }));
+            if (!hasOnlyFields(body, ['token', 'roomId', 'error', 'waiting', 'shop'])
+                || (body.shop !== undefined && typeof body.shop !== 'string')
+                || (body.waiting !== undefined && typeof body.waiting !== 'boolean')) {
+                throw new CommandError(400, '大屏信息无效');
+            }
+            return res.end(JSON.stringify(monitor.discoveryResponse(body)));
         }
         if (pathname === liveControlPath) {
-            if (body?.action === 'start' && hasOnlyFields(body, ['action', 'browser'])) await monitor.start(body.browser);
-            else if (body?.action === 'save' && hasOnlyFields(body, ['action', 'config'])) monitor.save(body.config);
+            if (['start', 'initialize', 'stop'].includes(body?.action) && typeof monitor[body.action] === 'function'
+                && hasOnlyFields(body, ['action', 'browser'])) await monitor[body.action](body.browser);
+            else if (body?.action === 'save' && hasOnlyFields(body, ['action', 'config'])) await monitor.save(body.config);
             else throw new CommandError(400, '不支持的直播监控操作');
             return res.end(JSON.stringify(monitor.view()));
         }
@@ -222,4 +279,4 @@ async function handleCommandRequest(req, res, pathname, commands) {
     }
 }
 
-module.exports = { controlPath, pollPath, liveControlPath, discoveryPath, ScriptCommands, handleCommandRequest };
+module.exports = { controlPath, pollPath, liveControlPath, previewPath, discoveryPath, ScriptCommands, handleCommandRequest };

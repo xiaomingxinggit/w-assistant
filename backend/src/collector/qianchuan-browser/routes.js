@@ -4,6 +4,7 @@ const { Busy } = require('../browser-operations');
 const { parseRanking, rankingCsv } = require('../industry/report');
 
 const settings = '/api/settings/playwright';
+const setupPath = '/api/control/browser-setup';
 const collection = '/api/qianchuan/collection';
 const rankings = '/api/industry/collection';
 const reports = '/api/industry/reports';
@@ -63,7 +64,16 @@ async function read(req) {
     return body;
 }
 
-async function handleBrowserRequest(req, res, pathname, { browser, collection: tasks, industry }) {
+async function openInstallPages({ kind, browser, ...extra }, open) {
+    let targets;
+    if (kind === 'userscript' && browser === undefined) targets = ['chrome', 'edge', 'firefox'];
+    if (kind === 'playwright' && ['chrome', 'edge'].includes(browser)) targets = [browser];
+    if (!targets || Object.keys(extra).length) throw new ReportError('安装目标无效');
+    const results = await Promise.allSettled(targets.map(async id => open(id, kind)));
+    return { failed: targets.filter((_, index) => results[index].status === 'rejected') };
+}
+
+async function handleBrowserRequest(req, res, pathname, { browser, browserSetup, collection: tasks, industry }) {
     const send = (status, body) => respond(res, status, body);
     if (!browser) return send(404, { error: '当前服务未启用浏览器采集' });
     const origin = localRequestOrigin(req, pathname);
@@ -71,6 +81,7 @@ async function handleBrowserRequest(req, res, pathname, { browser, collection: t
     if (req.url !== pathname) return send(400, { error: '此操作不支持网址参数' });
     try {
         if (req.method === 'GET') {
+            if (pathname === setupPath) return send(200, await browserSetup.check());
             if (pathname === settings) return send(200, await browser.settings.view());
             if (pathname === collection) return send(200, tasks.view());
             if (pathname === rankings) return send(200, industry.view());
@@ -83,6 +94,7 @@ async function handleBrowserRequest(req, res, pathname, { browser, collection: t
             return send(415, { error: '请使用 JSON' });
         }
         const body = await read(req);
+        if (pathname === setupPath) return send(200, await openInstallPages(body, browserSetup.open));
         if (pathname === settings && req.method === 'PATCH') return send(200, await browser.configure(body, false));
         if (pathname === settings + '/test') {
             if (Object.keys(body).length) throw new ReportError('测试连接无需参数');
@@ -102,4 +114,4 @@ async function handleBrowserRequest(req, res, pathname, { browser, collection: t
     }
 }
 
-module.exports = { handleBrowserRequest };
+module.exports = { handleBrowserRequest, setupPath };

@@ -1,6 +1,6 @@
 # 抖音直播多房间监控本地总控客户端 (Backend Desktop & Server)
 
-本项目是基于 **Node.js + Electron** 构建的 Windows 本地总控客户端软件，负责接收来自一个或多个油猴哨兵上报的实时直播大盘数据，进行多房间数据去重、指标流式计算、聚合分析与实时看板展示。千川数据独立归档。
+本项目是基于 **Node.js + Electron** 构建的 Windows 本地总控客户端软件，负责通过 Playwright 采集三个独立 Chrome 窗口的直播与商品数据，进行多房间数据去重、指标流式计算、聚合分析与实时看板展示。千川数据独立归档。
 
 ---
 
@@ -11,7 +11,7 @@ backend/
 ├── src/
 │   ├── collector/              # 【采集接入层】
 │   │   ├── server.js           # 本地 HTTP/SSE 服务 (默认 127.0.0.1:28888)
-│   │   ├── live-browser.js     # Windows 浏览器查找与罗盘窗口启动
+│   │   ├── managed-live.js     # Chrome 登录、启动和采集生命周期
 │   │   ├── live-monitor.js     # 直播间分配、自动指令与启动配置
 │   │   ├── browser-operations.js # 浏览器连接、任务互斥与退出清理
 │   │   ├── industry/           # 罗盘行业榜单采集、校验与导出
@@ -42,9 +42,15 @@ backend/
 
 ## 直播监控
 
-Windows 桌面版及本机 Web 版可[同时启动 Chrome、Edge 和 Firefox](../README.md#三个浏览器同时监控直播)。每个浏览器使用各自的登录环境。总控在 `%APPDATA%\w-assistant\settings\live-monitor.json` 保存房间号和启动选项。启动标记保留在总控内存和对应大屏的标签页会话中，不写入配置文件。
+Windows 桌面版及本机 Web 版支持[三店直播监控](../README.md#5-三店直播监控)。总控在 `%APPDATA%\w-assistant\settings\live-monitor.json` 保存店铺、房间号和启动选项。每家店的登录状态由 Chrome 独立保存。现有配置键 chrome、edge、firefox 按顺序映射至 Chrome 01、02、03。
 
-大屏连接区显示三路接入进度及错误。实时指标表按房间展示八项指标，点击房间展开商品，支持按六项商品指标分别排序。手动接入的其他房间也会展示在表内。
+直播控制接口 `/api/control/live-monitor` 提供 initialize、start、stop 和 save 操作。每家店使用独立的本机临时端口，Playwright 通过 CDP 连接，并核对 Chrome 进程编号。仅在可信的本机环境使用，勿将这些端口转发到网络。点击「全部关闭」会结束专用 Chrome 进程并释放端口。
+
+采集器直接处理监控页的响应，关闭或重试后旧页立即停止写入。实时指标表按房间展示八项指标，点击房间展开商品，支持按六项商品指标分别排序。
+
+「直播画面」测试区复用数据页的罗盘播放器。仅本机同源总控可向 `/api/control/live-preview` 发送 open、close 请求。接口校验窗口和场次，只交换会话描述。浏览器通过 WebRTC 直接传送音视频，不配置外部中继，不保存录像，不把带签名的播放地址发给总控。每场最多同时连接三个总控页面。
+
+罗盘专业版实时评论按房间和消息编号去重，内存中保留最近 50 条。使用现有数据推送，跨站请求不包含弹幕。收起画面不影响各店原有两个标签的采集。
 
 ---
 

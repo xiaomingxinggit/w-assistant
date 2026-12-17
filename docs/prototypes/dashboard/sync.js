@@ -126,9 +126,12 @@
         rows: () => snapshot.items.map((name,i) => [`第 ${i+1} 名`, '—', name, '新增', '保留历史批次'])};
     }
     if (kind === 'products' && snapshot) {
-      template = {...template, rows: () => snapshot.items.map(({name,spend},i) =>
-        [name, [String(spend-100), '—', String(spend)][i%3], String(spend),
-          ['更新','新增','跳过'][i%3], '商品统计'])};
+      const plan = snapshot.category === '乘方计划';
+      template = {...template, column:snapshot.category, table:plan?'计划消耗明细':'素材消耗明细',
+        key:'店铺 / 日期 / 区间 / '+(plan?'计划':'素材')+' ID',
+        rows: () => snapshot.items.map(({name,spend,shop,id},i) =>
+          [name, [(spend*.89).toFixed(2), '—', spend.toFixed(2)][i%3], spend.toFixed(2),
+            ['更新','新增','跳过'][i%3], window.ui.stores[shop]+'  '+id])};
     }
     edit({...draft(kind, scopeText), table: template.table, template, trigger: '仅手动'}, null, true);
   };
@@ -182,7 +185,7 @@
     const applied = written.get(key(r)) || new Set();
     const rows = t.rows().map(([id, before, after, action, reason]) => {
       if (action === '更新' && r.policy === '仅首次写入') return [id, before, after, '跳过', '已有记录不覆盖'];
-      if (applied.has(id)) return [id, after, after, '跳过', '已确认'];
+      if (applied.has(r.template && r.kind==='products' ? reason : id)) return [id, after, after, '跳过', '已确认'];
       return [id, before, after, action, reason];
     });
     const count = action => rows.filter(row => row[3] === action).length;
@@ -212,7 +215,7 @@
     });
     get('back').onclick = () => rules.includes(r) ? closeModal() : edit(r, null, true);
     get('confirm').onclick = () => {
-      rows.filter(row => ['新增', '更新'].includes(row[3])).forEach(row => applied.add(row[0]));
+      rows.filter(row => ['新增', '更新'].includes(row[3])).forEach(row => applied.add(r.template && r.kind==='products' ? row[4] : row[0]));
       written.set(key(r), applied);
       const result = pending ? '部分完成' : '已完成';
       const message = `已确认 ${changes} ${incoming ? '个班次' : '行'}${pending ? '，' + pending + ' 行待核对' : ''}`;

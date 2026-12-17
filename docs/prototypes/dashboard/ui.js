@@ -67,6 +67,7 @@
     function closeModal() { dialog.close(); }
     dialog.addEventListener('close', () => {
         if (!dialog.open && notice.parentElement === dialog) document.body.append(notice);
+        if (!dialog.open) dialog.replaceChildren();
     });
     dialog.onclick = e => {
         if (e.target !== dialog) return;

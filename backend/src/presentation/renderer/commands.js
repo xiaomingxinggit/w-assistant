@@ -72,7 +72,7 @@
         if (previous && !client) notice = '所选页面已离线，请重新选择。';
         let hint = connectionError || notice;
         if (!hint && !ready) hint = '正在获取在线页面…';
-        if (!hint && !clients.length) hint = '暂无在线页面。请启用新版油猴脚本，并打开或刷新罗盘直播大屏或千川页面。';
+        if (!hint && !clients.length) hint = '暂无在线千川页面';
         if (!hint && busy) hint = '等待该页面执行上一条指令。';
         const latest = sentId && commands.find(cmd => cmd.id === sentId && cmd.clientId === client?.id);
         if (!hint && latest) hint = clean(latest.message) || statuses[latest.status];

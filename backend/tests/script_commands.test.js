@@ -15,6 +15,35 @@ function qianchuan() {
         actions: ['qianchuan.products.start', 'qianchuan.live.start', 'qianchuan.job.resume', 'qianchuan.job.stop'] };
 }
 
+test('manual collection accepts anonymous data but never accepts forged or unassigned stream identities', () => {
+    const commands = new ScriptCommands();
+    const page = compass();
+    commands.poll(page);
+    assert.equal(commands.acceptsStream(undefined, '654'), true);
+    for (const stream of [null, {}, [], { clientId: page.clientId, clientKey: page.clientKey }]) {
+        assert.equal(commands.acceptsStream(stream, '654'), false);
+    }
+    const launch = { token: randomUUID(), roomId: '654', ready: true, role: 'metrics', protocol: 2 };
+    assert.equal(commands.poll({ ...compass(), launch }).streamAccepted, false);
+    assert.throws(() => commands.poll({ ...compass(), launch: { ...launch, protocol: '2' } }), { status: 400 });
+    assert.deepEqual(commands.snapshot().clients.map(item => item.id), [page.clientId]);
+});
+
+test('split launch restricts dashboard commands to the declared page role', () => {
+    const commands = new ScriptCommands();
+    const page = compass();
+    const launch = { token: randomUUID(), roomId: '654', ready: true, role: 'metrics' };
+    assert.throws(() => commands.poll({ ...page, launch: { ...launch, role: 'unknown' } }), { status: 400 });
+    commands.poll({ ...page, launch });
+    assert.deepEqual(commands.snapshot().clients[0].actions, ['compass.metrics.start']);
+    assert.throws(() => commands.submit({ clientId: page.clientId, action: 'compass.products.start' }), { status: 400 });
+    commands.submit({ clientId: page.clientId, action: 'compass.metrics.start' });
+    for (const change of [{ role: 'products' }, { roomId: '655' }, { token: randomUUID() }]) {
+        assert.throws(() => commands.poll({ ...page, launch: { ...launch, ...change } }), { status: 403 });
+    }
+    assert.equal(commands.poll({ ...page, launch }).command.action, 'compass.metrics.start');
+});
+
 test('delivers only to the selected page, repeats the command id until a receipt, and keeps terminal receipts idempotent', () => {
     const commands = new ScriptCommands();
     const page = qianchuan();

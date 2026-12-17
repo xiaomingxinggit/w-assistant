@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.23.0
+// @version      1.26.0
 // @description  监控抖音电商罗盘大屏，采集千川直播业绩、推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
@@ -15,6 +15,7 @@
 // @resource     elementPlusCss https://cdn.jsdelivr.net/npm/element-plus@2.14.8/dist/index.css
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_listValues
@@ -116,84 +117,251 @@ function showCollectionStatus(status, owner) {
 }
 
 function getLiveLaunchToken(hash = new URL(window.location.href).hash) {
-    const prefix = '#w-assistant-live=';
-    if (!hash.startsWith(prefix)) return '';
-    const token = hash.slice(prefix.length);
-    return /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(token) ? token : '';
+    const match = /^#w-assistant-(?:live|products)=([\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12})$/i.exec(hash);
+    return match?.[1] || '';
+}
+
+function getLiveLaunchRole(hash = new URL(window.location.href).hash) {
+    if (!getLiveLaunchToken(hash)) return '';
+    return /^#w-assistant-products=/i.test(hash) ? 'products' : 'metrics';
+}
+
+const liveDiscoveryKey = 'w-assistant:live:discovery';
+
+function getLivePageRoomId(href) {
+    let url;
+    try { url = new URL(href); } catch { return ''; }
+    if (url.origin !== 'https://compass.jinritemai.com' || url.username || url.password || url.pathname !== '/screen/live/shop') return '';
+    const ids = url.searchParams.getAll('live_room_id');
+    return ids.length === 1 && /^[1-9]\d{0,29}$/.test(ids[0]) ? ids[0] : '';
+}
+
+function returnOverviewRoom(roomId) {
+    const params = new URL(window.location.href).searchParams;
+    if (getLiveLaunchToken() || params.get('source') !== 'compass-live-overview' ||
+        params.get('from_page') !== '/shop/live-overview') return false;
+    const request = GM_getValue(liveDiscoveryKey);
+    if (!request?.id || !request.shop || request.roomId || Date.now() >= request.expires) return false;
+    const confirm = () => {
+        const pending = GM_getValue(liveDiscoveryKey);
+        if (pending?.id !== request.id || pending.roomId || Date.now() >= request.expires ||
+            getLivePageRoomId(window.location.href) !== roomId) return;
+        const name = document.querySelector('[class*="accountName--"]')?.innerText?.trim().replace(/\s+/g, ' ');
+        if (!name) return setTimeout(confirm, 250);
+        if (name !== request.shop) return;
+        GM_setValue(liveDiscoveryKey, { ...request, roomId });
+        window.close();
+    };
+    confirm();
+    return true;
 }
 
 (async function discoverLiveRoom() {
     const origin = 'https://compass.jinritemai.com';
-    const onHome = () => window.location.origin === origin && /^\/shop\/?$/.test(window.location.pathname);
-    if (window.self !== window.top || !onHome()) return;
-    const token = getLiveLaunchToken();
-    if (!token) return;
-    const active = () => onHome() && getLiveLaunchToken() === token;
+    const onOverview = () => window.location.origin === origin && /^\/shop\/live-overview\/?$/.test(window.location.pathname);
+    const onShopHome = () => window.location.origin === origin && /^\/shop\/?$/.test(window.location.pathname);
+    if (window.self !== window.top || (!onOverview() && !onShopHome())) return;
+
+    // 罗盘切换数据视角时可能清掉启动标记，或重定向到店铺首页。只允许发起切换的标签恢复一次。
+    const switchKey = 'w-assistant:live:shop';
+    const marker = '#w-assistant-live=';
+    let switching;
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(switchKey) || 'null');
+        sessionStorage.removeItem(switchKey);
+        if (saved?.expires > Date.now() && getLiveLaunchToken(marker + saved.token) &&
+            (window.location.hash === marker + saved.token || (!window.location.hash &&
+                (document.referrer.startsWith(origin + '/shop/live-overview') ||
+                    window.performance.getEntriesByType('navigation')[0]?.type === 'reload')))) switching = saved;
+    } catch {}
+    if (!switching && (!onOverview() || getLiveLaunchRole() !== 'metrics')) return;
+    const token = switching?.token || getLiveLaunchToken();
+    const active = () => onOverview() && getLiveLaunchToken() === token && getLiveLaunchRole() === 'metrics';
+    const handshake = () => reportLiveDiscovery({ token, roomId: '', error: '' });
     const title = '直播罗盘';
+    const show = (state, message) => renderCollectionStatus({ title, state, message });
+    const visible = node => node && !node.closest('[hidden], [aria-hidden="true"]') && node.getClientRects().length &&
+        node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
+    const text = node => node?.innerText?.trim().replace(/\s+/g, ' ') || '';
+    const shopHeader = () => document.querySelector('#compass-shop-header [class*="userName-"]') ||
+        document.querySelector('#compass-shop-header .ecom-dropdown-trigger');
 
-    function visibleRooms() {
-        const rooms = new Set();
-        const shop = document.querySelector('#compass-shop-header .ecom-dropdown-trigger')?.innerText?.trim();
-        for (const node of document.querySelectorAll('a[href*="live_room_id"], [data-live-room-id], [data-room-id]')) {
-            if (node.closest('[hidden], [aria-hidden="true"], [class*="recommend" i], [class*="history" i], [class*="replay" i]')) continue;
-            if (!node.getClientRects().length || node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
-
-            const card = node.closest('li, tr, article, [role="listitem"], [class*="card" i]') || node.parentElement;
-            const heading = node.closest('section')?.querySelector('h1, h2, h3, [role="heading"]');
-            const context = [node.innerText, node.title, node.getAttribute('aria-label'),
-                card === document.body ? '' : card?.innerText, heading?.innerText].join(' ');
-            if (/推荐|同行|竞店|其他店铺|历史|回放|已结束|已下播|未开播|复盘|往期/.test(context)) continue;
-            if (!/正在直播|直播中(?!控)|开播中/.test(context)) continue;
-            if (!/本店|当前店铺|店铺自播|自播直播间/.test(context) && !(shop && context.includes(shop))) continue;
-            const link = node.closest('a[href]');
-            let id;
-            if (link) {
-                let url;
-                try { url = new URL(link.href); } catch { continue; }
-                if (url.origin !== origin || url.pathname !== '/screen/live/shop' || url.username || url.password) continue;
-                const ids = url.searchParams.getAll('live_room_id');
-                if (ids.length !== 1) continue;
-                id = ids[0];
-            } else {
-                id = node.dataset.liveRoomId || node.dataset.roomId;
-            }
-            if (!/^[1-9]\d{0,29}$/.test(id)) continue;
-            rooms.add(id);
+    function resumeSwitch() {
+        if (window.location.hash && window.location.hash !== marker + token) return;
+        if (onShopHome() && !switching.redirected) {
+            sessionStorage.setItem(switchKey, JSON.stringify({ ...switching, redirected: true }));
+            window.location.replace(origin + '/shop/live-overview' + marker + token);
+        } else if (onOverview() && !window.location.hash) {
+            window.history.replaceState(window.history.state, '', marker + token);
         }
-        return rooms;
+    }
+
+    async function selectShop(target) {
+        const waitFor = async (find, attempts = 24) => {
+            for (let i = 0; i < attempts; i++) {
+                if (!active() && switching) resumeSwitch();
+                if (!active()) return;
+                const found = find();
+                if (found) return found;
+                await new Promise(resolve => setTimeout(resolve, 400));
+            }
+        };
+        const header = await waitFor(() => {
+            const node = shopHeader();
+            return document.readyState !== 'loading' && visible(node) && text(node) && node;
+        }, 60);
+        if (!header) return '未找到当前店铺，请检查罗盘登录';
+        const original = text(header);
+        if (original === target) return '';
+        const failed = '切换店铺失败，请检查罗盘店铺';
+        const matched = () => visible(shopHeader()) && text(shopHeader()) === target;
+        if (switching) return await waitFor(matched, 12) ? '' : failed;
+
+        show('waiting', '正在切换店铺');
+        const menu = () => [...document.querySelectorAll('[class*="dropDownWrapper-"] [class*="switchAccount-"]')]
+            .find(node => visible(node) && text(node) === '切换数据视角');
+        if (!menu()) header.click();
+        let item = await waitFor(menu, 3);
+        if (!item && active() && header.isConnected) {
+            header.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            item = await waitFor(menu);
+        }
+        if (!item) return '未找到切换数据视角，请检查店铺权限';
+        item.click();
+        const dialog = await waitFor(() => [...document.querySelectorAll('[role="dialog"]')].find(node =>
+            visible(node) && text(node).includes('请选择店铺') && node.querySelector('[class*="index_roleItem__"]')));
+        if (!dialog) return '指定店铺不可用，请检查店铺授权';
+
+        const check = await handshake();
+        if (!active() || !check?.accepted || check.shop !== target) return;
+        if (text(shopHeader()) !== original) return failed;
+        const choices = [...dialog.querySelectorAll('[class*="index_roleItem__"]')].filter(row =>
+            visible(row) && text(row.querySelector('[class*="index_introName__"]')) === target);
+        if (choices.length > 1) return '指定店铺重名，请在罗盘手动切换';
+        const choice = choices[0];
+        if (!choice || !text(choice).includes('正常营业') || choice.matches('[disabled], [aria-disabled="true"]')) {
+            return '指定店铺不可用，请检查店铺授权和营业状态';
+        }
+        switching = { token, shop: target, expires: Date.now() + 45000 };
+        sessionStorage.setItem(switchKey, JSON.stringify(switching));
+        choice.click();
+        const confirmed = await waitFor(matched, 36);
+        if (active()) sessionStorage.removeItem(switchKey);
+        return confirmed ? '' : failed;
+    }
+
+    function currentRoom() {
+        const shop = text(shopHeader());
+        if (!shop) return;
+        // 概览下方的直播间列表也会列出合作主播，不能拿它判定本店在播。
+        const section = [...document.querySelectorAll('[class*="livingContainer-"]')].find(visible);
+        if (!section) {
+            const last = document.querySelector('[class*="lastRoomContainer-"]');
+            if (visible(last) && /近一场直播|未开播|暂无直播/.test(text(last))) return { shop, waiting: true };
+            return;
+        }
+        if (!text(section).includes('正在直播')) return;
+        const buttons = [...section.querySelectorAll('button, a[href]')].filter(node => {
+            if (!visible(node) || node.disabled || text(node) !== '大屏') return false;
+            const card = node.closest('[class*="card-"]');
+            return card && text(card).includes('直播中') && text(card.querySelector('[class*="nickname-"]')) === shop;
+        });
+        if (buttons.length > 1) return { shop, error: '发现多个本店直播间，请指定房间号' };
+        if (buttons.length === 1) return { shop, button: buttons[0] };
+        if ([...section.querySelectorAll('[class*="nickname-"]')].some(visible)) {
+            return { shop, error: '未匹配本店直播账号，请指定房间号' };
+        }
+    }
+
+    async function resolveRoom({ button, shop }) {
+        if (button.href) return getLivePageRoomId(button.href);
+        const id = button.dataset.liveRoomId || button.dataset.roomId;
+        if (id) return /^[1-9]\d{0,29}$/.test(id) ? id : '';
+
+        // 罗盘在新标签生成大屏 URL。只有本次点击且店名一致的新标签才能交还房间号。
+        const request = { id: crypto.randomUUID(), shop, expires: Date.now() + 25000 };
+        GM_setValue(liveDiscoveryKey, request);
+        try {
+            button.click();
+            while (active() && Date.now() < request.expires) {
+                await new Promise(resolve => setTimeout(resolve, 250));
+                const result = GM_getValue(liveDiscoveryKey);
+                if (result?.id !== request.id) return '';
+                if (/^[1-9]\d{0,29}$/.test(result.roomId)) return result.roomId;
+            }
+            return '';
+        } finally {
+            if (GM_getValue(liveDiscoveryKey)?.id === request.id) GM_deleteValue(liveDiscoveryKey);
+        }
     }
 
     try {
-        if (await reportLiveDiscovery(token, '', '') !== true || !active()) return;
-        renderCollectionStatus({ title, state: 'waiting', message: '正在查找本店直播间' });
+        const launch = await handshake();
+        if (!launch?.accepted) return;
+        if (switching) {
+            if (launch.shop !== switching.shop) return;
+            resumeSwitch();
+        }
+        if (!active()) return;
+        if (launch.shop) {
+            const failure = await selectShop(launch.shop);
+            if (failure === undefined || !active()) return;
+            if (failure) {
+                show('error', failure);
+                await reportLiveDiscovery({ token, roomId: '', error: failure });
+                return;
+            }
+        }
+        show('waiting', '正在查找本店直播间');
         const deadline = Date.now() + 40000;
-        const notFound = '未找到本店大屏，请在监控设置填写房间号';
-        let previous = '', error = notFound;
+        let previous, error = '未找到直播概览，请检查登录和店铺';
         while (active() && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 800));
             if (!active()) return;
-            if (Date.now() > deadline) break;
             if (document.readyState === 'loading' || !document.body) continue;
-            const rooms = visibleRooms();
-            const offline = /(?:本店|当前店铺|当前)暂?(?:未开播|无直播|未直播)/.test(document.body.innerText);
-            const roomId = !offline && rooms.size === 1 ? [...rooms][0] : '';
-            if (roomId && roomId === previous) {
-                const accepted = await reportLiveDiscovery(token, roomId, '');
-                if (!active()) return;
-                if (accepted === true) window.location.replace(origin + '/screen/live/shop?live_room_id=' + roomId + '#w-assistant-live=' + token);
-                else renderCollectionStatus({ title, state: 'error', message: '总控未确认直播间' });
+            const current = currentRoom();
+            const stable = current && current.shop === previous?.shop && current.button === previous.button &&
+                current.waiting === previous.waiting && current.error === previous.error;
+            previous = current;
+            if (!stable) continue;
+            if (launch.shop && current.shop !== launch.shop) {
+                error = '当前店铺已变更，请重新启动';
+                break;
+            }
+            const assignment = launch.shop ? { shop: current.shop } : {};
+            if (current.waiting) {
+                const result = await reportLiveDiscovery({ token, waiting: true, ...assignment });
+                if (!result?.accepted || !active()) return;
+                show('waiting', '本店未开播，等待开播');
+                await new Promise(resolve => setTimeout(resolve, 30000));
+                if (active()) window.location.reload();
                 return;
             }
-            previous = roomId;
-            if (offline) error = '当前店铺未开播';
-            else if (rooms.size > 1) error = '发现多个直播间，请指定直播间 ID';
-            else error = notFound;
+            if (current.error) {
+                error = current.error;
+                break;
+            }
+            const roomId = await resolveRoom(current);
+            if (!active()) return;
+            if (!roomId) {
+                error = '无法识别本店大屏，请指定房间号';
+                break;
+            }
+            if (launch.shop && text(shopHeader()) !== launch.shop) {
+                error = '当前店铺已变更，请重新启动';
+                break;
+            }
+            const result = await reportLiveDiscovery({ token, roomId, error: '', ...assignment });
+            if (!active()) return;
+            if (result?.accepted) window.location.replace(origin + '/screen/live/shop?live_room_id=' + roomId + marker + token);
+            else show('error', '总控未确认直播间');
+            return;
         }
         if (!active()) return;
-        renderCollectionStatus({ title, state: 'error', message: error });
-        await reportLiveDiscovery(token, '', error);
+        show('error', error);
+        await reportLiveDiscovery({ token, roomId: '', error });
     } catch {
-        if (active()) renderCollectionStatus({ title, state: 'error', message: '查找直播间失败' });
+        if (active()) show('error', '查找直播间失败，请检查总控连接');
     }
 })();
 
@@ -218,17 +386,16 @@ function postLocalCommand(url, data) {
     }));
 }
 
-async function reportLiveDiscovery(token, roomId, error) {
+async function reportLiveDiscovery(report) {
     const url = localCommandUrl('/api/sentinel/live-monitor');
-    if (!url) return false;
-    const response = await postLocalCommand(url, { token, roomId, error });
-    return response?.accepted === true;
+    if (url) return postLocalCommand(url, report);
 }
 
-const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
+const startCollectionCommands = ({ kind, label, active, handlers, launch, onStream }) => {
     if (typeof GM_xmlhttpRequest !== 'function' || typeof crypto === 'undefined' || !crypto.randomUUID) return;
     let peer;
     let polling = false;
+    let stopped = false;
     const clean = (value, limit) => String(value || '').replace(/[\u0000-\u001f\u007f\u00b7]/g, ' ').trim().slice(0, limit);
 
     const endpoint = () => localCommandUrl('/api/sentinel/commands/poll');
@@ -268,7 +435,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
     }
 
     async function poll() {
-        if (polling) return;
+        if (stopped || polling) return;
         const url = endpoint();
         if (peer?.url !== url) {
             launchPendingJob(peer);
@@ -282,7 +449,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         try {
             reply = await postLocalCommand(url, {
                 clientId: channel.clientId, clientKey: channel.clientKey, kind, label: clean(label(), 120),
-                launch: launch?.(channel.clientId),
+                launch: launch?.status(channel.clientId),
                 actions: active() ? Object.keys(handlers) : [], ...(receipt ? { receipt } : {})
             });
             if (receipt && typeof reply?.receiptAccepted === 'boolean') channel.receipt = null;
@@ -292,73 +459,121 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             polling = false;
             if (receipt) launchPendingJob(channel);
         }
-        if (reply?.command && active() && endpoint() === url) void execute(channel, reply.command);
+        if (!stopped && reply && active() && endpoint() === url) {
+            if (onStream && !onStream(reply.streamAccepted, channel)) return;
+            launch?.onReply(reply);
+            if (!stopped && reply.command) void execute(channel, reply.command);
+        }
     }
 
-    setInterval(poll, 2000);
+    const timer = setInterval(poll, 2000);
+    return () => {
+        stopped = true;
+        clearInterval(timer);
+    };
 };
 
 (function () {
     'use strict';
 
-    function getLivePageRoomId(href) {
-        const url = new URL(href);
-        if (url.origin !== 'https://compass.jinritemai.com' || url.pathname !== '/screen/live/shop') return '';
-
-        const roomIds = url.searchParams.getAll('live_room_id');
-        return roomIds.length === 1 && /^[1-9]\d*$/.test(roomIds[0]) ? roomIds[0] : '';
-    }
-
     const browserWindow = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
     const roomId = getLivePageRoomId(window.location.href);
     if (!roomId || browserWindow.self !== browserWindow.top) return;
+    // 第二份脚本启动时，首份脚本可能已清除启动标记，不能再当作手动页注册。
+    const collectorKey = Symbol.for('w-assistant:live:collector');
+    if (browserWindow[collectorKey]) return;
+    browserWindow[collectorKey] = true;
+    if (returnOverviewRoom(roomId)) return;
     const launch = liveLaunch();
+    let retired = false;
+    let streamChannel;
+    const productsOnly = launch?.role === 'products';
+    const metricsOnly = launch?.role === 'metrics';
+    const roleLabel = productsOnly ? '商品列表' : metricsOnly ? '直播指标' : '';
 
     function liveLaunch() {
         const key = 'w-assistant:live:tab';
         let token = getLiveLaunchToken();
+        let role = token && getLiveLaunchRole(window.location.hash);
         let previousClientId;
+        let productsRequestId = '';
+        let recovered = false;
         try {
-            // 商品页签会替换 URL 片段。仅在原标签刷新同一房间时恢复自动配置。
             if (!token && window.performance?.getEntriesByType('navigation')[0]?.type === 'reload') {
                 const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
                 if (saved?.roomId === roomId) {
                     token = getLiveLaunchToken('#w-assistant-live=' + saved.token);
+                    role = saved.role === 'products' ? 'products' : 'metrics';
                     previousClientId = saved.clientId;
+                    productsRequestId = saved.productsRequestId || '';
+                    recovered = saved.recovered === true;
                 }
             }
             if (!token) sessionStorage.removeItem(key);
         } catch {}
         if (!token) return;
-        let savedClient;
-        return clientId => {
-            if (savedClient !== clientId) {
-                savedClient = clientId;
-                try {
-                    sessionStorage.setItem(key, JSON.stringify({ token, roomId, clientId }));
-                    if (getLiveLaunchToken()) {
-                        const clean = new URL(window.location.href);
-                        clean.hash = '';
-                        window.history.replaceState(window.history.state, '', clean.href);
+        let clientId = previousClientId;
+        function persist() {
+            try {
+                sessionStorage.setItem(key, JSON.stringify({ token, roomId, clientId, role, productsRequestId, recovered }));
+                return true;
+            } catch { return false; }
+        }
+        persist();
+        // 先交还罗盘的原生页签路由，避免页面初始化时丢掉商品页签。
+        try {
+            const clean = new URL(window.location.href);
+            clean.hash = role === 'products' ? 'product' : 'data';
+            window.history.replaceState(window.history.state, '', clean.href);
+        } catch {}
+        return {
+            role,
+            status(currentClientId) {
+                if (clientId !== currentClientId) {
+                    clientId = currentClientId;
+                    persist();
+                }
+                const ready = role === 'products'
+                    ? hasCurrentProductPreset() || Boolean(findProductTab())
+                    : hasCurrentCompassPreset() || Boolean(document.querySelector('[class*="topBtn--"] > [class*="config--"]'));
+                return { protocol: 2, token, roomId, role, previousClientId, ready };
+            },
+            onReply(reply) {
+                if (role === 'products') {
+                    const list = state.productCollection;
+                    if (!recovered && !reply.command && list.configurationReady && !list.awaitingInitial
+                        && Date.now() - list.lastReportObservedAt >= 90000 && !activeBatch && !state.pendingQueue.length
+                        && state.latestResponses.get('baseInfo')?.payload?.liveStatus === 2
+                        && window.location.hash === '#product' && !findMetricDialog()) {
+                        recovered = true;
+                        if (persist()) window.location.reload();
                     }
-                } catch {}
+                    return;
+                }
+                if (reply.openProducts !== true) return;
+                const requestId = reply.openProductsId || token;
+                if (productsRequestId === requestId) return;
+                productsRequestId = requestId;
+                persist();
+                try {
+                    const url = 'https://compass.jinritemai.com/screen/live/shop?live_room_id=' + roomId;
+                    GM_openInTab(url + '#w-assistant-products=' + token, { active: false, insert: true });
+                } catch {
+                    setProductPresetStatus('error', '无法打开商品页，请检查油猴授权');
+                }
             }
-            return {
-                token, roomId, previousClientId,
-                ready: hasCurrentCompassPreset() || Boolean(document.querySelector('[class*="topBtn--"] > [class*="config--"]'))
-            };
         };
     }
 
     function isActiveLivePage() {
-        return getLivePageRoomId(window.location.href) === roomId;
+        return !retired && getLivePageRoomId(window.location.href) === roomId;
     }
 
     // =========================================================================
     // 1. 系统配置与运行时状态
     // =========================================================================
     const CONFIG = {
-        version: '1.23.0',
+        version: '1.26.0',
         backendUrl: GM_getValue('backend_url', 'http://127.0.0.1:28888'),
         heartbeatIntervalMs: 3000,
         retryDelayMs: 1000,
@@ -385,6 +600,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             nextReportAt: 0,
             awaitingInitial: false,
             reportSequence: 0,
+            lastReportedId: '',
             lastReportObservedAt: 0,
             configurationReady: false,
             latestEnvelope: null
@@ -549,7 +765,11 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             const data = json.data;
             if (!data) return null;
             const rows = data.data_result ?? data.product_list ?? data.products;
-            if (!Array.isArray(rows) || rows.length === 0) return null;
+            if (!Array.isArray(rows)) return null;
+            if (!rows.length) {
+                const total = data.page_result?.total ?? data.page_result?.total_cnt ?? data.total_cnt;
+                if (!productsOnly || !(total === 0 || total === '0')) return null;
+            }
 
             const ratio = value => value === null ? null : Number(value.toFixed(6));
             const products = rows.map((row, index) => {
@@ -654,7 +874,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         { id: 'product', label: '讲解商品', path: '/live_screen/product_explain_detail', parse: CompassParser.parseProductExplainDetail },
         { id: 'comments', label: '互动评论', path: '/live_screen/professional/comment', parse: CompassParser.parseComments },
         { id: 'commentCluster', label: '评论聚类', path: '/live_screen/comment_cluster', parse: CompassParser.parseCommentCluster }
-    ];
+    ].filter(route => productsOnly ? ['productList', 'baseInfo'].includes(route.id) : !metricsOnly || route.id !== 'productList');
     const responsePreviewLimit = 12000;
 
     function processApiResponse(url, rawText, channel, readError = false) {
@@ -712,7 +932,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             };
             if (route.id === 'productList') {
                 handleProductListEnvelope(envelope);
-            } else {
+            } else if (!productsOnly) {
                 log(`[捕获成功] ${parsedPayload.eventType} | 房间: ${roomId}`);
                 enqueueEvent(envelope);
             }
@@ -734,7 +954,10 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
     ];
 
     function completeProductPayload(payload) {
-        if (!payload || !Array.isArray(payload.products) || payload.products.length === 0) return false;
+        if (!Array.isArray(payload?.products)) return false;
+        if (productsOnly && payload.sort?.field && (payload.sort.field !== 'pay_amt' || payload.sort.order !== 'desc')) {
+            return false;
+        }
         const selected = new Set(Array.isArray(payload.indexSelected) ? payload.indexSelected : []);
         return requiredProductFields.every(field => selected.has(field));
     }
@@ -758,6 +981,10 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             setProductPresetStatus('ready', '已启动  等待首次商品接口');
             return;
         }
+        if (productsOnly) {
+            setProductPresetStatus('ready', `实时回传 ${collection.reportSequence} 次`);
+            return;
+        }
         const minutes = Math.max(0, Math.ceil((collection.nextReportAt - Date.now()) / 60000));
         setProductPresetStatus('ready', `已回传 ${collection.reportSequence} 次  下次自动约 ${minutes} 分钟`);
     }
@@ -766,6 +993,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         const collection = state.productCollection;
         const now = Date.now();
         collection.reportSequence++;
+        collection.lastReportedId = envelope.eventId;
         collection.lastReportObservedAt = Date.parse(envelope.timestampIso);
         collection.awaitingInitial = false;
         while (collection.nextReportAt <= now) {
@@ -777,7 +1005,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             timestampIso: new Date(now).toISOString(),
             productDataObservedAtIso: envelope.timestampIso,
             productCollectionStartedAtIso: new Date(collection.startedAt).toISOString(),
-            productReportIntervalMinutes: 60,
+            productReportIntervalMinutes: productsOnly ? 0 : CONFIG.productReportIntervalMs / 60000,
             productReportSequence: collection.reportSequence,
             productReportTrigger: 'automatic'
         });
@@ -789,7 +1017,8 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         const collection = state.productCollection;
         const envelope = collection.latestEnvelope;
         if (!collection.active || !collection.configurationReady || !completeProductPayload(envelope)) return false;
-        if (!collection.awaitingInitial && Date.now() < collection.nextReportAt) return false;
+        if (collection.lastReportedId === envelope.eventId) return false;
+        if (!productsOnly && !collection.awaitingInitial && Date.now() < collection.nextReportAt) return false;
         publishProductReport(envelope);
         return true;
     }
@@ -805,8 +1034,41 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
     // 5. 消息队列与本地回传传输层 (GM_xmlhttpRequest)
     // =========================================================================
     let activeBatch = null;
+    let retryTimer;
+
+    function retireStream() {
+        if (retired) return;
+        const closeTab = launch && streamChannel && isActiveLivePage();
+        retired = true;
+        stopCommands?.();
+        clearInterval(heartbeatTimer);
+        clearTimeout(retryTimer);
+        if (captureScript) delete captureScript.dataset.sentinelCaptureReady;
+        state.pendingQueue.length = 0;
+        activeBatch = null;
+        streamChannel = null;
+        updateHud();
+        if (closeTab) window.close();
+    }
+
+    function canReport() {
+        return !launch || (streamChannel && streamChannel.url === localCommandUrl('/api/sentinel/commands/poll'));
+    }
+
+    function onStream(accepted, channel) {
+        if (accepted === false) {
+            retireStream();
+            return false;
+        }
+        if (!launch) return true;
+        streamChannel = accepted === true ? channel : null;
+        if (!streamChannel) return false;
+        flushPendingEvents();
+        return !retired;
+    }
 
     function enqueueEvent(event) {
+        if (retired) return;
         state.capturedCount++;
         state.pendingQueue.push(event);
 
@@ -824,23 +1086,29 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
 
         let settled = false;
         function finish(callback, value) {
-            if (settled) return;
+            if (settled || retired) return;
             settled = true;
             callback(value);
         }
 
         try {
+            const stream = streamChannel && { clientId: streamChannel.clientId, clientKey: streamChannel.clientKey };
             GM_xmlhttpRequest({
                 method: 'POST',
-                url: `${CONFIG.backendUrl}${endpoint}`,
+                url: stream ? new URL(endpoint, streamChannel.url).href : `${CONFIG.backendUrl}${endpoint}`,
+                ...(stream && { anonymous: true, redirect: 'error' }),
                 headers: {
                     'Content-Type': 'application/json'
                 },
-                data: JSON.stringify(data),
+                data: JSON.stringify(stream ? { ...data, stream } : data),
                 timeout: 4000,
                 onload: (response) => {
+                    if (settled || retired) return;
+                    let body;
+                    try { body = JSON.parse(response.responseText); } catch {}
+                    if (body?.streamAccepted === false) return retireStream();
                     if (response.status >= 200 && response.status < 300) {
-                        finish(onSuccess, response.responseText);
+                        finish(onSuccess, body);
                     } else {
                         finish(onError, new Error(`Server error: HTTP ${response.status}`));
                     }
@@ -855,7 +1123,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
     }
 
     function flushPendingEvents() {
-        if (!isActiveLivePage() || activeBatch || state.pendingQueue.length === 0) return;
+        if (!isActiveLivePage() || !canReport() || activeBatch || state.pendingQueue.length === 0) return;
         activeBatch = state.pendingQueue.splice(0, CONFIG.maxBatchSize);
         sendActiveBatch();
     }
@@ -883,6 +1151,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
     }
 
     function sendActiveBatch() {
+        if (retired || !activeBatch) return;
         const batch = activeBatch.filter(isFreshLiveEvent);
         if (!batch.length) {
             activeBatch = null;
@@ -890,7 +1159,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             return;
         }
         activeBatch = batch;
-        if (!isActiveLivePage()) {
+        if (!isActiveLivePage() || !canReport()) {
             state.pendingQueue.unshift(...batch);
             activeBatch = null;
             return;
@@ -909,9 +1178,9 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             (error) => {
                 state.connected = false;
                 updateHud();
-                log('回传本地总控失败:', error?.message || error);
+                log('回传本地总控失败:', error?.message || '请求失败');
                 // 保留整批事件和原有事件 ID，避免重试时丢数据或改变顺序。
-                setTimeout(sendActiveBatch, CONFIG.retryDelayMs);
+                retryTimer = setTimeout(sendActiveBatch, CONFIG.retryDelayMs);
             }
         );
     }
@@ -921,7 +1190,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             updateHud();
             return;
         }
-        if (state.heartbeatInFlight) return;
+        if (state.heartbeatInFlight || !canReport()) return;
 
         state.heartbeatInFlight = true;
         sendToBackend(
@@ -934,15 +1203,11 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
                 sentCount: state.sentCount,
                 timestampIso: new Date().toISOString()
             },
-            (responseText) => {
+            (response) => {
                 state.heartbeatInFlight = false;
-                let response = {};
-                try {
-                    response = JSON.parse(responseText || '{}');
-                } catch {}
                 state.connected = true;
                 state.lastHeartbeatTs = Date.now();
-                applyLiveDataCutoff(Date.parse(response.liveDataSinceIso));
+                applyLiveDataCutoff(Date.parse(response?.liveDataSinceIso));
                 updateHud();
             },
             () => {
@@ -953,7 +1218,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         );
     }
 
-    setInterval(sendHeartbeat, CONFIG.heartbeatIntervalMs);
+    const heartbeatTimer = setInterval(sendHeartbeat, CONFIG.heartbeatIntervalMs);
 
     // =========================================================================
     // 6. 页面网络响应监听
@@ -1092,6 +1357,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         processApiResponse(url, text, channel, readError);
     }, true);
 
+    let captureScript;
     function injectMainWorldHook() {
         const parent = document.head || document.documentElement;
         if (!parent) return false;
@@ -1102,7 +1368,8 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
             const post = window.postMessage.bind(window);
             const origin = window.location.origin;
             const getLivePageRoomId = ${getLivePageRoomId.toString()};
-            const canCapture = () => getLivePageRoomId(window.location.href) === ${JSON.stringify(roomId)};
+            const canCapture = () => script.dataset.sentinelCaptureReady === 'true'
+                && getLivePageRoomId(window.location.href) === ${JSON.stringify(roomId)};
             (${installNetworkHooks.toString()})(window, ${JSON.stringify(capturePaths)}, canCapture, (url, text, channel, readError) => {
                 post({ source: ${JSON.stringify(captureSource)}, url, text, channel, readError }, origin);
             });
@@ -1111,7 +1378,9 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
 
         try {
             parent.appendChild(script);
-            return script.dataset.sentinelCaptureReady === 'true';
+            if (script.dataset.sentinelCaptureReady !== 'true') return false;
+            captureScript = script;
+            return true;
         } finally {
             script.remove();
         }
@@ -1885,14 +2154,14 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
                             </div>
                             <p class="room" id="douyin-sentinel-room">{{ model.roomText }}</p>
                         </header>
-                        <div class="preset">
+                        <div class="preset" ${productsOnly ? 'hidden' : ''}>
                             <div>
                                 <strong>核心指标预设</strong>
                                 <span class="preset-status" id="douyin-sentinel-preset-status" role="status" :data-state="model.presetState">{{ model.presetMessage }}</span>
                             </div>
                             <el-button class="start" id="douyin-sentinel-start" type="primary" size="small" :loading="model.presetState === 'configuring'" :disabled="model.presetState === 'waiting'" @click="applyCompassPreset">{{ model.presetState === 'ready' ? '重新配置' : '开始采集' }}</el-button>
                         </div>
-                        <div class="preset">
+                        <div class="preset" ${metricsOnly ? 'hidden' : ''}>
                             <div>
                                 <strong>商品列表采集</strong>
                                 <span class="preset-status" id="douyin-sentinel-product-status" role="status" :data-state="model.productPresetState">{{ model.productPresetMessage }}</span>
@@ -2163,14 +2432,14 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
                     </div>
                     <p class="room" id="douyin-sentinel-room"></p>
                 </header>
-                <div class="preset">
+                <div class="preset" ${productsOnly ? 'hidden' : ''}>
                     <div>
                         <strong>核心指标预设</strong>
                         <span class="preset-status" id="douyin-sentinel-preset-status" role="status">等待开始</span>
                     </div>
                     <button class="start" id="douyin-sentinel-start" type="button">开始采集</button>
                 </div>
-                <div class="preset">
+                <div class="preset" ${metricsOnly ? 'hidden' : ''}>
                     <div>
                         <strong>商品列表采集</strong>
                         <span class="preset-status" id="douyin-sentinel-product-status" role="status">等待配置</span>
@@ -2218,8 +2487,8 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         }
 
         hud.toggle.addEventListener('click', () => setExpanded(hud.panel.hidden));
-        hud.start.addEventListener('click', applyCompassPreset);
-        hud.productStart.addEventListener('click', applyProductPreset);
+        if (!productsOnly) hud.start.addEventListener('click', applyCompassPreset);
+        if (!metricsOnly) hud.productStart.addEventListener('click', applyProductPreset);
         root.addEventListener('keydown', (event) => {
             if (event.key === 'Escape' && !hud.panel.hidden) {
                 event.stopPropagation();
@@ -2307,7 +2576,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
     }
 
     function compassCollectionStatus() {
-        const title = '直播罗盘';
+        const title = roleLabel || '直播罗盘';
         if (presetState === 'configuring' || presetState === 'waiting') {
             return { title, message: presetMessage, state: presetState === 'waiting' ? 'waiting' : 'running' };
         }
@@ -2419,6 +2688,9 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         if (products) {
             await applyProductPreset();
             if (!state.productCollection.configurationReady) throw new Error(productPresetMessage || '商品指标配置失败');
+            if (productsOnly) {
+                await waitForPreset(() => !state.productCollection.awaitingInitial, 20000, '等待商品数据超时，请重试');
+            }
             return { message: '已开启商品采集' };
         }
         await applyCompassPreset();
@@ -2426,13 +2698,13 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch }) => {
         return { message: '罗盘八项指标已就绪' };
     }
 
-    startCollectionCommands({
+    const stopCommands = startCollectionCommands({
         kind: 'compass', active: isActiveLivePage,
-        launch,
-        label: () => [state.shopName, `直播间 ${roomId}`].filter(Boolean).join(' '),
+        launch, onStream,
+        label: () => [state.shopName, `直播间 ${roomId}`, roleLabel].filter(Boolean).join(' '),
         handlers: {
-            'compass.metrics.start': () => startFromDashboard(false),
-            'compass.products.start': () => startFromDashboard(true)
+            ...(!productsOnly && { 'compass.metrics.start': () => startFromDashboard(false) }),
+            ...(!metricsOnly && { 'compass.products.start': () => startFromDashboard(true) })
         }
     });
 

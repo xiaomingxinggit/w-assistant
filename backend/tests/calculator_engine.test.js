@@ -26,6 +26,37 @@ test('deduplicates identical events using eventId', () => {
     assert.equal(duplicate.reason, 'duplicate event');
 });
 
+test('同一房间瞬时重复的核心样本只计一次，保留真实变化和后续同值采样', () => {
+    const calc = new MetricsCalculator();
+    const sample = (time, value = 5, roomId = '100') => calc.handleEvent({
+        roomId, eventId: roomId + '_' + time, timestampIso: new Date(1800000000000 + time).toISOString(),
+        eventType: 'CORE_METRICS', sourceChannel: time ? 'xhr' : 'fetch',
+        gmv_amount_yuan: 10, online_viewers_count: value
+    });
+    sample(0);
+    assert.equal(sample(22).skipped, true);
+    assert.equal(sample(45, 6).skipped, undefined);
+    assert.equal(sample(46, 6, '200').skipped, undefined);
+    assert.equal(sample(3045, 6).skipped, undefined);
+    assert.equal(sample(200, 4).skipped, true);
+    assert.equal(calc.rooms.get('100').metricHistory.length, 3);
+    assert.equal(calc.rooms.get('100').latestMetrics.online_viewers_count, 6);
+});
+
+test('商品页迟到的旧报表不会覆盖新报表，切换采集页后序号可重新开始', () => {
+    const calc = new MetricsCalculator();
+    const publish = (time, seq) => calc.handleEvent({
+        roomId: '42', eventType: 'PRODUCT_LIST', productReportSequence: seq,
+        productDataObservedAtIso: new Date(1800000000000 + time).toISOString(),
+        products: [{ productId: '3', productName: '款式' + time }]
+    });
+    publish(3000, 90);
+    publish(6000, 1);
+    assert.equal(publish(4000, 91).skipped, true);
+    assert.equal(publish(6000, 2).skipped, true);
+    assert.equal(calc.rooms.get('42').productList.collection.reportSequence, 1);
+});
+
 test('manages multiple rooms dynamically and calculates cross-room aggregates', () => {
     const calc = new MetricsCalculator();
 

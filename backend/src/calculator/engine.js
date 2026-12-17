@@ -8,6 +8,8 @@
  * 5. 全局聚合指标计算 (Cross-Room Aggregates)
  */
 
+const { isDeepStrictEqual } = require('node:util');
+
 function sanitizeText(value) {
     if (typeof value !== 'string') return value || '';
     // 替换 middle dots (U+00B7)，使用普通空格
@@ -21,6 +23,8 @@ class MetricsCalculator {
         this.processedEventIds = new Set();
         this.maxProcessedCache = options.maxProcessedCache || 5000;
         this.rooms = new Map(); // roomId -> RoomData
+        this.lastCoreSample = new WeakMap();
+        this.commentIds = new WeakMap();
     }
 
     /**
@@ -112,9 +116,22 @@ class MetricsCalculator {
         return room;
     }
 
-    /**
-     * 处理业务事件 (核心指标、基础信息、商品等)
-     */
+    _isRepeatedSample(room, event, observedAt) {
+        const time = Date.parse(observedAt);
+        if (event.eventType === 'PRODUCT_LIST') {
+            return time <= Date.parse(room.productList.collection.observedAtIso);
+        }
+        if (event.eventType !== 'CORE_METRICS' || !Number.isFinite(time)) return false;
+        // 同一响应经两条监听路径到达时，事件编号和传输时间会不同。
+        const { eventId, timestampIso, sourceChannel, pageUrl, shopName, ...values } = event;
+        const last = this.lastCoreSample.get(room);
+        if (last && (time < last.time || (time - last.time <= 250 && isDeepStrictEqual(last.values, values)))) {
+            return true;
+        }
+        this.lastCoreSample.set(room, { time, values });
+        return false;
+    }
+
     handleEvent(event) {
         if (!event) return null;
         if (event.eventId && this.isDuplicateEvent(event.eventId)) {
@@ -123,7 +140,11 @@ class MetricsCalculator {
 
         const roomId = event.roomId || 'unknown_room';
         const room = this.getOrCreateRoom(roomId, event.shopName);
-        const observedAt = event.productDataObservedAtIso || event.timestampIso || new Date().toISOString();
+        const observedAt = (event.eventType === 'PRODUCT_LIST' && event.productDataObservedAtIso)
+            || event.timestampIso || new Date().toISOString();
+        if (this._isRepeatedSample(room, event, observedAt)) {
+            return { skipped: true, reason: 'duplicate or stale sample' };
+        }
         if (!room.lastDataAt || Date.parse(observedAt) >= Date.parse(room.lastDataAt)) {
             room.lastDataAt = observedAt;
         }
@@ -307,17 +328,25 @@ class MetricsCalculator {
     }
 
     _applyComments(room, event) {
-        if (Array.isArray(event.comments) && event.comments.length > 0) {
-            const sanitizedComments = event.comments.map(c => ({
-                commentId: c.commentId,
-                userNickname: sanitizeText(c.userNickname),
-                content: sanitizeText(c.content),
-                timestampMs: c.timestampMs
-            }));
-            room.recentComments.unshift(...sanitizedComments);
-            if (room.recentComments.length > 50) {
-                room.recentComments = room.recentComments.slice(0, 50);
-            }
+        if (!Array.isArray(event.comments)) return;
+        const seen = this.commentIds.get(room) || new Set();
+        this.commentIds.set(room, seen);
+        const fresh = [];
+        for (const comment of event.comments) {
+            if (typeof comment?.content !== 'string') continue;
+            const content = sanitizeText(comment.content);
+            const commentId = String(comment.commentId ?? '');
+            if (!content || (commentId && seen.has(commentId))) continue;
+            if (commentId) seen.add(commentId);
+            if (seen.size > 500) seen.delete(seen.values().next().value);
+            fresh.push({
+                commentId, content, userNickname: sanitizeText(comment.userNickname),
+                timestampMs: Number(comment.timestampMs) || Date.now()
+            });
+        }
+        if (fresh.length) {
+            room.recentComments = fresh.reverse().concat(room.recentComments)
+                .sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 50);
         }
     }
 

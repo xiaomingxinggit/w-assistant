@@ -148,6 +148,7 @@ class TestElement extends EventTarget {
     }
 
     append(...children) {
+        for (const child of children) if (child instanceof TestElement) child.parentElement = this;
         this.children.push(...children);
     }
 
@@ -202,6 +203,10 @@ function startSentinel({
     pageFetch,
     nativePicker,
     commandRequest,
+    backendUrl,
+    observeRequest,
+    storage = new Map(),
+    navigationType = 'navigate',
     heartbeatResponses = [],
     deferHeartbeatResponses = false,
     frameworkResources
@@ -222,6 +227,7 @@ function startSentinel({
     const pageMessages = [];
     const windowListeners = new Map();
     const eventRequests = [];
+    const openedTabs = [];
     const heartbeatRequests = [];
     const queuedHeartbeatResponses = [...heartbeatResponses];
     const pendingHeartbeatReplies = [];
@@ -274,6 +280,8 @@ function startSentinel({
     const originalXhrSend = MockXhr.prototype.send;
     const pageWindow = {
         location,
+        history: { replaceState(_state, _title, href) { location.href = new URL(href, location).href; } },
+        performance: { getEntriesByType: () => [{ type: navigationType }] },
         EventTarget,
         XMLHttpRequest: MockXhr,
         fetch: pageFetch,
@@ -332,29 +340,40 @@ function startSentinel({
     };
 
     let collectionStatus = null;
-    script.runInNewContext({
+    const inject = () => script.runInNewContext({
         observeCollectionStatus(status) { collectionStatus = status; },
         window,
         unsafeWindow: unsafeWindowAvailable ? pageWindow : undefined,
         crypto,
         document,
         location,
+        sessionStorage: {
+            getItem: key => storage.get(key),
+            setItem: (key, value) => storage.set(key, value),
+            removeItem: key => storage.delete(key)
+        },
         XMLHttpRequest: MockXhr,
         URL,
         Date: TestDate,
         console,
-        setInterval: (callback, delay) => intervals.set(delay, callback),
+        setInterval(callback, delay) {
+            intervals.set(delay, callback);
+            return delay;
+        },
+        clearInterval: id => intervals.delete(id),
         setTimeout(callback, delay) {
             const id = ++nextTimeout;
             timeouts.set(id, { callback, due: now + delay });
             return id;
         },
         clearTimeout: id => timeouts.delete(id),
-        GM_getValue: (_key, fallback) => fallback,
+        GM_getValue: (key, fallback) => key === 'backend_url' ? backendUrl?.() ?? fallback : fallback,
+        GM_openInTab: (url, options) => openedTabs.push({ url, ...options }),
         ...(frameworkResources ? {
             GM_getResourceText: name => frameworkResources[name] || ''
         } : {}),
         GM_xmlhttpRequest(options) {
+            observeRequest?.(options);
             const { url, data, onload } = options;
             const route = new URL(url).pathname;
             if (route === '/api/sentinel/commands/poll') return commandRequest(options);
@@ -371,13 +390,15 @@ function startSentinel({
             const { events } = payload;
             eventRequests.push({
                 events,
-                reply(status = 200) {
-                    const response = { status: 'ok', received: events.length, applied: events.length };
+                stream: payload.stream,
+                reply(status = 200, extra = {}) {
+                    const response = { status: 'ok', received: events.length, applied: events.length, ...extra };
                     onload({ status, responseText: JSON.stringify(response) });
                 }
             });
         }
     });
+    inject();
     deliverPageMessages();
 
     const hud = document.getElementById('douyin-sentinel-hud');
@@ -389,10 +410,12 @@ function startSentinel({
     };
 
     return {
+        inject,
         pageWindow,
         element,
         get collectionStatus() { return collectionStatus; },
         eventRequests,
+        openedTabs,
         heartbeatRequests,
         get now() {
             return now;
@@ -574,7 +597,8 @@ function createProductPicker({
         '库存', '近5分钟商品点击次数', '曝光-成交转化率',
         '累计用户支付金额', '分钟最高用户支付金额', '未支付订单数'
     ],
-    initialSort = 'none'
+    initialSort = 'none',
+    active = false
 } = {}) {
     const otherLabels = [
         '库存', '近5分钟商品点击次数', '曝光-成交转化率',
@@ -582,7 +606,7 @@ function createProductPicker({
     ];
     let selected = new Set(initialSelection);
     let draft = new Set(selected);
-    let productSectionActive = false;
+    let productSectionActive = active;
     let modalOpen = false;
     let sortDirection = initialSort;
     const actions = [];
@@ -920,6 +944,152 @@ test('Start skips the native core metric dialog when the latest response already
     assert.deepEqual(nativePicker.actions, []);
 });
 
+test('repeated injection in one document installs a single collector, even after the launch marker is removed', async () => {
+    const storage = new Map();
+    const sentinel = startSentinel({
+        address: pageUrl + '#w-assistant-live=550716d3-299d-4bdb-975f-2884cb5e864f',
+        unsafeWindowAvailable: true, storage,
+        commandRequest({ onload }) {
+            onload({ status: 200, responseText: '{"streamAccepted":true}' });
+        }
+    });
+    sentinel.inject();
+    await sentinel.pollCommands();
+    sentinel.capture(presetMetricsResponse());
+    assert.equal(sentinel.responseBodyReads, 1);
+    assert.equal(sentinel.eventRequests.length, 1);
+    assert.equal(JSON.parse(storage.get('w-assistant:live:tab')).role, 'metrics');
+});
+
+test('a launched screen buffers responses until the poll authorizes both data and heartbeats', async () => {
+    let identity;
+    const sentinel = startSentinel({
+        address: pageUrl + '#w-assistant-live=550716d3-299d-4bdb-975f-2884cb5e864f',
+        commandRequest({ data, onload }) {
+            const { clientId, clientKey } = JSON.parse(data);
+            onload({ status: 200, responseText: identity ? '{"streamAccepted":true}' : '{}' });
+            identity = { clientId, clientKey };
+        }
+    });
+    sentinel.capture(presetMetricsResponse());
+    sentinel.heartbeat();
+    await sentinel.pollCommands();
+    sentinel.heartbeat();
+    assert.equal(sentinel.eventRequests.length, 0);
+    assert.equal(sentinel.heartbeatRequests.length, 0);
+    await sentinel.pollCommands();
+    sentinel.heartbeat();
+    assert.deepEqual(sentinel.eventRequests[0].stream, identity);
+    assert.deepEqual(sentinel.heartbeatRequests[0].stream, identity);
+    assert.equal(sentinel.eventRequests[0].events.length, 1);
+    for (const value of Object.values(identity)) {
+        assert.ok(!JSON.stringify(sentinel.eventRequests[0].events).includes(value));
+    }
+});
+
+test('a new backend must authorize its own channel before receiving buffered data', async () => {
+    const requests = [];
+    let backend = 'http://127.0.0.1:28888';
+    const sentinel = startSentinel({
+        address: pageUrl + '#w-assistant-live=550716d3-299d-4bdb-975f-2884cb5e864f',
+        backendUrl: () => backend,
+        observeRequest: request => requests.push(request),
+        commandRequest({ onload }) {
+            onload({ status: 200, responseText: '{"streamAccepted":true}' });
+        }
+    });
+    await sentinel.pollCommands();
+    sentinel.capture(presetMetricsResponse());
+    sentinel.eventRequests[0].reply(503);
+    backend = 'https://example.com';
+    sentinel.advanceTime(2000);
+    sentinel.heartbeat();
+    await sentinel.pollCommands();
+    backend = 'http://localhost:28889';
+    sentinel.heartbeat();
+    assert.equal(requests.length, 2);
+    await sentinel.pollCommands();
+    sentinel.heartbeat();
+    assert.equal(requests.length, 5);
+    assert.notEqual(sentinel.eventRequests[0].stream.clientKey, sentinel.eventRequests[1].stream.clientKey);
+    const { clientId, clientKey } = JSON.parse(requests[2].data);
+    for (const request of requests.slice(3)) {
+        assert.equal(new URL(request.url).origin, backend);
+        assert.equal(request.redirect, 'error');
+        assert.equal(request.anonymous, true);
+        assert.deepEqual(JSON.parse(request.data).stream, { clientId, clientKey });
+    }
+});
+
+for (const source of ['poll', 'heartbeat', 'events']) {
+    test('a revoked screen permanently stops capture, retries and polling after rejection by ' + source, async () => {
+        let polls = 0;
+        let closed = 0;
+        const sentinel = startSentinel({
+            address: pageUrl + '#w-assistant-live=550716d3-299d-4bdb-975f-2884cb5e864f',
+            commandRequest({ onload }) {
+                polls++;
+                onload({ status: 200, responseText: JSON.stringify({ streamAccepted: polls === 1, openProducts: polls > 1 }) });
+            },
+            heartbeatResponses: [{ streamAccepted: false }]
+        });
+        sentinel.pageWindow.close = () => closed++;
+        await sentinel.pollCommands();
+        sentinel.capture(presetMetricsResponse());
+        sentinel.capture(presetMetricsResponse());
+        if (source === 'events') sentinel.eventRequests[0].reply(200, { streamAccepted: false });
+        else sentinel.eventRequests[0].reply(503);
+        if (source === 'poll') await sentinel.pollCommands();
+        if (source === 'heartbeat') sentinel.heartbeat();
+        const reads = sentinel.responseBodyReads;
+        sentinel.advanceTime(10000);
+        sentinel.capture(presetMetricsResponse());
+        sentinel.heartbeat();
+        await sentinel.pollCommands();
+        assert.equal(sentinel.responseBodyReads, reads);
+        assert.equal(sentinel.eventRequests.length, 1);
+        assert.equal(sentinel.heartbeatRequests.length, source === 'heartbeat' ? 1 : 0);
+        assert.equal(polls, source === 'poll' ? 2 : 1);
+        assert.deepEqual(sentinel.openedTabs, []);
+        assert.equal(closed, 1);
+    });
+}
+
+test('the first rejected poll cannot close an unverified screen or open another one', async () => {
+    let closed = false;
+    const sentinel = startSentinel({
+        address: pageUrl + '#w-assistant-live=550716d3-299d-4bdb-975f-2884cb5e864f',
+        commandRequest({ onload }) {
+            onload({ status: 200, responseText: '{"streamAccepted":false,"openProducts":true}' });
+        }
+    });
+    sentinel.pageWindow.close = () => { closed = true; };
+    await sentinel.pollCommands();
+    sentinel.capture(presetMetricsResponse());
+    assert.equal(closed, false);
+    assert.deepEqual(sentinel.openedTabs, []);
+    assert.equal(sentinel.eventRequests.length, 0);
+});
+
+test('a manual screen keeps its original payload and cannot be closed by a rejection', async () => {
+    let closed = false;
+    const sentinel = startSentinel({ commandRequest({ onload }) {
+        onload({ status: 200, responseText: '{"streamAccepted":false}' });
+    } });
+    sentinel.pageWindow.close = () => { closed = true; };
+    sentinel.capture(presetMetricsResponse());
+    sentinel.heartbeat();
+    assert.equal(sentinel.eventRequests[0].stream, undefined);
+    assert.equal(sentinel.heartbeatRequests[0].stream, undefined);
+    await sentinel.pollCommands();
+    sentinel.eventRequests[0].reply();
+    sentinel.capture(presetMetricsResponse());
+    sentinel.heartbeat();
+    assert.equal(closed, false);
+    assert.equal(sentinel.eventRequests.length, 1);
+    assert.equal(sentinel.heartbeatRequests.length, 1);
+});
+
 test('a launched screen reports its own room and waits for a preset without exposing the token in events', async () => {
     const token = '550716d3-299d-4bdb-975f-2884cb5e864f';
     const polls = [];
@@ -927,19 +1097,198 @@ test('a launched screen reports its own room and waits for a preset without expo
         address: pageUrl + '#w-assistant-live=' + token,
         commandRequest(options) {
             polls.push(JSON.parse(options.data));
-            options.onload({ status: 200, responseText: '{"command":null}' });
+            options.onload({ status: 200, responseText: '{"streamAccepted":true,"command":null}' });
         }
     });
     await sentinel.pollCommands();
-    assert.deepEqual(polls[0].launch, { token, roomId, ready: false });
+    assert.deepEqual(polls[0].launch, { protocol: 2, token, roomId, role: 'metrics', ready: false });
+    assert.deepEqual(polls[0].actions, ['compass.metrics.start']);
+    assert.equal(sentinel.pageWindow.location.hash, '#data');
     sentinel.capture(presetMetricsResponse());
     assert.equal(sentinel.eventRequests[0].events[0].pageUrl, pageUrl);
     sentinel.navigate('#product');
     await sentinel.pollCommands();
-    assert.deepEqual(polls[1].launch, { token, roomId, ready: true });
+    assert.deepEqual(polls[1].launch, { protocol: 2, token, roomId, role: 'metrics', ready: true });
     sentinel.navigate(shopScreenUrl + '?live_room_id=' + otherRoomId);
     await sentinel.pollCommands();
     assert.equal(polls.length, 2);
+});
+
+test('the metrics tab opens one matching product tab per request even across a reload', async () => {
+    const token = '550716d3-299d-4bdb-975f-2884cb5e864f';
+    const storage = new Map();
+    const polls = [];
+    let openProducts = false;
+    let openProductsId = '100';
+    function commandRequest(options) {
+        polls.push(JSON.parse(options.data));
+        options.onload({ status: 200, responseText: JSON.stringify({ streamAccepted: true, openProducts, openProductsId }) });
+    }
+    const metrics = startSentinel({ address: pageUrl + '#w-assistant-live=' + token, commandRequest, storage });
+    await metrics.pollCommands();
+    assert.equal(metrics.openedTabs.length, 0);
+    openProducts = true;
+    await metrics.pollCommands();
+    await metrics.pollCommands();
+    assert.equal(metrics.openedTabs.length, 1);
+    assert.equal(metrics.openedTabs[0].url, pageUrl + '#w-assistant-products=' + token);
+    assert.equal(metrics.openedTabs[0].active, false);
+
+    const reloaded = startSentinel({ address: pageUrl + '#data', commandRequest, storage, navigationType: 'reload' });
+    await reloaded.pollCommands();
+    assert.equal(polls.at(-1).launch.previousClientId, polls[0].clientId);
+    assert.equal(reloaded.openedTabs.length, 0);
+    openProductsId = '200';
+    await reloaded.pollCommands();
+    assert.equal(reloaded.openedTabs.length, 1, 'a new dashboard request can retry after disconnect');
+});
+
+test('a delayed product tab request cannot open from a different room or a manual screen', async () => {
+    const token = '550716d3-299d-4bdb-975f-2884cb5e864f';
+    let reply;
+    function commandRequest({ onload }) { reply = () => onload({ status: 200, responseText: '{"openProducts":true}' }); }
+    const metrics = startSentinel({ address: pageUrl + '#w-assistant-live=' + token, commandRequest });
+    const pending = metrics.pollCommands();
+    metrics.navigate(shopScreenUrl + '?live_room_id=' + otherRoomId);
+    reply();
+    await pending;
+    assert.deepEqual(metrics.openedTabs, []);
+    const manual = startSentinel({ commandRequest });
+    const manualPending = manual.pollCommands();
+    reply();
+    await manualPending;
+    assert.deepEqual(manual.openedTabs, []);
+});
+
+test('product tabs stay on the product role across reload and never request a nested tab', async () => {
+    const token = '550716d3-299d-4bdb-975f-2884cb5e864f';
+    const storage = new Map();
+    const polls = [];
+    function commandRequest(options) {
+        polls.push(JSON.parse(options.data));
+        options.onload({ status: 200, responseText: '{"streamAccepted":true,"openProducts":true}' });
+    }
+    const products = startSentinel({ address: pageUrl + '#w-assistant-products=' + token, commandRequest, storage });
+    await products.pollCommands();
+    assert.deepEqual(polls[0].launch, { protocol: 2, token, roomId, role: 'products', ready: false });
+    assert.equal(products.pageWindow.location.hash, '#product');
+    const reloaded = startSentinel({
+        address: pageUrl + '#product', commandRequest, storage, navigationType: 'reload', nativePicker: createProductPicker()
+    });
+    await reloaded.pollCommands();
+    assert.deepEqual(polls[1].actions, ['compass.products.start']);
+    assert.deepEqual(polls[1].launch, {
+        protocol: 2, token, roomId, previousClientId: polls[0].clientId, role: 'products', ready: true
+    });
+    assert.notEqual(polls[1].clientId, polls[0].clientId);
+    assert.deepEqual(products.openedTabs, []);
+    assert.deepEqual(reloaded.openedTabs, []);
+    const manual = startSentinel({ address: pageUrl + '#product', commandRequest, storage });
+    await manual.pollCommands();
+    assert.equal(polls[2].launch, undefined);
+});
+
+function startProductMonitor(options = {}) {
+    const nativePicker = createProductPicker({ active: true });
+    const polls = [];
+    const products = startSentinel({
+        address: pageUrl + '#w-assistant-products=550716d3-299d-4bdb-975f-2884cb5e864f', nativePicker, ...options,
+        commandRequest(request) {
+            polls.push(JSON.parse(request.data));
+            const command = polls.length === 1 ? { id: 'products', action: 'compass.products.start' } : null;
+            request.onload({ status: 200, responseText: JSON.stringify({ streamAccepted: true, command, receiptAccepted: true }) });
+        }
+    });
+    return { products, polls, nativePicker };
+}
+
+test('two automated screens collect distinct streams and send each new configured product list immediately', async () => {
+    const metrics = startSentinel({
+        address: pageUrl + '#w-assistant-live=550716d3-299d-4bdb-975f-2884cb5e864f',
+        commandRequest({ onload }) {
+            onload({ status: 200, responseText: '{"streamAccepted":true}' });
+        }
+    });
+    await metrics.pollCommands();
+    const { products, polls, nativePicker } = startProductMonitor();
+    await products.pollCommands();
+    await waitForPreset(products, () => nativePicker.sortDirection === 'descending');
+    assert.deepEqual(nativePicker.selected.toSorted(), productPresetLabels.toSorted());
+    assert.equal(metrics.element('product-start').parentElement.hidden, true);
+    assert.equal(products.element('start').parentElement.hidden, true);
+    assert.equal(polls.length, 1, 'configuration waits for the first actual product response');
+    for (const tab of [metrics, products]) {
+        tab.capture(baseInfoResponse(), { requestUrl: baseInfoUrl });
+        tab.capture(presetMetricsResponse());
+        tab.capture(productExplainResponse(), { requestUrl: productExplainUrl });
+        tab.capture(productListResponse(), { requestUrl: productListUrl });
+        tab.eventRequests[0]?.reply();
+    }
+    await waitForPreset(products, () => polls[1]?.receipt?.status === 'succeeded');
+    assert.deepEqual(metrics.eventRequests.flatMap(req => req.events.map(event => event.eventType)),
+        ['ROOM_BASE_INFO', 'CORE_METRICS', 'EXPLAINING_PRODUCT']);
+    assert.equal(products.eventRequests.length, 1);
+    const [first] = products.eventRequests[0].events;
+    assert.equal(first.eventType, 'PRODUCT_LIST');
+    assert.equal(first.shopName, 'chikoku官方旗舰店');
+    assert.equal(first.productReportIntervalMinutes, 0);
+    assert.equal(first.productReportSequence, 1);
+    assert.equal(first.pageUrl, pageUrl);
+    products.openPanel();
+    products.element('product-start').dispatchEvent(new Event('click'));
+    products.advanceTime(3000);
+    const incomplete = JSON.parse(productListResponse(10000));
+    incomplete.data.data_head.pop();
+    products.capture(JSON.stringify(incomplete), { requestUrl: productListUrl });
+    products.capture(productListResponse(12345), { requestUrl: productListUrl.replace('is_asc=false', 'is_asc=true') });
+    assert.equal(products.eventRequests.length, 1, 'no cached replay on reconfigure or incomplete responses');
+    products.capture(productListResponse(150000), { requestUrl: productListUrl });
+    assert.equal(products.eventRequests.length, 2, 'no hourly delay');
+    const [second] = products.eventRequests[1].events;
+    assert.equal(second.productReportSequence, 2);
+    assert.equal(second.products[0].product_pay_amount_yuan, 1500);
+    assert.notEqual(second.eventId, first.eventId);
+});
+
+test('the product tab accepts an explicitly empty six-column list and ignores missing data', async () => {
+    const { products, polls } = startProductMonitor();
+    await products.pollCommands();
+    await waitForPreset(products, () => products.collectionStatus?.state === 'waiting');
+    const empty = JSON.parse(productListResponse());
+    empty.data.data_result = [];
+    products.capture(JSON.stringify(empty), { requestUrl: productListUrl });
+    assert.equal(products.eventRequests.length, 0, 'a nonzero total with empty rows is incomplete');
+    assert.equal(polls.length, 1, 'the dashboard does not show success for an incomplete response');
+    empty.data.page_result.total = 0;
+    products.capture(JSON.stringify(empty), { requestUrl: productListUrl });
+    await waitForPreset(products, () => polls[1]?.receipt?.status === 'succeeded');
+    assert.deepEqual(products.eventRequests[0].events[0].products, []);
+});
+
+test('a stalled live product tab reloads only once and waits for pending data to be acknowledged', async () => {
+    const storage = new Map();
+    let refreshes = 0;
+    async function collect(options) {
+        const { products, polls } = startProductMonitor({ storage, ...options });
+        products.pageWindow.location.reload = () => { refreshes++; };
+        products.capture(baseInfoResponse(), { requestUrl: baseInfoUrl });
+        products.capture(productListResponse(), { requestUrl: productListUrl });
+        await products.pollCommands();
+        await waitForPreset(products, () => polls[1]?.receipt?.status === 'succeeded');
+        products.advanceTime(90000);
+        await products.pollCommands();
+        return products;
+    }
+    const first = await collect();
+    assert.equal(refreshes, 0);
+    first.eventRequests[0].reply();
+    await first.pollCommands();
+    assert.equal(refreshes, 1);
+    assert.equal(first.eventRequests.length, 1, 'an idle tab must not resubmit the previous response');
+    const reloaded = await collect({ address: pageUrl + '#product', navigationType: 'reload' });
+    reloaded.eventRequests[0].reply();
+    await reloaded.pollCommands();
+    assert.equal(refreshes, 1, 'no repeated refreshes for this launch');
 });
 
 test('dashboard commands use the two Compass presets and report the native picker outcome', async () => {

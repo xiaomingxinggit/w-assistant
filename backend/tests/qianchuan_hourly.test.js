@@ -125,10 +125,11 @@ function fixture(t, options = {}) {
             press() { actions.push('press'); }
         };
         const sandbox = vm.createContext({
-            window, top: window, getComputedStyle, document, URL, AbortSignal, Request,
+            window, top: window, getComputedStyle, document, URL, AbortSignal, Request, Blob,
             MutationObserver: class { observe() {} },
             HTMLIFrameElement: class { set src(value) { this.address = value; } },
-            async fetch(request) {
+            async fetch(input, init) {
+                const request = new Request(input, init);
                 const { url } = request;
                 const payload = await request.json();
                 const day = payload.StartTime.slice(0, 10);

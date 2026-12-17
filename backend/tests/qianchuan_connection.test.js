@@ -319,16 +319,19 @@ test('only tracks same-frame report requests scoped to the current account and r
     };
     assert.equal((await record.replay({})).status, 200);
     let intercepted = false;
-    const legacyFetch = async (request, options) => {
-        intercepted = Boolean(options?.body);
-        const body = request instanceof Request ? await request.json() : null;
-        return Response.json(body);
+    const legacyFetch = async (input, options) => {
+        try { intercepted = !!JSON.parse(options?.body)?.DataSetKey; } catch {}
+        // The extension inspects the request before passing the original arguments to fetch.
+        new Request(input, options);
+        const request = new Request(input, options);
+        return Response.json(await request.json());
     };
     page.evaluate = async (fn, arg) => vm.runInNewContext('(' + fn + ')(arg)', {
-        arg, URL, Request, fetch: legacyFetch, location: new URL(page.url()), AbortSignal
+        arg, URL, Request, Blob, fetch: legacyFetch, location: new URL(page.url()), AbortSignal
     });
     const body = { DataSetKey: 'roi2_product_analysis' };
     const saved = await record.replay(body, 'roi2-material-analysis-associated-product');
+    assert.equal(saved.status, 200, 'extensions must be able to inspect the request without consuming the POST body');
     assert.equal(intercepted, false, 'the legacy userscript must not independently archive Web queries');
     assert.deepEqual(saved.response, body);
     page.url = () => origin + '/overall-prom?aavid=43';

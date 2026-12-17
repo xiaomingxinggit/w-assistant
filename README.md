@@ -1,13 +1,13 @@
 # w-assistant（抖音直播与千川数据助手）
 
-w-assistant 的桌面版和本机 Web 版都能通过 Playwright 扩展连接已登录的 Chrome，采集巨量千川数据和抖音电商罗盘行业榜单。总控通过油猴脚本监控多个直播间，并按日期和店铺归档千川素材、乘方计划和直播业绩。
+w-assistant 的桌面版和本机 Web 版都能通过 Playwright 扩展连接已登录的 Chrome，采集巨量千川数据和抖音电商罗盘行业榜单。直播监控由 Playwright 管理三个独立的 Chrome 窗口，并按日期和店铺归档千川素材、乘方计划和直播业绩。
 
 ---
 
 ## 总体架构与数据流向
 
 ```text
-电商罗盘大屏 → 罗盘哨兵采集多个直播间 → 本地总控 → 实时指标、商品数据、CSV 导出
+三个专用 Chrome → 每店直播页和商品页 → Playwright 监听响应 → 本地总控 → 实时指标、商品数据、CSV 导出
 桌面或 Web 总控 → Playwright 扩展 → 宿主机 Chrome 的千川页面 → 按日期和店铺归档
 桌面或 Web 总控 → Playwright 扩展 → 电商罗盘商品卡 → 女鞋行业榜单、历史预览与导出
 ```
@@ -21,7 +21,7 @@ w-assistant/
 ├── frontend/                       # 罗盘与千川油猴脚本
 │   ├── src/
 │   │   ├── douyin_sentinel.user.js # 油猴脚本主代码（含拦截器、解析器与 HUD）
-│   │   └── parser.js               # 核心协议解析与数据清洗模块
+│   │   └── parser.js               # 复用后端的罗盘数据解析器
 │   ├── tests/                      # 单元测试与真实 HAR 回放测试
 │   └── README.md                   # 哨兵安装与配置指南
 │
@@ -46,7 +46,7 @@ w-assistant/
 
 - Node.js 22.13 或更高版本，用于本地开发、测试和 SQLite 归档
 - 千川和行业榜单自动采集需要在日常使用的 Google Chrome 配置中安装 [Playwright 扩展](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)，登录抖店并确认有对应的千川或电商罗盘榜单权限
-- 直播监控使用 [Tampermonkey（油猴）](https://www.tampermonkey.net/)。Windows 三店并行监控需要在 Chrome、Edge 和 Firefox 各安装一份[本地脚本](frontend/src/douyin_sentinel.user.js)
+- 直播监控使用 Windows 版 Google Chrome，无需安装油猴或 Playwright 扩展。每家店首次使用需在自己的专用窗口完成登录。
 
 ---
 
@@ -111,32 +111,28 @@ npm install
 npm start
 ```
 
-### 5. 安装与更新油猴脚本
+### 5. 三店直播监控
 
-- 在线安装使用 GitHub `main` 分支的已发布脚本。打开链接后在 Tampermonkey 中确认安装。[安装已发布版本](https://raw.githubusercontent.com/xiaomingxinggit/w-assistant/main/frontend/src/douyin_sentinel.user.js)
-- 本地导入使用当前项目中的脚本。将文件内容完整复制到 Tampermonkey 的「添加新脚本」编辑器并保存。[本地脚本](frontend/src/douyin_sentinel.user.js)
-- 发布版本递增 `@version` 后，Tampermonkey 会按设置检查更新，也可以从管理面板手动检查。
+1. 打开「直播监控 → 监控设置」，确认 Chrome 01、02、03 对应的店铺。已有设置会自动保留。首次使用默认分别对应官方旗舰店、鞋类旗舰店、女鞋旗舰店。
+2. 点击「初始化三店」。按窗口标题在三个独立的 Chrome 中登录抖店并完成页面验证。总控进入罗盘，核对或切换到指定店铺。每家店确认成功后显示「已初始化」。
+3. 点击「一键启动」。总控在[罗盘直播概览](https://compass.jinritemai.com/shop/live-overview)查找本店的在播场次，未开播时等待。每家在播店铺默认使用两个标签，直播页配置八项指标，商品页配置六项指标并按累计用户支付金额倒序排列。两个页面都收到符合预设的数据后显示「已接入」。
+4. 再次启动会复用已连接的窗口。单店故障可单独重试。点击「全部关闭」只关闭这些专用窗口，保留各店登录资料。下次直接点击「一键启动」，登录过期时在对应窗口重新验证。
+5. 在「监控设置」可按需开启「随总控启动」、关闭「自动采集商品」，或指定大屏链接和房间号。变更目标会停止对应的监控，保存后重新启动即可。
 
-### 6. 罗盘监控和旧版千川操作
+「直播画面」测试区位于店铺监控下方。总控会在三家店各自的直播数据页打开罗盘播放器，并排显示画面和每家最近 50 条实时弹幕。默认静音，点击扬声器可单独听一路，点击放大可同时查看单店画面与弹幕，按 Esc 返回。往上翻阅时停止跟随，点「回到最新」恢复。
 
-#### 三个浏览器同时监控直播
+收起测试区或切到其他功能会释放预览连接，指标和弹幕继续采集。画面断开会自动重试，也可在单店卡片上点「重试」。预览取决于本场罗盘「打开直播」权限和浏览器的 WebRTC 支持。显示范围以罗盘返回的评论为准，时间缺失时显示本机接收时间。
 
-1. 在 Windows 宿主机的 Chrome、Edge、Firefox 中分别启用本项目的 v1.23.0 或更新版油猴脚本。使用各浏览器通常打开的用户配置登录罗盘，分别选好一家店，保持三家店不同。使用自定义端口时，请在三个脚本中分别设置相同的[本机总控地址](frontend/README.md#3-配置本地总控地址)。
-2. 在桌面版或本机 Web 版的「直播监控」点击「一键启动」。总控并行打开三个窗口，每个窗口只查找当前店铺正在直播的大屏。接入后自动配置八项指标，默认继续采集商品。也可以单独启动或重试某个浏览器。
-3. 首页没有明确的大屏入口、存在多个直播间或需要指定场次时，在「监控设置」里给对应浏览器粘贴罗盘大屏链接或房间号，保存后点击启动。换场时需更新房间号或清空输入恢复自动查找。
-4. 在「监控设置」开启「随总控启动」后，下次启动总控服务时自动执行。默认关闭。刷新页面不会重新打开窗口。只需要核心指标时，可在启动前关闭「自动采集商品」。
+登录资料由 Chrome 保存在 `%LOCALAPPDATA%\w-assistant\live-chrome` 下的各店专用目录里。请勿将资料目录上传或复制到其他店铺。旧版脚本打开的大屏无法写入新版总控。
 
-三个浏览器各自保留登录状态。监控期间请勿在同一浏览器内切换店铺。登录或验证过期时，在相应窗口手动完成后重试。程序不会代为登录、关闭其他窗口或转用默认浏览器。
-
-#### 手动操作
+### 6. 旧版千川采集（可选）
 
 千川油猴可独立向本机 Web 或桌面总控上传数据，无需配置 Playwright。保持总控运行，脚本的总控地址默认是 `http://127.0.0.1:28888`。上传成功后，已打开的「乘方商品」或「业绩汇总」会自动更新，手选的小时明细优先保留。
 
-- **直播罗盘** 打开带有有效 `live_room_id` 的电商罗盘大屏，展开「罗盘哨兵」，点击「开始采集」。可以单独点击「开始商品采集」启用商品列表采集。
 - **千川商品统计** 在「w-小助手 千川」的「商品统计」点击「一键采集三店」。推商品素材和乘方计划共用日期区间，默认采集截至归档日期的近 3 天。可点击「近3天」恢复默认区间，也可手动调整起止日期。采集完成后，可在总控按归档日期和店铺查看数据。
 - **千川直播业绩** 在油猴「直播业绩」选择月份并启动抓取。每家店的小时明细会自动同步到本机后台，也可在「文件暂存与结果」点击「同步到后台」补传。打开总控「业绩汇总」，最新统计区间的店铺明细会自动带入，选择排班表即可生成业绩表。[油猴脚本指南](frontend/README.md#5-直播业绩)
 
-桌面端和本机网页版也可以主动指挥油猴采集。安装 v1.21.0 或更高版本的油猴脚本，刷新已登录的罗盘大屏或千川页面，再打开总控右上角的「脚本控制」。选择目标页面和操作后发送，即可看到该页面的执行回执。启动千川任务时沿用目标页面当前的日期配置。从 v1.22.0 起，收起油猴面板后仍可在页面上查看罗盘采集和回传条数或千川采集进度。
+保留旧版千川脚本的用户可从「千川脚本」为已连接的千川页面发送操作。直播监控与此功能独立。
 
 ### 7. 飞书设置
 
@@ -159,6 +155,7 @@ node --test frontend/tests/*.test.js backend/tests/*.test.js
 ```powershell
 node --test backend/tests/collection_status.e2e.js backend/tests/qianchuan_script_sync.e2e.js backend/tests/qianchuan_log.e2e.js backend/tests/industry_flow.e2e.js backend/tests/notice_overlays.e2e.js
 node --test backend/tests/automation_pointer.e2e.js
+node --test backend/tests/browser_setup.e2e.js backend/tests/live_shop_settings.e2e.js backend/tests/live_compass.e2e.js backend/tests/managed_chrome.e2e.js backend/tests/live_chrome.e2e.js backend/tests/live_preview.e2e.js
 ```
 
 更多配置、测试和 Windows 打包说明见[油猴脚本指南](frontend/README.md)与[本地总控指南](backend/README.md)。

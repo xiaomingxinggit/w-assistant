@@ -1,6 +1,10 @@
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { win32: path } = require('node:path');
+const { PLAYWRIGHT_EXTENSION_ID } = require('./playwright-extension');
+
+const userscriptPath = '/douyin_sentinel.user.js';
+const playwrightUrl = `https://chromewebstore.google.com/detail/playwright-extension/${PLAYWRIGHT_EXTENSION_ID}`;
 
 const browsers = new Map([
     ['chrome', { name: 'Chrome', folder: 'Google\\Chrome\\Application', exe: 'chrome.exe', flag: '--new-window' }],
@@ -46,10 +50,15 @@ async function findBrowser({ folder, exe }) {
     }
 }
 
-async function openLiveBrowser(browser, roomId, token) {
-    if (process.platform !== 'win32') throw new Error('仅支持在 Windows 上打开直播浏览器');
+function selectBrowser(browser, action) {
+    if (process.platform !== 'win32') throw new Error(`仅支持在 Windows 上${action}`);
     const selected = browsers.get(browser);
     if (!selected) throw new Error('请选择支持的浏览器');
+    return selected;
+}
+
+async function openLiveBrowser(browser, roomId, token) {
+    const selected = selectBrowser(browser, '打开直播浏览器');
     if (typeof roomId !== 'string' || (roomId !== '' && !/^[1-9]\d{0,29}$/.test(roomId))) {
         throw new Error('直播间 ID 无效');
     }
@@ -57,10 +66,30 @@ async function openLiveBrowser(browser, roomId, token) {
         throw new Error('直播启动标识无效');
     }
 
+    const page = roomId ? `/screen/live/shop?live_room_id=${roomId}` : '/shop/live-overview';
+    const url = `https://compass.jinritemai.com${page}#w-assistant-live=${token}`;
+    return launchBrowser(selected, url);
+}
+
+async function openInstallPage(browser, kind, listening) {
+    const selected = selectBrowser(browser, '打开安装页面');
+    if (kind === 'userscript') {
+        const { address, port } = listening ?? {};
+        if (!['127.0.0.1', '::1'].includes(address) || !Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error('本机总控地址无效');
+        }
+        const host = address === '::1' ? '[::1]' : address;
+        return launchBrowser(selected, `http://${host}:${port}${userscriptPath}`);
+    }
+    if (kind === 'playwright' && (browser === 'chrome' || browser === 'edge')) {
+        return launchBrowser(selected, playwrightUrl);
+    }
+    throw new Error('该浏览器不支持此安装项');
+}
+
+async function launchBrowser(selected, url) {
     const file = await findBrowser(selected).catch(() => null);
     if (!file) throw new Error(`未找到 ${selected.name}，请先安装`);
-    const page = roomId ? `/screen/live/shop?live_room_id=${roomId}` : '/shop';
-    const url = `https://compass.jinritemai.com${page}#w-assistant-live=${token}`;
     try {
         const child = spawn(file, [selected.flag, url], { detached: true, stdio: 'ignore', shell: false });
         await new Promise((resolve, reject) => {
@@ -73,4 +102,10 @@ async function openLiveBrowser(browser, roomId, token) {
     }
 }
 
-module.exports = { openLiveBrowser };
+async function chromeExecutable() {
+    const file = await findBrowser(selectBrowser('chrome', '启动 Chrome')).catch(() => null);
+    if (!file) throw new Error('未找到 Google Chrome，请先安装');
+    return file;
+}
+
+module.exports = { chromeExecutable, openLiveBrowser, openInstallPage, userscriptPath };

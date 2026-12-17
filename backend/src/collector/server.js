@@ -2,7 +2,7 @@
  * 数据采集接收服务 (Collector Server)
  * 职责：
  * 1. 监听本地 127.0.0.1:28888 端口
- * 2. 接收来自多个油猴哨兵的 events 与 heartbeat
+ * 2. 管理三店 Chrome 监控并接收实时数据
  * 3. 驱动计算引擎与本地存储
  * 4. 提供 SSE (Server-Sent Events) 实时推送大屏数据
  * 5. 托管弹性大屏 Web UI 页面
@@ -19,19 +19,23 @@ const { FeishuSettings } = require('../storage/settings');
 const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qianchuan');
 const { localRequestOrigin, hasDashboardOrigin } = require('./local-request');
 const { handleFeishuSettings } = require('./settings');
-const { controlPath, pollPath, liveControlPath, discoveryPath, ScriptCommands, handleCommandRequest } = require('./commands');
-const { LiveMonitor } = require('./live-monitor');
+const { controlPath, pollPath, liveControlPath, previewPath, discoveryPath, ScriptCommands, handleCommandRequest } = require('./commands');
+const { ManagedLive } = require('./managed-live');
+const { openInstallPage, userscriptPath } = require('./live-browser');
+const { checkPlaywrightExtensions } = require('./playwright-extension');
 const { servePerformance } = require('../presentation/performance');
 const { BrowserOperations } = require('./browser-operations');
 const { IndustryTasks } = require('./industry/tasks');
 const { productBoards } = require('./industry/report');
 const { IndustryReports } = require('../storage/industry');
 const { CollectionTasks } = require('./qianchuan-browser/tasks');
-const { handleBrowserRequest } = require('./qianchuan-browser/routes');
+const { handleBrowserRequest, setupPath } = require('./qianchuan-browser/routes');
 const dashboardAssetTypes = new Map([
     ['/theme.css', 'text/css'],
     ['/live-monitor.css', 'text/css'],
     ['/live-monitor.js', 'text/javascript'],
+    ['/live-preview.css', 'text/css'],
+    ['/live-preview.js', 'text/javascript'],
     ['/settings.css', 'text/css'],
     ['/settings.js', 'text/javascript'],
     ['/verification.js', 'text/javascript'],
@@ -40,6 +44,10 @@ const dashboardAssetTypes = new Map([
     ['/industry.js', 'text/javascript'],
     ['/commands.js', 'text/javascript']
 ]);
+
+function withoutChat(snapshot) {
+    return { ...snapshot, rooms: snapshot.rooms.map(room => ({ ...room, recentComments: [] })) };
+}
 
 class CollectorServer {
     constructor(options = {}) {
@@ -50,7 +58,29 @@ class CollectorServer {
         this.settings = new FeishuSettings(options.settingsDir);
         if (options.browserCollection && ['127.0.0.1', 'localhost', '::1'].includes(this.host)) {
             const drivers = options.browserCollection;
-            this.liveMonitor = new LiveMonitor(options.settingsDir, drivers.openLiveBrowser);
+            if (drivers.openLiveBrowser) {
+                const { LiveMonitor } = require('./live-monitor');
+                this.liveMonitor = new LiveMonitor(options.settingsDir, drivers.openLiveBrowser);
+                const install = drivers.openInstallPage ?? openInstallPage;
+                this.browserSetup = {
+                    check: drivers.checkPlaywrightExtensions ?? checkPlaywrightExtensions,
+                    open: (browser, kind) => install(browser, kind, this.server.address())
+                };
+            } else {
+                this.liveMonitor = new ManagedLive(options.settingsDir, {
+                    drivers: drivers.liveChrome,
+                    emit: event => {
+                        if (this._applyEvent(event)) this.broadcastSnapshot();
+                    },
+                    release: roomId => {
+                        this.calculator.rooms.delete(roomId);
+                        this.sentinelLastSeen.delete(roomId);
+                        this.refreshRequest.targetRoomIds.delete(roomId);
+                        this.refreshRequest.acknowledgedRoomIds.delete(roomId);
+                        this.broadcastSnapshot();
+                    }
+                });
+            }
             this.browser = new BrowserOperations(options.settingsDir, drivers.connect);
             this.collection = new CollectionTasks(this.store, this.browser, drivers);
             this.industry = new IndustryTasks(new IndustryReports(this.store.dataDir), this.browser, drivers.collectRanking);
@@ -123,9 +153,9 @@ class CollectorServer {
         this.sseClients.clear();
         this.pendingArchives.clear();
 
-        const shutdown = this.browser?.shutdown();
+        const shutdown = Promise.allSettled([this.browser?.shutdown(), this.liveMonitor?.stop?.()]);
         const finalize = async () => {
-            if (shutdown) await shutdown;
+            if ((await shutdown).some(item => item.status === 'rejected')) console.warn('部分采集窗口未能正常关闭');
             this.store?.qianchuan?.close?.();
             this.store?.livePerformance?.close?.();
             this.industry?.reports.close();
@@ -146,6 +176,7 @@ class CollectorServer {
         }
         const snapshot = this.calculator.getDashboardSnapshot();
         const data = `data: ${JSON.stringify(snapshot)}\n\n`;
+        let publicData;
         let changes = '';
         if (this.liveMonitor) {
             const status = JSON.stringify(this.liveMonitor.view());
@@ -160,7 +191,8 @@ class CollectorServer {
         this.pendingArchives.clear();
         for (const [client, isDashboard] of this.sseClients) {
             try {
-                client.write(isDashboard ? data + changes : data);
+                if (!isDashboard) publicData ??= 'data: ' + JSON.stringify(withoutChat(snapshot)) + '\n\n';
+                client.write(isDashboard ? data + changes : publicData);
             } catch {
                 this.sseClients.delete(client);
             }
@@ -170,12 +202,14 @@ class CollectorServer {
     _handleRequest(req, res) {
         const url = new URL(req.url, 'http://127.0.0.1');
         const pathname = url.pathname;
-        if (pathname.startsWith('/api/settings/playwright') || pathname.startsWith('/api/qianchuan/collection') ||
+        if (pathname === userscriptPath) return this._serveUserscript(req, res);
+        if (pathname === setupPath && !this.browserSetup) return res.writeHead(404).end();
+        if (pathname === setupPath || pathname.startsWith('/api/settings/playwright') || pathname.startsWith('/api/qianchuan/collection') ||
             pathname.startsWith('/api/industry/')) {
             void handleBrowserRequest(req, res, pathname, this);
             return;
         }
-        if (pathname === controlPath || pathname === pollPath || pathname === liveControlPath || pathname === discoveryPath) {
+        if ([controlPath, pollPath, liveControlPath, previewPath, discoveryPath].includes(pathname)) {
             void handleCommandRequest(req, res, pathname, this.scriptCommands);
             return;
         }
@@ -241,6 +275,25 @@ class CollectorServer {
         }
     }
 
+    _serveUserscript(req, res) {
+        if (!this.browserSetup) return res.writeHead(404).end();
+        const origin = localRequestOrigin(req, userscriptPath);
+        const extension = /^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(req.headers.origin || '');
+        if (!origin || (!extension && !hasDashboardOrigin(req, origin))) return res.writeHead(403).end();
+        if (req.url !== userscriptPath) return res.writeHead(400).end();
+        if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end();
+        // 便携版在 resources 下保留与源码目录相同的 frontend/src 相对路径。
+        fs.readFile(path.join(__dirname, '../../../frontend/src', userscriptPath), (err, source) => {
+            if (err) return res.writeHead(404).end();
+            res.writeHead(200, {
+                'Content-Type': 'text/javascript; charset=utf-8',
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+                'Cross-Origin-Resource-Policy': 'same-origin'
+            }).end(source);
+        });
+    }
+
     _readJsonBody(req, callback) {
         let body = '';
         req.on('data', chunk => {
@@ -259,6 +312,19 @@ class CollectorServer {
         });
     }
 
+    _applyEvent(event) {
+        if (event?.sourceChannel === 'reconnect' || event?.sourceChannel === 'control_refresh') return false;
+        const observedAt = Date.parse((event?.eventType === 'PRODUCT_LIST' && event.productDataObservedAtIso) || event?.timestampIso);
+        if (!Number.isFinite(observedAt) || observedAt < this.liveDataSince) return false;
+        const result = this.calculator.handleEvent(event);
+        if (!result || result.skipped) return false;
+        this.sentinelLastSeen.set(result.roomId, result.lastHeartbeatTs);
+        if (event.eventType === 'CORE_METRICS' && this.refreshRequest.targetRoomIds.has(result.roomId)) {
+            this.refreshRequest.acknowledgedRoomIds.add(result.roomId);
+        }
+        return true;
+    }
+
     _handleEvents(req, res) {
         this._readJsonBody(req, (err, payload) => {
             if (err) {
@@ -267,26 +333,21 @@ class CollectorServer {
                 return;
             }
 
-            const events = Array.isArray(payload.events) ? payload.events : (payload ? [payload] : []);
+            const { stream, ...body } = payload || {};
+            const events = Array.isArray(body.events) ? body.events : (payload ? [body] : []);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            // 旧版本会在 HTTP 失败时无限重试，明确拒收并保持请求成功。
+            if (events.some(event => !this.scriptCommands.acceptsStream(stream, event?.roomId, event?.eventType ?? ''))) {
+                return res.end(JSON.stringify({ status: 'ok', received: events.length, applied: 0, streamAccepted: false }));
+            }
             let appliedCount = 0;
             this.calculator.checkTimeouts();
 
             for (const event of events) {
-                if (event?.sourceChannel === 'reconnect' || event?.sourceChannel === 'control_refresh') continue;
-                const observedAt = Date.parse(event?.productDataObservedAtIso || event?.timestampIso);
-                if (!Number.isFinite(observedAt) || observedAt < this.liveDataSince) continue;
-                const result = this.calculator.handleEvent(event);
-                if (result && !result.skipped) {
-                    appliedCount++;
-                    this.sentinelLastSeen.set(result.roomId, result.lastHeartbeatTs);
-                    if (event.eventType === 'CORE_METRICS' && this.refreshRequest.targetRoomIds.has(result.roomId)) {
-                        this.refreshRequest.acknowledgedRoomIds.add(result.roomId);
-                    }
-                }
+                if (this._applyEvent(event)) appliedCount++;
             }
 
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ status: 'ok', received: events.length, applied: appliedCount }));
+            res.end(JSON.stringify({ status: 'ok', received: events.length, applied: appliedCount, streamAccepted: true }));
 
             // 立即向大屏推流
             this.broadcastSnapshot();
@@ -303,6 +364,9 @@ class CollectorServer {
 
             res.writeHead(200, { 'Content-Type': 'application/json' });
             const roomId = heartbeat?.roomId ? String(heartbeat.roomId) : '';
+            if (!this.scriptCommands.acceptsStream(heartbeat?.stream, roomId)) {
+                return res.end(JSON.stringify({ status: 'ok', streamAccepted: false }));
+            }
             const now = Date.now();
             this.calculator.checkTimeouts(now);
             if (roomId) {
@@ -310,7 +374,7 @@ class CollectorServer {
                 this.calculator.handleHeartbeat(heartbeat);
             }
             res.end(JSON.stringify({
-                status: 'ok',
+                status: 'ok', streamAccepted: true,
                 serverInstanceId: this.serverInstanceId,
                 refreshRequestId: this.refreshRequest.targetRoomIds.has(roomId) ? this.refreshRequest.id : '',
                 liveDataSinceIso: new Date(this.liveDataSince).toISOString(),
@@ -372,8 +436,9 @@ class CollectorServer {
 
     _handleGetRooms(req, res) {
         const snapshot = this.calculator.getDashboardSnapshot();
+        const isDashboard = hasDashboardOrigin(req, localRequestOrigin(req, '/api/rooms'));
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(snapshot));
+        res.end(JSON.stringify(isDashboard ? snapshot : withoutChat(snapshot)));
     }
 
     _handleSseSubscribe(req, res) {
@@ -386,10 +451,9 @@ class CollectorServer {
 
         // 首次连接推送当前快照
         const snapshot = this.calculator.getDashboardSnapshot();
-        res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
-
         const origin = localRequestOrigin(req, '/api/stream/subscribe');
         const isDashboard = hasDashboardOrigin(req, origin);
+        res.write('data: ' + JSON.stringify(isDashboard ? snapshot : withoutChat(snapshot)) + '\n\n');
         this.sseClients.set(res, isDashboard);
         if (isDashboard && this.liveMonitor) {
             res.write('event: live:monitor\ndata: ' + JSON.stringify(this.liveMonitor.view()) + '\n\n');

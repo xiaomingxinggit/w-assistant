@@ -3,7 +3,7 @@
     const shift = (date, days) => new Date(Date.parse(date) + days*86400000).toISOString().slice(0,10);
     const dates = Array.from({length:7},(_,i) => shift(today,-i));
     const archives = new Map(dates.map(archive => [archive,{start:shift(archive,-2),end:archive,version:0}]));
-    const filter = {date:today, store:0, query:'', view:0, descending:true};
+    const filter = {date:today, store:-1, query:'', view:0, descending:true, detail:0, closed:false, selected:null};
     const views = ['总览','商品素材','乘方数据'];
     const boardNames = ['总榜','搜索榜','直播榜','商品卡榜','达人带货榜','短视频榜','实时爆品挖掘榜','退后购买榜','同行低退榜'];
     const periods = ['实时','近 1 天','近 7 天','近 30 天'];
@@ -20,118 +20,236 @@
         $('push').onclick = () => openSync(kind,scope,snapshot);
         collection.bind(kind,scope,done);
     }
-    function productData(shop, date = filter.date) {
-        const seed = +date.slice(-2) + shop*7 + (archives.get(date)?.version || 0);
-        return products.map(p => {
-            const spend = Math.round((1975-p.i*172) * (1-shop*.14) + ((seed*81 + p.i*331)%463));
-            const value = Math.round(spend*(2.6+((seed*23+p.i*193)%428)/100));
-            return {...p,spend,value,roi:(value/spend).toFixed(2),materials:9+(seed*71+p.i*13)%35,plans:1+(seed+p.i*5)%7};
+
+    const shopLabels = ['官方','鞋类','女鞋'];
+    const cuts = ['上脚实拍','冬季上新','穿搭合集','开箱','试穿对比','通勤穿搭','细节展示','室内实拍','新品试穿'];
+    const narrow = matchMedia('(max-width: 970px)');
+    let listed = [];
+    function productData(shop, date = filter.date, plans = false) {
+        const day = Math.floor(Date.parse(date)/86400000);
+        const version = archives.get(date)?.version || 0;
+        const count = plans ? 9 : 13+(day*(shop+2)+shop*3+version)%7;
+        return Array.from({length:count},(_,j)=>{
+            const p = products[(j+[0,3,6][shop])%products.length];
+            const material = String(728001512650124 + shop*17903 + j*2581);
+            const id = plans ? '85'+material.slice(2) : material;
+            const title = plans ? p.name+' 日常推广' : p.name+' '+(j<9?cuts[p.i]:'直播切片');
+            const spend = Math.round((plans ? 4320 : 2830) * (.97-shop*.14) * Math.pow(.79,j)
+                * (.90 + ((day*3+j*11+shop*5+version)%17)/100)*100)/100;
+            const value = Math.round(spend*(2.6+((day*23+j*193+shop*70)%428)/100));
+            return {p,name:title,id,shop,spend,value,roi:(value/spend).toFixed(2),plans:1+(p.i+shop+3)%5,
+                source:j>=9?'直播切片':(j+shop)%3===1?'达人授权':'自主上传',created:shift(date,-(j+2*shop+1)*3),
+                clock:String(10+(j*5+shop)%11)+':'+String((34+j*19+shop)%60).padStart(2,'0')};
         });
     }
+    const currency = value => value.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const activeShops = () => filter.store < 0 ? [0,1,2] : [filter.store];
     function scope() {
         const {start,end} = archives.get(filter.date);
-        return `${stores[filter.store]}  ${start} 至 ${end}  归档于 ${filter.date}`;
+        return `${stores[filter.store] || '全部店铺'}  ${start} 至 ${end}  归档于 ${filter.date}`;
+    }
+    function currentItems() {
+        return activeShops().flatMap(i=>productData(i,filter.date,filter.view===2))
+            .sort((a,b)=>b.spend-a.spend)
+            .filter(row=>[row.name,row.id,row.p.id].some(value=>value.includes(filter.query.trim())));
+    }
+    function shopFilters() {
+        const stats = [-1,0,1,2].map(shop=>{
+            const list = shop < 0 ? [0,1,2] : [shop];
+            const count = date => list.reduce((sum,i)=>sum+productData(i,date).length,0);
+            const n = count(filter.date);
+            const diff = n-count(shift(filter.date,-1));
+            return {shop,name:shopLabels[shop] || '全部',count:n,diff,delta:diff>0?'+'+diff:diff===0?'—':String(diff)};
+        });
+        $('workspaceTools').innerHTML = `<div class="shops">
+            <div class="shop-line"><span>店铺</span><span>素材</span><span>较昨日</span></div>
+            ${stats.map(s=>`<button class="shop-line" aria-pressed="${s.shop===filter.store}" title="${stores[s.shop] || '全部店铺'}" data-shop="${s.shop}">
+                <span>${s.name}</span><span>${s.count}</span><small class="${s.diff>0?'green':s.diff<0?'red':'muted'}">${s.delta}</small>
+            </button>`).join('')}</div>`;
+        $('shopSelect').innerHTML = stats.map(s=>`<option value="${s.shop}" ${s.shop===filter.store?'selected':''}>${s.name}  ${s.count}  ${s.delta}</option>`).join('');
+        function changeShop(shop) {
+            filter.store=Number(shop);
+            filter.selected=null;
+            shopFilters();
+            tableRows();
+        }
+        $('workspaceTools').querySelectorAll('button').forEach(b=>b.onclick=()=>changeShop(b.dataset.shop));
+        $('shopSelect').onchange=e=>changeShop(e.target.value);
     }
     function tableRows() {
-        const list = productData(filter.store).filter(p => (p.name+p.id).includes(filter.query.trim()))
-            .sort((a,b) => (a.spend-b.spend)*(filter.descending?-1:1));
-        $('qCount').textContent = `${list.length} 件商品`;
-        const dimension = [
-            ['商品','商品素材','乘方计划'],
-            ['商品素材','素材形式','在投素材'],
-            ['乘方计划','计划状态','目标 ROI']
-        ][filter.view];
-        $('qTable').innerHTML = `<thead><tr><th>${dimension[0]}</th><th class="num">${dimension[1]}</th><th class="num">${dimension[2]}</th>
-            <th class="num"><button id="orderSpend" class="blue">整体消耗 ${filter.descending?'↓':'↑'}</button></th><th class="num">成交金额</th><th class="num">支付 ROI</th>
-            <th></th></tr></thead><tbody>${list.map(p => {
-                const values = [
-                    [p.id,p.materials+' 条',p.plans+' 个'],
-                    [`主推素材  ${p.id}01`,p.i%2?'短视频':'商品卡',p.materials-3+' 条'],
-                    [`乘方计划  ${p.id}06`,`<span class="badge ${p.i===6?'amber':'green'}">${p.i===6?'已暂停':'投放中'}</span>`, '3.50']
-                ][filter.view];
-                return `<tr data-product="${p.i}"><td><button class="product-meta">${productMeta(p,values[0])}</button></td>
-                    <td class="num">${values[1]}</td><td class="num">${values[2]}</td>
-                    <td class="num"><b>${money(p.spend)}</b></td><td class="num">${money(p.value)}</td><td class="num green">${p.roi}</td>
-                    <td class="num"><button class="text-btn">查看详情${icon('right',14)}</button></td></tr>`;
-            }).join('') || '<tr><td colspan="7" class="muted">没有匹配的商品</td></tr>'}</tbody>`;
-        $('orderSpend').onclick = () => { filter.descending=!filter.descending; tableRows(); };
-        $('qTable').querySelectorAll('[data-product]').forEach(row => row.onclick = () => {
-            productPanel(list.find(p=>p.i===+row.dataset.product));
+        const all = currentItems();
+        const plans = filter.view===2;
+        const visible = filter.view===0 ? all.slice(0,5) : all;
+        listed = filter.descending ? visible : [...visible].reverse();
+        if (!listed.some(r=>r.id===filter.selected)) filter.selected=listed[0]?.id;
+        const total = listed.reduce((s,r)=>s+r.spend,0);
+        const sort = filter.descending?'descending':'ascending';
+        $('qTable').innerHTML = `<thead><tr><th></th><th>${plans?'乘方计划':'商品素材'}</th><th>店铺</th>
+            <th>${plans?'关联商品':'来源 / 创建时间'}</th>
+            <th class="num" aria-sort="${sort}"><button id="orderSpend">整体消耗（元）${icon(filter.descending?'down':'up',14)}</button></th>
+            </tr></thead><tbody>${listed.map((r,i)=>`<tr data-product="${r.id}" aria-selected="${filter.selected===r.id}">
+                <td>${filter.descending?i+1:listed.length-i}</td>
+                <td><button class="product-meta" title="${r.name}">${productMeta({...r.p,name:r.name},r.id)}</button></td>
+                <td>${shopLabels[r.shop]}</td>
+                <td>${plans?'1 件':`${r.source}<small>${r.created}</small>`}</td>
+                <td class="num">${currency(r.spend)}</td></tr>`).join('') ||
+            '<tr><td colspan="5" class="empty-list">没有匹配的记录</td></tr>'}</tbody>`;
+        $('qCount').innerHTML = `<span>${filter.view===0&&listed.length?'消耗前 '+listed.length+' 条':'共 '+listed.length+' 条'}</span>
+            <span>合计　<b>¥${currency(total)}</b></span>`;
+        $('orderSpend').onclick = () => { filter.descending = !filter.descending; tableRows(); };
+        $('qTable').querySelectorAll('[data-product]').forEach((row,i)=>{
+            row.onclick=()=>{
+                row.querySelector('button').focus({preventScroll:true});
+                inspect(i,true);
+            };
+            row.onkeydown=e=>{
+                if (!['ArrowUp','ArrowDown'].includes(e.key)) return;
+                e.preventDefault();
+                const next = i+(e.key==='ArrowUp'?-1:1);
+                if (listed[next]) {
+                    inspect(next,true);
+                    if(!narrow.matches) $('qTable').querySelectorAll('.product-meta')[next].focus();
+                }
+            };
         });
-        $('archiveExport').onclick = () => download(`乘方商品_${filter.date}.json`,JSON.stringify({
-            shop:stores[filter.store], archive:filter.date,...archives.get(filter.date),products:list
+        $('archiveExport').onclick = () => download(`${views[filter.view]}_${filter.date}.json`,JSON.stringify({
+            shop:stores[filter.store]||'全部店铺',archive:filter.date,...archives.get(filter.date),rows:listed
         },null,2));
+        $('push').onclick = () => openSync('products',views[filter.view]+'  '+scope(),{items:listed,category:plans?'乘方计划':'商品素材'});
+        $('push').disabled = $('archiveExport').disabled = !listed.length;
+        $('showDetails').disabled = !listed.length;
+        inspect(listed.findIndex(r=>r.id===filter.selected));
     }
-    function productPanel(p,tab=0) {
-        const {start,end} = archives.get(filter.date);
+    function details(r,tab) {
+        const {start,end}=archives.get(filter.date);
+        const days = Math.round((Date.parse(end)-Date.parse(start))/86400000)+1;
+        const buckets = Math.min(30,days);
         const audience = ['精致妈妈','资深中产','新锐白领','小镇青年','都市蓝领','Z 世代','小镇中老年','都市银发'];
         const share = [24,21,19,13,9,6,5,3];
-        const days = (Date.parse(end)-Date.parse(start))/86400000+1;
-        const buckets = Math.min(30,days);
-        const rows = tab === 0 ? Array.from({length:buckets},(_,i) => {
-            const first = Math.floor(i*days/buckets), last = Math.floor((i+1)*days/buckets)-1;
-            const weight = n => n*(n+2*buckets-1);
-            const share = weight(i+1)/weight(buckets);
-            const before = weight(i)/weight(buckets);
-            const part = total => money(Math.round(total*share)-Math.round(total*before));
-            return [first===last ? shift(start,first) : shift(start,first)+' 至 '+shift(start,last), (share-before)*100,part(p.spend),part(p.value)];
-        }) : audience.map((label,i) => [label,share[(i+p.i)%8],share[(i+p.i)%8]+'%']);
-        modal(p.name,`<div class="stack">
-            <div class="item-head between"><div class="product-meta">${productMeta(p,stores[filter.store])}</div><strong>${money(p.spend)}</strong></div>
-            <div class="between"><div id="pTabs" class="seg">${segmented(['消耗与成交','八大人群','关联计划'],tab)}</div>
-                <span class="small muted">${p.materials} 条素材　${p.plans} 个计划</span></div>
-            <div class="table-scroll"><table><thead><tr>${(tab===2 ? ['计划','消耗','目标 ROI'] : tab ? ['人群','分布','占比'] : ['日期','消耗占比','消耗','成交金额']).map(h=>`<th>${h}</th>`).join('')}</tr></thead>
-            <tbody>${tab===2 ? Array.from({length:p.plans},(_,i)=>`<tr><td>${p.name} 计划 ${i+1}</td><td>${money(p.spend/p.plans)}</td><td>3.50</td></tr>`).join('') :
-                rows.map(([name,v,...rest]) => `<tr><td>${name}</td><td><div class="meter"><i style="width:${v}%"></i></div></td>${rest.map(k=>`<td>${k}</td>`).join('')}</tr>`).join('')}
-            </tbody></table></div></div>`);
-        $('pTabs').querySelectorAll('button').forEach((button,i)=>button.onclick = () => productPanel(p,i));
+        const weights=Array.from({length:buckets},(_,i)=>[24,41,35,17,33,26,18][(i+r.p.i)%7]);
+        const sum = weights.reduce((a,b)=>a+b);
+        const dates=weights.map((w,i)=>{
+            const first=Math.floor(i*days/buckets);
+            const last=Math.floor((i+1)*days/buckets)-1;
+            const label=shift(start,first).slice(5).replace('-','/')+(last>first?'–'+shift(start,last).slice(5).replace('-','/'):'');
+            const before=weights.slice(0,i).reduce((a,b)=>a+b,0);
+            const amount=total=>(Math.round(total*100*(before+w)/sum)-Math.round(total*100*before/sum))/100;
+            return {label,spend:amount(r.spend),value:amount(r.value)};
+        });
+        if (tab===0) return `<div class="daily"><div><span>日期</span><span>消耗（元）</span><span>成交（元）</span></div>
+            ${dates.map(d=>`<div><span>${d.label}</span><span>${currency(d.spend)}</span><span>${currency(d.value)}</span></div>`).join('')}</div>`;
+        if(tab===1) return `<div class="audience">${audience.map((name,i)=>{
+            const v=share[(i+r.p.i)%8];
+            return `<div><span>${name}</span><i><b style="width:${v*100/24}%"></b></i><span>${v}%</span></div>`;
+        }).join('')}</div>`;
+        return `<div class="plan-list">${Array.from({length:r.plans},(_,i)=>`<div><span>${r.p.name} ${['日常推广','大促','搜索','直播间','新品'][i]}</span><small>目标 ROI 3.50</small></div>`).join('')}</div>`;
     }
-    function bindProducts() {
-        connect('products',scope(),({start,end,archive}) => {
-            archives.set(archive,{start,end,version:(archives.get(archive)?.version||0)+1});
-            filter.date = archive;
-            if (ui.current()==='products') window.productsPage();
-        }, {items:productData(filter.store)});
+    function inspect(index, reveal=false) {
+        const r=listed[index];
+        const panel=$('inspector');
+        if(reveal) filter.closed=false;
+        panel.hidden=!r||filter.closed||narrow.matches;
+        if(panel.hidden) panel.replaceChildren();
+        $('showDetails').setAttribute('aria-pressed',!panel.hidden);
+        if(!r) return;
+        filter.selected=r.id;
+        $('qTable').querySelectorAll('tr[data-product]').forEach(row=>row.setAttribute('aria-selected',row.dataset.product===r.id && !filter.closed));
+        if(panel.hidden && !reveal) return;
+        const title=filter.view===2?'计划详情':'素材详情';
+        const body=`<div class="inspect-body">
+            <div class="product-shot">${ui.photo(r.p.i)}<div><h3>${r.p.name}</h3><span>${stores[r.shop]}</span>
+                <button id="copyID" title="复制商品 ID">${r.p.id} ${icon('copy',13)}</button></div></div>
+            <dl class="facts">
+                <div><dt>${filter.view===2?'投放状态':'素材来源'}</dt><dd>${filter.view===2?'投放中':r.source}</dd></div>
+                <div><dt>创建时间</dt><dd>${r.created}  ${r.clock}</dd></div>
+                <div><dt>整体消耗</dt><dd>¥${currency(r.spend)}</dd></div>
+                <div><dt>成交金额</dt><dd>¥${currency(r.value)}</dd></div>
+                <div><dt>支付 ROI</dt><dd>${r.roi}</dd></div>
+            </dl>
+            <div class="line-tabs" id="pTabs">${segmented(['消耗与成交','八大人群','关联计划'],filter.detail)}</div>
+            <div id="analysis">${details(r,filter.detail)}</div>
+        </div>`;
+        if(narrow.matches) modal(title,body);
+        else {
+            panel.innerHTML=`<div class="inspect-head"><h2>${title}</h2><div class="actions">
+                <button class="plain" id="prevItem" title="上一条" aria-label="上一条" ${index===0?'disabled':''}>${icon('up',16)}</button>
+                <button class="plain" id="nextItem" title="下一条" aria-label="下一条" ${index===listed.length-1?'disabled':''}>${icon('down',16)}</button>
+                <button class="plain" id="closePanel" title="关闭详情" aria-label="关闭详情">${icon('close',16)}</button>
+            </div></div>${body}`;
+            $('closePanel').onclick=()=>{ filter.closed=true; inspect(index); };
+            const move = delta=>{
+                inspect(index+delta);
+                $('qTable').querySelector('[aria-selected=true]').scrollIntoView({block:'nearest'});
+            };
+            $('prevItem').onclick=()=>move(-1);
+            $('nextItem').onclick=()=>move(1);
+        }
+        $('copyID').onclick=async()=>{
+            try { await navigator.clipboard.writeText(r.p.id); ui.toast('已复制商品 ID'); }
+            catch { const selection=getSelection(); selection.selectAllChildren($('copyID')); }
+        };
+        $('pTabs').querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{
+            filter.detail=i;
+            chooseTab('pTabs',i);
+            $('analysis').innerHTML=details(r,i);
+        });
+    }
+    function chooseTab(id,i) {
+        $(id).querySelectorAll('button').forEach((btn,j)=>{
+            btn.classList.toggle('active',j===i);
+            btn.setAttribute('aria-pressed',j===i);
+        });
     }
     window.findProduct = id => {
-        filter.query=id;
-        filter.view=0;
+        Object.assign(filter,{query:id,view:1,store:-1,closed:false,detail:0});
         location.hash='products';
     };
+    narrow.addEventListener('change',()=>{
+        if(!$('qTable')) return;
+        if($('dialog').open && $('dialog').querySelector('#pTabs')) ui.closeModal();
+        tableRows();
+    });
     window.productsPage = () => {
-        const allDates = [...archives.keys()].sort().reverse();
-        $('page').innerHTML = `${toolbar('乘方商品','products')}
-        <div class="shop-grid">${stores.map((s,i)=>{
-            const n = productData(i).reduce((sum,p)=>sum+p.materials,0);
-            const diff = n-productData(i,shift(filter.date,-1)).reduce((sum,p)=>sum+p.materials,0);
-            return `<button class="glass shop ${i===filter.store?'chosen':''}" aria-pressed="${i===filter.store}">
-                <div class="between"><span>${s}</span>${icon(i===filter.store?'check':'store',19)}</div>
-                <div class="row"><strong>${n}</strong><span class="muted">条素材</span><span class="${diff>0?'green':'amber'}">较昨日 ${diff>0?'+':''}${diff}</span></div></button>`;
-        }).join('')}</div>
-        <section class="glass report">
-            <div class="between report-tools"><div class="seg" id="qTabs">${segmented(views,filter.view)}</div>
-            <div class="actions">
-                <select id="archive" aria-label="归档日期">${options(allDates,allDates.indexOf(filter.date))}</select>
-                <label class="search">${icon('search',16)}<input type="search" id="qSearch" placeholder="搜索商品名称或 ID" value="${esc(filter.query)}"></label>
-                <button class="btn icon" id="archiveExport" aria-label="导出归档 JSON" title="导出归档 JSON">${icon('download',16)}</button>
-            </div></div>
-            <div class="between muted small report-meta"><span id="qCount"></span>
-            <span>采集区间　${archives.get(filter.date).start} 至 ${archives.get(filter.date).end}</span></div>
-            <div class="table-scroll"><table id="qTable"></table></div>
-        </section>`;
-        document.querySelectorAll('.shop').forEach((btn,i) => btn.onclick = () => { filter.store=i; window.productsPage(); });
-        $('qTabs').querySelectorAll('button').forEach((btn,i) => btn.onclick = () => {
+        const allDates=[...archives.keys()].sort().reverse();
+        const {start,end}=archives.get(filter.date);
+        $('page').innerHTML=`${toolbar('乘方商品','products')}
+            <div class="ledger">
+            <div class="ledger-list">
+                <div class="ledger-top">
+                    <div id="qTabs" class="line-tabs">${segmented(views,filter.view)}</div>
+                    <div class="actions"><label class="search">${icon('search',15)}<input type="search" id="qSearch" aria-label="搜索名称或 ID" placeholder="搜索名称或 ID" value="${esc(filter.query)}"></label>
+                    <button class="plain" id="showDetails" title="切换详情" aria-label="切换详情">${icon('panel',17)}</button></div>
+                </div>
+                <div class="ledger-filters">
+                    <select id="shopSelect" aria-label="店铺"></select>
+                    <label class="archive">${icon('calendar',15)}<span>归档</span><select id="archive" aria-label="归档日期">${options(allDates,allDates.indexOf(filter.date))}</select></label>
+                    <span class="date-range">采集区间　${start.slice(5).replace('-','/')} – ${end.slice(5).replace('-','/')}</span>
+                    <button id="archiveExport" class="text-btn" title="导出归档 JSON">${icon('download',15)}导出</button>
+                </div>
+                <div class="table-scroll"><table id="qTable"></table></div>
+                <div id="qCount"></div>
+            </div>
+            <aside id="inspector"></aside>
+            </div>`;
+        shopFilters();
+        $('showDetails').onclick=()=>{
+            filter.closed=!filter.closed;
+            inspect(listed.findIndex(r=>r.id===filter.selected),narrow.matches);
+        };
+        $('qTabs').querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{
             filter.view=i;
-            $('qTabs').querySelectorAll('button').forEach((b,n) => {
-                b.classList.toggle('active',n===i);
-                b.setAttribute('aria-pressed',n===i);
-            });
+            filter.selected=null;
+            chooseTab('qTabs',i);
             tableRows();
         });
         $('archive').onchange = () => { filter.date=allDates[+$('archive').value]; window.productsPage(); };
         $('qSearch').oninput = () => { filter.query=$('qSearch').value; tableRows(); };
+        collection.bind('products',scope(),({start,end,archive})=>{
+            archives.set(archive,{start,end,version:(archives.get(archive)?.version||0)+1});
+            filter.date=archive;
+            if(ui.current()==='products') window.productsPage();
+        });
         tableRows();
-        bindProducts();
     };
     const boardKey = () => rank.merchant ? 'merchant' : rank.board;
     function boardInfo() {

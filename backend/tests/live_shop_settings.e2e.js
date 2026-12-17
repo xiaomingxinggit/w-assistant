@@ -1,0 +1,70 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require('playwright-core');
+const { CollectorServer } = require('../src/collector/server');
+
+test('总控分配店铺、阻止重复，重开后保留选择并能恢复手动房间或当前店铺', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-shops-'));
+    const opened = [];
+    const server = new CollectorServer({ port: 0, dataDir: dir, settingsDir: dir, browserCollection: true });
+    const shops = { chrome: 'chikoku官方旗舰店', edge: 'chikoku鞋类旗舰店', firefox: 'chikoku女鞋旗舰店' };
+    await server.liveMonitor.save({ shops, autoStart: false, products: true, rooms: { chrome: '', edge: '', firefox: '' } });
+    server.liveMonitor.start = async id => { opened.push(id); };
+    t.after(async () => {
+        await new Promise(resolve => server.stop(resolve));
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const { port } = await new Promise((resolve, reject) => server.start((err, data) => err ? reject(err) : resolve(data)));
+    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1060, height: 720 } });
+    page.setDefaultTimeout(6500);
+    await page.goto('http://127.0.0.1:' + port);
+    const dialog = page.getByRole('dialog', { name: '监控设置' });
+    const select = name => dialog.getByRole('combobox', { name: name + ' 店铺' });
+    const settings = page.getByRole('button', { name: '监控设置', exact: true });
+    const save = dialog.getByRole('button', { name: '保存' });
+    await settings.click();
+    await dialog.getByRole('group', { name: '指定店铺' }).waitFor();
+    assert.equal(await select('Chrome 01').inputValue(), shops.chrome);
+    await select('Chrome 02').selectOption({ label: shops.chrome });
+    await dialog.getByRole('alert').filter({ hasText: /同一|重复/ }).waitFor();
+    assert.equal(await save.isDisabled(), true);
+    await select('Chrome 02').selectOption({ label: shops.edge });
+    await select('Chrome 03').selectOption({ label: shops.firefox });
+    await save.click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(server.liveMonitor.view().config.shops, shops);
+    assert.equal(opened.length, 0);
+    await page.reload();
+    const edge = page.locator('[data-browser="edge"] .browser-target');
+    await edge.filter({ hasText: shops.edge }).waitFor();
+    await edge.click();
+    assert.equal(await select('Chrome 02').evaluate(el => document.activeElement === el), true);
+    assert.equal(await select('Chrome 03').inputValue(), shops.firefox);
+    assert.equal(await dialog.getByRole('switch', { name: '自动采集商品' }).isChecked(), true);
+    await page.setViewportSize({ width: 375, height: 620 });
+    await select('Chrome 02').selectOption({ label: '大屏链接或房间号' });
+    await dialog.getByRole('textbox', { name: 'Chrome 02 大屏链接或房间号' }).fill('1234567890123456789');
+    await select('Chrome 03').selectOption({ label: '当前登录店铺' });
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await save.click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(server.liveMonitor.view().config.shops, { chrome: shops.chrome, edge: '', firefox: '' });
+    assert.equal(server.liveMonitor.view().config.rooms.edge, '1234567890123456789');
+    await settings.click();
+    assert.equal(await dialog.getByRole('textbox', { name: 'Chrome 02 大屏链接或房间号' }).inputValue(), '1234567890123456789');
+    await select('Chrome 02').selectOption({ label: shops.edge });
+    await save.click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(server.liveMonitor.view().config.rooms.edge, '');
+    assert.equal(server.liveMonitor.view().config.shops.edge, shops.edge);
+    await Promise.all([
+        page.waitForResponse(r => r.url().endsWith('/api/control/live-monitor') && r.request().method() === 'POST'),
+        page.getByRole('button', { name: '启动 Chrome 02', exact: true }).click()
+    ]);
+    assert.deepEqual(opened, ['edge']);
+});

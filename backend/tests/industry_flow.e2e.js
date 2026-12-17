@@ -282,7 +282,10 @@ async function openIndustryDashboard(t, page) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'industry-dashboard-'));
     const server = new CollectorServer({
         port: 0, dataDir: dir, settingsDir: dir,
-        browserCollection: { connect: async () => ({ page, close: async () => {} }), collectRanking }
+        browserCollection: {
+            connect: async () => ({ page, close: async () => {} }), collectRanking,
+            checkPlaywrightExtensions: async () => ({})
+        }
     });
     t.after(async () => {
         await new Promise(resolve => server.stop(resolve));

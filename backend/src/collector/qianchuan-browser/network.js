@@ -40,19 +40,21 @@ async function pageQuery({ url, headers, account, body }) {
     const ids = new URL(location.href).searchParams.getAll('aavid');
     if (target.origin !== location.origin) return { status: 0, reason: 'origin_mismatch' };
     if (ids.length > 1 || (ids.length && ids[0] !== account)) return { status: 0, reason: 'account_mismatch' };
-    let request, result;
+    let options, result;
     try {
-        // A legacy userscript still watching options.body would archive associations before the plans finish.
-        request = new Request(url, {
-            method: 'POST', body, headers, mode: 'same-origin', credentials: 'same-origin',
+        // Extensions may consume a Request before forwarding it. A reusable Blob also keeps
+        // legacy userscripts from parsing options.body and archiving associations too early.
+        options = {
+            method: 'POST', body: new Blob([body], { type: 'application/json' }), headers,
+            mode: 'same-origin', credentials: 'same-origin',
             redirect: 'error', signal: AbortSignal.timeout(20000)
-        });
-        result = await fetch(request);
+        };
+        result = await fetch(url, options);
         return { status: result.status, response: await result.json() };
     } catch (error) {
-        const timeout = error?.name === 'TimeoutError' || request?.signal?.aborted;
+        const timeout = error?.name === 'TimeoutError' || options?.signal.aborted;
         if (result) return { status: result.status, response: null, reason: timeout ? 'timeout' : 'invalid_json' };
-        return { status: 0, reason: !request ? 'request_build_failed' : timeout ? 'timeout' : 'fetch_failed' };
+        return { status: 0, reason: !options ? 'request_build_failed' : timeout ? 'timeout' : 'fetch_failed' };
     }
 }
 
