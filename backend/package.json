@@ -1,12 +1,13 @@
 {
   "name": "w-assistant",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "抖音直播多房间实时监控本地总控客户端 (Electron + Node.js)",
   "main": "src/presentation/main.js",
   "scripts": {
     "start": "electron src/presentation/main.js",
     "server": "node src/index.js",
     "test": "node --test tests/*.test.js",
+    "prebuild:win": "node scripts/build-roster.js",
     "build:win": "electron-builder --win --x64 --publish never",
     "postbuild:win": "node scripts/write-portable-manifest.js"
   },
@@ -38,7 +39,8 @@
       "node_modules/{echarts,exceljs,xlsx-js-style}/package.json",
       "node_modules/echarts/dist/echarts.min.js",
       "node_modules/exceljs/dist/exceljs.min.js",
-      "node_modules/xlsx-js-style/dist/xlsx.bundle.js"
+      "node_modules/xlsx-js-style/dist/xlsx.bundle.js",
+      "node_modules/xlsx-js-style/dist/cpexcel.js"
     ],
     "directories": {
       "output": "dist"
@@ -48,6 +50,16 @@
       "unpackDirName": true
     },
     "win": {
+      "extraResources": [
+        {
+          "from": "dist/native/ReadRoster.exe",
+          "to": "native/ReadRoster.exe"
+        },
+        {
+          "from": "native/LICENSE-PushCenter.txt",
+          "to": "native/LICENSE-PushCenter.txt"
+        }
+      ],
       "artifactName": "w-assistant-${version}-win-${arch}.${ext}",
       "signAndEditExecutable": false,
       "target": [

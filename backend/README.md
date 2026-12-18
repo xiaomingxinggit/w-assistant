@@ -60,6 +60,7 @@ Windows 桌面版及本机 Web 版支持[三店直播监控](../README.md#5-三�
 
 - 推荐 Node.js 22.13 或更高版本，以使用内置 SQLite 保存千川归档。缺少 `node:sqlite` 时使用本地 JSON 文件。
 - 服务模式的业绩汇总使用 `backend` 的运行依赖。桌面开发和打包还需安装开发依赖。
+- 从源码使用钉钉同步或打包时，需要 Windows x64 自带的 .NET Framework 编译器及 WinMetadata。首次同步会按需编译下载组件，也可在 `backend` 目录运行 `node scripts/build-roster.js`。便携版已包含组件。
 
 ### 2. 独立服务模式启动 (无需图形界面，可在终端直接运行)
 在终端中执行：
@@ -104,6 +105,14 @@ node --test backend/tests/*.test.js
 
 完整榜单按批次保存。独立服务使用数据目录中的 `industry_rankings.db`，缺少 `node:sqlite` 的运行环境（包括 Electron 34）使用同目录下的 `industry_rankings/`，其中 `index.json` 保存历史索引，其余 JSON 文件按批次保存详情。通过 `GET /api/industry/reports` 查询批次，`GET /api/industry/reports/{id}` 预览，追加 `/csv` 或 `/json` 下载。清空千川数据不会删除榜单。榜单采集逻辑与离线测试参考 MyTest，见[许可说明](src/collector/industry/NOTICE.txt)。
 
+### 钉钉排班同步
+
+Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/ReadRoster.cs) 编译的下载组件，再连接千川。组件改编自 PushCenter，见[许可文件](native/LICENSE-PushCenter.txt)。它只操作电脑版钉钉的搜索、文档预览和另存为。需要简体中文 OCR，文档下载应弹出「另存为」。前台窗口切换、同名文档不唯一或文件名不符时停止操作。
+
+本次下载在 `%TEMP%\w-assistant\roster` 使用唯一文件名。工作簿不超过 24 MB，且能识别目标店铺在采集区间内的主播班次，才会替换数据目录下的 `全新直播间排班表.xlsx`。补采历史月份时使用本次区间的小时明细，次月首日只用于匹配跨夜班。排班月份倒退，或同月新旧工作簿均有修改时间且新文件时间更早时，保留旧表。缺少修改时间时无法据此判断同月版本先后。
+
+同源总控通过 `GET /api/qianchuan/collection/schedule` 读取原件。同步暂停时，在业绩汇总区导入有效的 `.xlsx` 或 `.xls` 后点击「继续」，只向本机提交任务编号和 `manualRoster: true`。手选文件在当前窗口解析，刷新后需重新选择。直接继续则重试钉钉。非 Windows 环境保留原来的千川采集和手动导入。
+
 ### 千川自动采集日志
 
 启动或继续「商品统计」「直播业绩」后，桌面版在 `%APPDATA%\w-assistant\data\logs\qianchuan.log` 追加日志，Web 版写入 `backend/data/logs/qianchuan.log`。每行是一条 UTF-8 JSON 记录，时间为北京时间。文件达到 5 MiB 后轮换，保留一份 `qianchuan.log.1`。日志与任务进度文件分开保存，停止或重启后仍可查看。
@@ -142,6 +151,26 @@ node --test backend/tests/*.test.js
 
 自动测试和「测试连接」共用本机接口 `POST /api/settings/feishu/test`。后端使用当前表单或已保存的凭证，向飞书取得应用访问令牌，再从目标数据表查询最多一条记录。多维表格链接未指定数据表时，后端先列出第一张表。测试结果只返回连接状态及原因，记录内容不会写入归档。
 
+### 飞书排班
+
+独立同步和千川业绩采集共用 [FeishuSync](src/collector/feishu-sync.js)。只有专门绑定的排班子表接收排班。初始部署使用资源 ID `ai-data-roster`，关联的 `feishu-roster-sheet.json` 位于当前用户设置目录，保存应用、目标摘要、已确认的接收人 Open ID 和电子表格绑定。目标摘要为 `SHA-256([appId, appToken, tableId].join('/'))`。按标识校验主表和子表，改名保留原绑定。应用和子表相同时可恢复重新添加的直链。禁止在源码、安装包或日志中写入真实绑定和凭证。
+
+在有接收人绑定、尚无电子表格的情况下，应用以 Excel 原字节发起导入，保存导入任务以便重试，关闭链接分享和外部访问，将新文档所有权转给绑定的接收人并核对应用的编辑权限。普通改班按原件差异写入原电子表格并回读。布局发生变化时导入新表并保留旧文档。多维表格中的原件行以 `wa:file:` 开头，班次以 `wa:shift:` 开头，未受管的记录和用户新增列予以保留。遇到历史工作表缺失、归属冲突或原件不一致时停止并提示。
+
+同源总控通过 `GET /api/feishu/sync` 查询状态，`/workbook` 和 `/records` 读取上次成功同步的缓存原件和对应班次。向同一路径下的 `/start`、`/stop`、`/retry` 发送 POST 请求可下载并同步、取消或用本地副本重试。不同窗口通过设置目录中的文件锁串行写入。预览缓存与 Windows 本机设置共用目录，请保护当前用户的文件访问权限。
+
+在 `backend` 目录执行 `node --test tests/feishu*.test.js tests/qianchuan_tasks.test.js`。本机有 Chrome 时可运行 `node --test tests/dingtalk_roster.e2e.js tests/feishu_sync.e2e.js`，测试使用合成排班、模拟下载和隔离的飞书接口。
+
+### 飞书离线直播大屏
+
+本机同源接口 `GET /api/feishu/live` 提供状态和已完成绑定的子表入口。向 `/api/feishu/live/start` 发送 JSON 对象，包含 `shops`（已配置的店名数组）、`from` 和 `to`（北京时间开播日期，格式 YYYY-MM-DD，包含首尾）。向同一路径下的 `/stop` 和 `/resume` 发送当前任务 `id` 可停止或继续。各店独立运行，和其他采集任务共享浏览器互斥控制。
+
+[直播大屏采集](src/collector/live-archive/collect.js) 在专用 Chrome 的罗盘页用同源查询读取自营账号、自然日列表和已结束场次。按大屏配置的分组上限读取 31 个场次指标、两项固定成交金额及 21 个商品指标。以场次 ID 和商品 ID 校验分页和各组记录集合。只将确认完整的数据交给[飞书写入](src/collector/live-archive/feishu.js)。如返回新指标、字段类型变化或已有同场托管商品与来源冲突，保留已有数据并提示核对。
+
+本机用户设置目录下的 `live-archive` 保存任务状态、按店的多维表格绑定和已校验场次，复用排班的应用身份与个人接收人。新表转交前关闭链接分享和外部访问。写后按字段回读验证。若创建请求遇到网络中断且未取得表格标识，先核对飞书应用云盘和本机绑定，避免重复建表。
+
+在 `backend` 目录运行 `node --test tests/live_archive*.test.js`。安装 Chrome 后运行 `node --test tests/live_archive.e2e.js tests/collection_status.e2e.js` 验证进度、恢复与验证码交互。测试使用合成数据和本机隔离目录。
+
 ## Windows 打包与分发说明
 
 安装依赖后，在 `backend` 目录运行以下命令。
@@ -152,7 +181,7 @@ npm run build:win
 
 默认便携版优先缩短启动时间。EXE 以未压缩方式保存运行文件，每次启动直接释放到独立临时目录，退出时清理。若需减小下载体积，可在 `backend` 目录改用 `npm run build:win -- --config.compression=normal`，启动时会多一次解压。
 
-桌面包包含 Playwright Core 运行文件、业绩页使用的三个浏览器脚本、对应包信息和依赖许可文件。新增运行时依赖时，请同步更新 `package.json` 的 `build.files`。打包后在 `backend` 目录运行 `node --test tests/desktop_package.e2e.js`，用包内 Electron 验证 Playwright 加载和榜单归档。
+桌面包包含 Playwright Core 运行文件、业绩页依赖、钉钉排班下载组件和许可文件。新增运行时依赖时，请同步更新 `package.json` 的 `build.files` 或 `build.win.extraResources`。打包后在 `backend` 目录运行 `node --test tests/desktop_package.e2e.js`，用包内 Electron 验证 Playwright、排班读取、原生组件和榜单归档。
 
 打包会在 `backend/dist` 生成 Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 和对应的校验清单 `portable-update.json`。从 v1.1.1 起，「检测更新」通过 GitHub 正式发布页查询版本。发现新版时，客户端按该版本的清单校验下载文件的大小和 SHA-256，再提示重启更新。应用也会在启动后及运行期间每小时检查更新。
 

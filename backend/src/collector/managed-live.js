@@ -56,6 +56,7 @@ class ManagedLive extends LiveSettings {
         this.release = release;
         this.drivers = drivers;
         this.runs = new Map();
+        this.archiveShops = new Set();
         this.transitions = new Map();
     }
 
@@ -138,6 +139,7 @@ class ManagedLive extends LiveSettings {
     }
 
     async begin(id, initializing) {
+        if (this.archiveShops.has(this.config.shops[id])) throw new LiveMonitorError('该店正在同步直播大屏，请稍后启动监控');
         const old = this.runs.get(id);
         if (old && this.matches(id, old) && !old.signal.aborted) {
             if (!initializing && old.initializing) {

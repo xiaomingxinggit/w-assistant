@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { parseSnapshot, parseLivePerformance, isDate, isLivePerformanceRange } = require('../qianchuan');
 const { Busy } = require('../browser-operations');
+const { syncRoster, readSavedRoster } = require('../dingtalk-roster');
 const { createCollectionStatus } = require('../collection-status');
 const { createCollectionLog, watchSession } = require('./collection-log');
 const { shops, openShops } = require('./shop');
@@ -58,6 +59,8 @@ function restore(file) {
         };
         return {
             job: params, id, index, order, account, plansFirst, saved, retry: retry.map(check),
+            roster: params.type === 'performance' && ['pending', 'synced', 'manual'].includes(item.roster) ? item.roster : undefined,
+            rosterHash: /^[0-9a-f]{64}$/.test(item.rosterHash) ? item.rosterHash : undefined,
             warnings: Array.isArray(item.warnings) ? item.warnings.slice(-10).map(display) : [],
             pending: Object.fromEntries(Object.values(pending).map(raw => {
                 const entry = check(raw);
@@ -92,7 +95,8 @@ class CollectionTasks {
         return {
             id, state: this.state, job, shop: order[shopIndex] || '', shopIndex, total: shops.length,
             waitingForVerification: this.state === 'running' && this.waitingForVerification,
-            message: this.message, revision: this.revision, warnings: [...this.warnings]
+            message: this.message, revision: this.revision, warnings: [...this.warnings], roster: this.task?.roster,
+            rosterVersion: this.task?.roster === 'synced' ? this.task.rosterHash : undefined
         };
     }
 
@@ -112,13 +116,18 @@ class CollectionTasks {
         if (this.state === 'paused') throw new Busy('请继续或停止上次任务');
         const job = parameters(input);
         this.task = { id: randomUUID(), job, order: [], index: 0, pending: {}, saved: [], retry: [] };
+        if (job.type === 'performance' && this.drivers.downloadRoster) this.task.roster = 'pending';
         this.warnings = [];
         return this.run('start');
     }
 
-    resume(id) {
+    resume(id, manualRoster = false) {
         this.browser.assertFree();
         if (id !== this.task?.id || this.state !== 'paused') throw new Busy('任务已变化，请刷新状态');
+        if (manualRoster) {
+            if (this.task.roster !== 'pending') throw new ReportError('当前任务无需补充排班表');
+            this.task.roster = 'manual';
+        }
         return this.run('resume');
     }
 
@@ -146,7 +155,7 @@ class CollectionTasks {
         this.checkpoint();
         this.state = 'running';
         this.waitingForVerification = false;
-        this.message = '正在准备采集';
+        this.message = this.task.roster === 'pending' ? '正在打开钉钉' : '正在准备采集';
         this.controller = new AbortController();
         const { signal } = this.controller;
         const revision = this.store.qianchuan.clearRevision;
@@ -245,6 +254,28 @@ class CollectionTasks {
         };
         let outcome = 'error';
         try {
+            if (task.roster === 'synced') {
+                const saved = await readSavedRoster(this.store.dataDir).catch(() => null);
+                ensureActive();
+                if (!saved || saved.hash !== task.rosterHash) {
+                    task.roster = 'pending';
+                    delete task.rosterHash;
+                    this.checkpoint();
+                }
+            }
+            if (task.roster === 'pending') {
+                progress('正在打开钉钉');
+                const result = await syncRoster({
+                    dataDir: this.store.dataDir, download: this.drivers.downloadRoster, signal, progress, job
+                });
+                ensureActive();
+                task.roster = 'synced';
+                task.rosterHash = result.hash;
+                this.checkpoint();
+                progress(result.sameContent ? '排班表与上次一致' : '已同步钉钉排班表');
+                this.drivers.onRoster?.(result.roster);
+            }
+            ensureActive();
             if (!task.order.length) {
                 const { order, plansFirst } = await open();
                 task.order = order;

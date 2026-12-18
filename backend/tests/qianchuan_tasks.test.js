@@ -8,7 +8,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { CollectorServer } = require('../src/collector/server');
 const { shops } = require('../src/collector/qianchuan-browser/shop');
 const { responseData } = require('../src/collector/qianchuan-browser/product-report');
-const { paths } = require('../src/collector/qianchuan-browser/network');
+const { paths, ReportError } = require('../src/collector/qianchuan-browser/network');
+const { config: feishuConfig, fakeFeishu } = require('./feishu-fixture');
 
 const route = '/api/qianchuan/collection';
 const settings = '/api/settings/playwright';
@@ -36,7 +37,7 @@ function taskPage(host) {
     });
 }
 
-async function fixture(t, overrides = {}) {
+async function fixture(t, overrides = {}, feishu) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wc-jobs-'));
     let closed = 0, opened = 0, server, origin;
     const deps = {
@@ -50,7 +51,14 @@ async function fixture(t, overrides = {}) {
         ...stages, ...overrides
     };
     async function open() {
-        server = new CollectorServer({ port: 0, dataDir: dir, settingsDir: dir, browserCollection: deps });
+        server = new CollectorServer({ port: 0, dataDir: dir, settingsDir: dir, browserCollection: deps, feishuFetch: feishu?.fetchImpl });
+        if (feishu) {
+            const { appId, appSecret, ...target } = feishuConfig;
+            server.settings.read = async () => ({
+                appId, hasAppSecret: true, resources: [{ id: 'other', tableId: 'unrelated' }, { id: 'ai-data-roster', ...target }]
+            });
+            server.settings.connectionConfig = async draft => ({ appId, appSecret, ...draft });
+        }
         const { port } = await new Promise((resolve, reject) => server.start((err, address) => err ? reject(err) : resolve(address)));
         origin = 'http://127.0.0.1:' + port;
     }
@@ -81,6 +89,258 @@ async function fixture(t, overrides = {}) {
 function readLog(dir) {
     return fs.readFileSync(path.join(dir, 'logs', 'qianchuan.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
 }
+
+function rosterFile() {
+    const XLSX = require('xlsx-js-style');
+    const book = XLSX.utils.book_new();
+    const rows = [['', date], ['直播号', shops[0]], ['时间安排', '主播'], ['', '小林 10:00-11:00']];
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), '25年2月');
+    return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+}
+
+const syncPath = '/api/feishu/sync';
+
+async function waitForSync(call, expected) {
+    for (let attempt = 0; attempt < 160; attempt++) {
+        const state = await (await call(syncPath)).json();
+        if (state.state === expected) return state;
+        await delay(20);
+    }
+    assert.fail('飞书状态异常 ' + await (await call(syncPath)).text());
+}
+
+test('飞书独立同步只从同源启动并与采集互斥，重启保留统计且不返回凭证和人员', async t => {
+    const api = fakeFeishu();
+    const bytes = rosterFile();
+    const env = await fixture(t, { downloadRoster: file => fs.promises.writeFile(file, bytes) }, api);
+    const { call } = env;
+    const start = syncPath + '/start';
+    assert.equal((await call(start, {}, 'POST', { Origin: 'https://example.net' })).status, 403);
+    assert.equal((await call(syncPath, undefined, 'GET', { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+    assert.equal((await call(start, { file: 'other.xlsx' })).status, 400);
+    assert.equal((await call(start, {})).status, 200);
+    assert.equal((await call(start, {})).status, 409);
+    assert.equal((await call(route + '/start', live)).status, 409);
+    const state = await waitForSync(call, 'completed');
+    assert.equal(state.last.shifts, 1);
+    assert.equal(state.last.sheets, 1);
+    assert.equal(state.url, feishuConfig.documentUrl + '?table=' + feishuConfig.tableId);
+    assert.equal(env.stats().opened, 0);
+    assert.deepEqual(api.files.get('file1'), bytes);
+    assert.equal((await call(syncPath + '/workbook', undefined, 'GET', { Origin: 'https://outside.test' })).status, 403);
+    assert.equal((await call(syncPath + '/records?file=other')).status, 400);
+    assert.deepEqual(Buffer.from(await (await call(syncPath + '/workbook')).arrayBuffer()), bytes);
+    const projected = await (await call(syncPath + '/records')).json();
+    assert.equal(projected[0].单元格, 'B4');
+    assert.equal(projected[0].工作表, '25年2月');
+    await env.restart();
+    const response = await call(syncPath);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const current = await response.json();
+    assert.deepEqual(current.last, state.last);
+    assert.doesNotMatch(JSON.stringify(current), /小林|test-secret|test-token|appSecret/);
+});
+
+test('飞书双表绑定按应用与子表隔离，链接随原件恢复，所有者不会从接口泄露', async t => {
+    const { createHash } = require('node:crypto');
+    const api = fakeFeishu();
+    const bytes = rosterFile();
+    const { call, dir, server } = await fixture(t, { downloadRoster: f => fs.promises.writeFile(f, bytes) }, api);
+    const { appId, appToken, tableId } = feishuConfig;
+    const key = createHash('sha256').update([appId, appToken, tableId].join('/')).digest('hex');
+    const binding = { key, appId, ownerId: 'ou_verified_owner', sheetToken: 'abc', url: 'https://example.feishu.cn/sheets/abc',
+        hash: createHash('sha256').update(bytes).digest('hex') };
+    const file = path.join(dir, 'feishu-roster-sheet.json');
+    fs.writeFileSync(file, JSON.stringify(binding));
+    api.override = endpoint => {
+        const ok = data => Response.json({ code: 0, data });
+        if (endpoint.endsWith('/metas/batch_query')) return ok({ metas: [{ doc_token: 'abc', owner_id: binding.ownerId }] });
+        if (endpoint.endsWith('/sheets/query')) return ok({ sheets: [{ sheet_id: 'feb', title: '25年2月', index: 0 }] });
+        if (endpoint.includes('/values/')) return ok({ valueRange: { values: [
+            ['', date], ['直播号', shops[0]], ['时间安排', '主播'], ['', '小林 10:00-11:00']
+        ] } });
+    };
+    await call(syncPath + '/start', {});
+    const state = await waitForSync(call, 'completed');
+    assert.equal(state.last.sheetUrl, binding.url);
+    assert.deepEqual(state.last.sheetIds, { '25年2月': 'feb' });
+    assert.ok(!JSON.stringify(state).includes(binding.ownerId));
+    const read = server.settings.read;
+    const settings = await read();
+    server.settings.read = async () => ({ ...settings, resources: [{ ...settings.resources[1], id: 'added-back' }] });
+    assert.equal((await (await call(syncPath)).json()).last?.sheetUrl, binding.url);
+    server.settings.read = async () => ({ ...settings, resources: [{ ...settings.resources[1], id: 'added-back', tableId: 'else' }] });
+    assert.equal((await (await call(syncPath)).json()).url, '');
+    server.settings.read = read;
+    fs.writeFileSync(file, JSON.stringify({ ...binding, key: 'different' }));
+    await call(syncPath + '/retry', {});
+    assert.match((await waitForSync(call, 'failed')).message, /绑定/);
+});
+
+test('业绩下载后异步写飞书，失败不阻塞千川，可只重试本地原件，商品采集不触发', async t => {
+    const api = fakeFeishu();
+    const gate = Promise.withResolvers();
+    api.override = async () => {
+        await gate.promise;
+        return Response.json({ code: 99991672 });
+    };
+    let downloads = 0;
+    const { call, wait } = await fixture(t, { downloadRoster: file => {
+        downloads++;
+        return fs.promises.writeFile(file, rosterFile());
+    } }, api);
+    try {
+        await call(route + '/start', live);
+        await wait('completed');
+        assert.equal((await waitForSync(call, 'running')).source, 'performance');
+    } finally { gate.resolve(); }
+    assert.match((await waitForSync(call, 'failed')).message, /权限/);
+    api.override = null;
+    assert.equal((await call(syncPath + '/retry', {})).status, 200);
+    await waitForSync(call, 'completed');
+    assert.equal(api.records.size, 2);
+    await call(route + '/start', products);
+    await wait('completed');
+    assert.equal(downloads, 1);
+    assert.equal((await waitForSync(call, 'completed')).source, 'retry');
+});
+
+test('取消独立下载以及钉钉失败后手动接续均不向飞书上传', async t => {
+    const api = fakeFeishu();
+    let aborted = false;
+    const { call, wait } = await fixture(t, { async downloadRoster(file, { signal }) {
+        if (aborted) throw new ReportError('未登录');
+        try { await delay(10000, null, { signal }); } finally { aborted = signal.aborted; }
+    } }, api);
+    const state = await (await call(syncPath + '/start', {})).json();
+    assert.equal(state.state, 'running');
+    await delay(80);
+    assert.equal((await call(syncPath + '/stop', { id: 'stale' })).status, 409);
+    assert.equal((await call(syncPath + '/stop', { id: state.id })).status, 200);
+    await waitForSync(call, 'stopped');
+    assert.ok(aborted);
+    const { id } = await (await call(route + '/start', live)).json();
+    await wait('paused');
+    await call(route + '/resume', { id, manualRoster: true });
+    await wait('completed');
+    assert.equal((await waitForSync(call, 'stopped')).id, state.id);
+    assert.equal(api.files.size, 0);
+});
+
+test('业绩先取得排班再连接千川，同源可读取原件，千川中断后重启不重下，商品不触发钉钉', async t => {
+    const bytes = rosterFile();
+    const release = Promise.withResolvers();
+    let downloads = 0, pause = true;
+    const env = await fixture(t, {
+        async downloadRoster(file, { progress }) {
+            downloads++;
+            progress('正在刷新钉钉');
+            await release.promise;
+            await fs.promises.writeFile(file, bytes);
+        },
+        async performance() {
+            if (pause) throw new ReportError('需要重新登录千川');
+            return stages.performance();
+        }
+    });
+    const { call, wait } = env;
+    t.after(() => release.resolve());
+    const started = await (await call(route + '/start', live)).json();
+    assert.equal(started.roster, 'pending');
+    await delay(50);
+    assert.match((await wait('running')).message, /刷新钉钉/);
+    assert.equal(env.stats().opened, 0);
+    assert.equal((await call(route + '/start', products)).status, 409);
+    release.resolve();
+    assert.equal((await wait('paused')).roster, 'synced');
+    const url = route + '/schedule';
+    assert.equal((await call(url, undefined, 'GET', { Origin: 'https://outside.test' })).status, 403);
+    const result = await call(url);
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+    assert.equal(decodeURIComponent(result.headers.get('x-roster-sheet')), '25年2月');
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes);
+    assert.doesNotMatch(fs.readFileSync(path.join(env.dir, 'qianchuan-task.json'), 'utf8'), /小林|roster-|\.xlsx/);
+    await env.restart();
+    pause = false;
+    await call(route + '/resume', { id: started.id });
+    await wait('completed');
+    await call(route + '/start', products);
+    await wait('completed');
+    assert.equal(downloads, 1);
+});
+
+test('钉钉失败时暂停，继续重试钉钉，只有同一暂停任务可改用本地手选排班', async t => {
+    let downloads = 0;
+    const env = await fixture(t, {
+        async downloadRoster() {
+            downloads++;
+            throw new ReportError('未找到钉钉主窗口');
+        }
+    });
+    const { call, wait } = env;
+    const { id } = await (await call(route + '/start', live)).json();
+    const paused = await wait('paused');
+    assert.equal(paused.roster, 'pending');
+    assert.match(paused.message, /钉钉/);
+    assert.equal(env.stats().opened, 0);
+    await env.restart();
+    assert.equal((await call(route + '/resume', { id })).status, 200);
+    await wait('paused');
+    assert.equal(downloads, 2);
+    assert.equal((await call(route + '/resume', { id: 'old', manualRoster: true })).status, 409);
+    assert.equal((await call(route + '/resume', { id, manualRoster: 'yes' })).status, 400);
+    assert.equal((await call(route + '/resume', { id, manualRoster: true })).status, 200);
+    assert.equal((await wait('completed')).roster, 'manual');
+    assert.equal(env.stats().opened, 1);
+    assert.equal(downloads, 2);
+    assert.equal((await call(route + '/schedule')).status, 204);
+});
+
+test('停止同步会取消钉钉并阻止后续三店采集', async t => {
+    let aborted = false;
+    const env = await fixture(t, {
+        async downloadRoster(file, { signal }) {
+            try { await delay(5000, undefined, { signal }); }
+            finally { aborted = signal.aborted; }
+        }
+    });
+    const { id } = await (await env.call(route + '/start', live)).json();
+    await delay(50);
+    await env.call(route + '/stop', { id });
+    await env.wait('stopped');
+    assert.equal(aborted, true);
+    assert.equal(env.stats().opened, 0);
+    assert.equal(fs.existsSync(path.join(env.dir, 'qianchuan-task.json')), false);
+});
+
+test('恢复千川时缓存损坏会重新同步，若钉钉失败仍能在重启后改用手选排班', async t => {
+    let downloads = 0, pause = true;
+    const env = await fixture(t, {
+        async downloadRoster(file) {
+            if (++downloads === 2) throw new ReportError('钉钉登录失效');
+            await fs.promises.writeFile(file, rosterFile());
+        },
+        async performance() {
+            if (pause) throw new ReportError('千川暂停');
+            return stages.performance();
+        }
+    });
+    const { call, wait } = env;
+    const { id } = await (await call(route + '/start', live)).json();
+    assert.equal((await wait('paused')).roster, 'synced');
+    fs.writeFileSync(path.join(env.dir, '全新直播间排班表.xlsx'), 'PK');
+    await call(route + '/resume', { id });
+    assert.equal((await wait('paused')).roster, 'pending');
+    assert.equal(downloads, 2);
+    await env.restart();
+    pause = false;
+    assert.equal((await call(route + '/resume', { id, manualRoster: true })).status, 200);
+    await wait('completed');
+    await call(route + '/start', live);
+    assert.equal((await wait('completed')).roster, 'synced');
+    assert.equal((await call(route + '/schedule')).status, 200);
+});
 
 test('商品查询无响应时先记录失败再关闭会话，重启和继续后仍能追溯同一任务', async t => {
     const browser = new EventEmitter();

@@ -19,6 +19,8 @@ const { FeishuSettings } = require('../storage/settings');
 const { handleQianchuanRequest, handleLivePerformanceRequest } = require('./qianchuan');
 const { localRequestOrigin, hasDashboardOrigin } = require('./local-request');
 const { handleFeishuSettings } = require('./settings');
+const { FeishuSync } = require('./feishu-sync');
+const { LiveArchive } = require('./live-archive/tasks');
 const { controlPath, pollPath, liveControlPath, previewPath, discoveryPath, ScriptCommands, handleCommandRequest } = require('./commands');
 const { ManagedLive } = require('./managed-live');
 const { openInstallPage, userscriptPath } = require('./live-browser');
@@ -38,6 +40,11 @@ const dashboardAssetTypes = new Map([
     ['/live-preview.js', 'text/javascript'],
     ['/settings.css', 'text/css'],
     ['/settings.js', 'text/javascript'],
+    ['/feishu-sync.css', 'text/css'],
+    ['/feishu-grid.js', 'text/javascript'],
+    ['/feishu-sync.js', 'text/javascript'],
+    ['/feishu-live.css', 'text/css'],
+    ['/feishu-live.js', 'text/javascript'],
     ['/verification.js', 'text/javascript'],
     ['/collection.js', 'text/javascript'],
     ['/industry.css', 'text/css'],
@@ -82,7 +89,19 @@ class CollectorServer {
                 });
             }
             this.browser = new BrowserOperations(options.settingsDir, drivers.connect);
-            this.collection = new CollectionTasks(this.store, this.browser, drivers);
+            this.liveArchive = new LiveArchive({
+                settings: this.settings, browser: this.browser, liveMonitor: this.liveMonitor,
+                drivers: drivers.liveArchive, fetchImpl: options.feishuFetch
+            });
+            const collectors = drivers === true && process.platform === 'win32'
+                ? { downloadRoster: require('./dingtalk-download').downloadRoster } : drivers;
+            this.feishuSync = new FeishuSync({
+                settings: this.settings, browser: this.browser, dataDir: this.store.dataDir,
+                download: collectors.downloadRoster, fetchImpl: options.feishuFetch
+            });
+            this.collection = new CollectionTasks(this.store, this.browser, {
+                ...collectors, onRoster: roster => this.feishuSync.fromPerformance(roster)
+            });
             this.industry = new IndustryTasks(new IndustryReports(this.store.dataDir), this.browser, drivers.collectRanking);
         }
         this.feishuFetch = options.feishuFetch;
@@ -153,7 +172,7 @@ class CollectorServer {
         this.sseClients.clear();
         this.pendingArchives.clear();
 
-        const shutdown = Promise.allSettled([this.browser?.shutdown(), this.liveMonitor?.stop?.()]);
+        const shutdown = Promise.allSettled([this.browser?.shutdown(), this.feishuSync?.shutdown(), this.liveMonitor?.stop?.()]);
         const finalize = async () => {
             if ((await shutdown).some(item => item.status === 'rejected')) console.warn('部分采集窗口未能正常关闭');
             this.store?.qianchuan?.close?.();
@@ -205,7 +224,7 @@ class CollectorServer {
         if (pathname === userscriptPath) return this._serveUserscript(req, res);
         if (pathname === setupPath && !this.browserSetup) return res.writeHead(404).end();
         if (pathname === setupPath || pathname.startsWith('/api/settings/playwright') || pathname.startsWith('/api/qianchuan/collection') ||
-            pathname.startsWith('/api/industry/')) {
+            pathname.startsWith('/api/industry/') || pathname.startsWith('/api/feishu/sync') || pathname.startsWith('/api/feishu/live')) {
             void handleBrowserRequest(req, res, pathname, this);
             return;
         }
@@ -482,6 +501,7 @@ class CollectorServer {
             const workspace = fs.readFileSync(path.join(path.dirname(htmlPath), 'performance', 'view.html'), 'utf8');
             const html = fs.readFileSync(htmlPath, 'utf8').replace('<!--APP_VERSION-->', `v${appVersion}`)
                 .replace('<!--INDUSTRY_ENABLED-->', String(Boolean(this.industry)))
+                .replace('<!--FEISHU_SYNC_ENABLED-->', String(Boolean(this.feishuSync)))
                 .replace('<!--INDUSTRY_BOARDS-->', productBoards.join(','))
                 .replace('<!--PERFORMANCE_WORKSPACE-->', () => workspace);
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY' });

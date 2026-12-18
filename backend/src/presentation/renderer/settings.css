@@ -669,7 +669,7 @@ header.top-bar:has(#verificationNotice:not([hidden])) { border-radius: 24px; }
     margin-bottom: 12px;
 }
 
-#collectionFeedback:has(~ :is(#livePanel, #industryPanel):not([hidden])) { display: none; }
+#collectionFeedback:has(~ :is(#livePanel, #industryPanel, #feishuPanel):not([hidden])) { display: none; }
 .collection-feedback-text { flex: 1 1 250px; min-width: 0; }
 #collectionStatus:empty, #collectionProgress span:empty { display: none; }
 #collectionStatus:not(:empty) + #collectionProgress { margin-top: 4px; }

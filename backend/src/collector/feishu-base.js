@@ -1,0 +1,247 @@
+const { randomUUID, createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const { setTimeout: delay } = require('node:timers/promises');
+const { ReportError } = require('./qianchuan-browser/network');
+const { filename } = require('./dingtalk-roster');
+const { rosterRecords, shiftPrefix } = require('./feishu-roster');
+const { syncSheet } = require('./feishu-sheet');
+
+const apiRoot = 'https://open.feishu.cn/open-apis';
+const fields = { 人员: 1, 岗位: 3, 日期: 5, 附件: 17, 店铺: 1, 时段: 1, 工时: 2, 工作表: 1, 单元格: 1, 原始排班: 1, 同步标识: 1 };
+const filePrefix = 'wa:file:';
+const identifier = /^[a-zA-Z0-9_-]{1,256}$/;
+const invalidResponse = '飞书返回数据不完整，请重试。';
+
+function serviceError(status, code) {
+    if (status === 403 || [99991672, 99991676, 1254302, 1254304, 91403].includes(code)) {
+        return '飞书权限不足，请检查电子表格、云文档、多维表格和附件的授权。';
+    }
+    if (status === 401 || [20002, 20048, 99991663, 99991668].includes(code)) return '飞书认证失败，请检查应用凭证。';
+    if (code === 1254103) return '飞书子表已达记录上限，请扩容后重试。';
+    if (status === 429 || code === 99991400) return '飞书请求频繁，请稍后重试。';
+    return '飞书同步失败，请重试' + (Number.isSafeInteger(code) ? '（错误码 ' + code + '）' : '') + '。';
+}
+
+async function connectFeishu({ appId, appSecret }, fetchImpl = globalThis.fetch, signal = new AbortController().signal) {
+    if (!appId || !appSecret) throw new ReportError('请先配置飞书应用凭证。');
+    let token;
+
+    async function request(path, body, binary = false, method = body ? 'POST' : 'GET', keepResponse = false) {
+        const headers = token ? { Authorization: 'Bearer ' + token } : {};
+        if (body && !(body instanceof FormData)) {
+            headers['Content-Type'] = 'application/json';
+            body = JSON.stringify(body);
+        }
+        for (let attempt = 0; ; attempt++) {
+            signal.throwIfAborted();
+            const timeout = AbortSignal.timeout(45000);
+            try {
+                const response = await fetchImpl(apiRoot + path, {
+                    method, headers, body, redirect: 'error',
+                    signal: keepResponse ? timeout : AbortSignal.any([timeout, signal])
+                });
+                if (binary && response.ok) return Buffer.from(await response.arrayBuffer());
+                const result = await response.json().catch(() => null);
+                if (!keepResponse) signal.throwIfAborted();
+                if (response.ok && result?.code === 0) return result;
+                if (attempt < 2 && (response.status === 429 || [99991400, 1254290, 1254291].includes(result?.code))) {
+                    await delay(1000 * (attempt + 1), undefined, { signal });
+                    continue;
+                }
+                const error = new ReportError(serviceError(response.status, result?.code));
+                error.rejectedByService = response.status < 500 && Number.isInteger(result?.code) && result.code !== 0;
+                throw error;
+            } catch (error) {
+                signal.throwIfAborted();
+                if (error instanceof ReportError) throw error;
+                if (timeout.aborted) throw new ReportError('飞书请求超时，请重试。');
+                throw new ReportError('无法连接飞书，请检查网络后重试。');
+            }
+        }
+    }
+
+    async function list(path, progress) {
+        const items = [], seen = new Set();
+        let cursor = '';
+        for (;;) {
+            const query = '?page_size=' + (path.endsWith('/tables') ? 100 : 500) + (cursor ? '&page_token=' + encodeURIComponent(cursor) : '');
+            const { data } = await request(path + query);
+            if (!cursor && data?.items == null && data?.total === 0 && data.has_more === false) return [];
+            if (!Array.isArray(data?.items) || typeof data.has_more !== 'boolean') throw new ReportError(invalidResponse);
+            items.push(...data.items);
+            progress?.(items.length, data.total);
+            if (!data.has_more) {
+                if (Number.isInteger(data.total) && items.length !== data.total) throw new ReportError('飞书分页记录数量变化，请重试。');
+                return items;
+            }
+            cursor = data.page_token;
+            if (!cursor || seen.has(cursor) || !data.items.length) throw new ReportError('飞书分页异常，请重试。');
+            seen.add(cursor);
+        }
+    }
+
+    const auth = await request('/auth/v3/tenant_access_token/internal', { app_id: appId, app_secret: appSecret });
+    token = auth.tenant_access_token;
+    if (typeof token !== 'string' || !token) throw new ReportError('飞书认证失败，请检查应用凭证。');
+    return { request, list };
+}
+
+async function writeRecords(request, table, action, records, progress) {
+    for (let i = 0; i < records.length; i += 500) {
+        const batch = records.slice(i, i + 500);
+        const query = action === 'create' ? '?client_token=' + randomUUID() : '';
+        const { data } = await request(table + '/records/batch_' + action + query, { records: batch });
+        if (data?.records?.length !== batch.length || (action === 'delete' &&
+            data.records.some(row => !row.deleted || !batch.includes(row.record_id)))) {
+            throw new ReportError(invalidResponse);
+        }
+        progress?.(i + batch.length, records.length);
+    }
+}
+
+async function openTable(config, fetchImpl, signal) {
+    const { appId, appSecret, appToken, tableId } = config;
+    if (!appId || !appSecret || !appToken || !tableId || !identifier.test(appToken) || !identifier.test(tableId)) {
+        throw new ReportError('请在飞书设置中配置应用和排班多维表格。');
+    }
+    const base = '/bitable/v1/apps/' + appToken;
+    const table = base + '/tables/' + tableId;
+    const { request, list } = await connectFeishu(config, fetchImpl, signal);
+    const meta = await request(base);
+    if (meta.data?.app?.app_token !== appToken || !(await list(base + '/tables')).some(t => t.table_id === tableId)) {
+        throw new ReportError('找不到已绑定的排班多维表格或子表，请检查飞书设置。');
+    }
+    const columns = await list(table + '/fields');
+    for (const [name, type] of Object.entries(fields)) {
+        if (!columns.some(f => f.field_name === name && f.type === type)) throw new ReportError('请检查飞书排班表的「' + name + '」字段。');
+    }
+    return {
+        request,
+        records: progress => list(table + '/records', progress),
+        write: (action, records, progress) => writeRecords(request, table, action, records, progress),
+        async upload(bytes, importSheet = false) {
+            const form = new FormData();
+            form.set('file_name', filename);
+            form.set('parent_type', importSheet ? 'ccm_import_open' : 'bitable_file');
+            if (importSheet) form.set('extra', JSON.stringify({ obj_type: 'sheet', file_extension: 'xlsx' }));
+            else form.set('parent_node', appToken);
+            form.set('size', String(bytes.length));
+            form.set('file', new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
+            const { data } = await request('/drive/v1/medias/upload_all', form);
+            if (!data?.file_token || !identifier.test(data.file_token)) throw new ReportError('飞书未返回附件标识。');
+            return data.file_token;
+        },
+        async download(token, hash) {
+            if (!token || !identifier.test(token)) throw new ReportError('飞书原件缺少附件标识。');
+            const downloaded = await request('/drive/v1/medias/' + token + '/download', undefined, true);
+            if (createHash('sha256').update(downloaded).digest('hex') !== hash) {
+                throw new ReportError('飞书附件与钉钉原件不一致，请重试。');
+            }
+            return downloaded;
+        }
+    };
+}
+
+function indexRecords(records) {
+    let file;
+    const shifts = new Map();
+    for (const row of records) {
+        const key = row.fields?.同步标识;
+        if (typeof key !== 'string') continue;
+        if (key.startsWith(filePrefix)) {
+            if (file || !/^wa:file:[0-9a-f]{64}$/.test(key)) throw new ReportError('飞书原件标识冲突，请检查排班表。');
+            file = row;
+        } else if (key.startsWith(shiftPrefix)) {
+            if (shifts.has(key) || !/^wa:shift:.+![A-Z]+\d+#[1-9]\d*$/.test(key)) {
+                throw new ReportError('飞书班次标识冲突，请检查排班表。');
+            }
+            shifts.set(key, row);
+        }
+    }
+    return { shifts, file };
+}
+
+function matches(row, expected) {
+    return row && Object.entries(expected).every(([key, value]) => {
+        const stored = row.fields[key];
+        if (typeof value === 'number') return Number(stored) === value;
+        return (stored ?? null) === value;
+    });
+}
+
+async function syncFeishuRoster({ config, roster, sheet, saveSheet, stageSheet, signal = new AbortController().signal,
+    fetchImpl = globalThis.fetch, progress = () => {} }) {
+    signal.throwIfAborted();
+    if (!roster || createHash('sha256').update(roster.bytes).digest('hex') !== roster.hash) throw new ReportError('本地排班表校验失败，请重新下载。');
+    if (roster.bytes.length > 20 * 1024 * 1024) throw new ReportError('排班附件超过 20 MB，无法直接上传飞书。');
+    progress('正在解析排班表');
+    const rows = rosterRecords(roster.bytes);
+    if (!rows.length) throw new ReportError('没有识别到可同步的班次。');
+    const sheets = new Set(rows.map(row => row.工作表));
+    const keys = new Set(rows.map(row => row.同步标识));
+    const meter = label => (done, total) => progress(label + ' ' + done + (total ? '/' + total : ''));
+    progress('正在连接飞书');
+    const table = await openTable(config, fetchImpl, signal);
+    const { file, shifts } = indexRecords(await table.records(meter('正在读取班次')));
+    const add = [], update = [], remove = [];
+    for (const [key, record] of shifts) {
+        if (keys.has(key)) continue;
+        if (!sheets.has(record.fields.工作表)) throw new ReportError('新排班缺少已同步的工作表，已保留飞书数据。');
+        if (Object.keys(record.fields).some(name => !Object.hasOwn(fields, name)) || record.fields.附件?.length) {
+            throw new ReportError('待移除班次包含手工补充内容，已保留飞书数据。');
+        }
+        remove.push(record);
+    }
+    for (const fields of rows) {
+        const existing = shifts.get(fields.同步标识);
+        if (!existing) add.push({ fields });
+        else if (!matches(existing, fields)) update.push({ record_id: existing.record_id, fields });
+    }
+    const fileKey = filePrefix + roster.hash;
+    const existing = file?.fields.附件;
+    if (existing?.length > 1) throw new ReportError('原件记录有多份附件，请检查后重试。');
+    const replaceFile = file?.fields.同步标识 !== fileKey || !existing?.length;
+    let previous;
+    if (existing?.length && (sheet || !replaceFile)) {
+        progress('正在核对 Excel 原件');
+        previous = await table.download(existing[0].file_token, file.fields.同步标识.slice(filePrefix.length));
+    }
+    const native = sheet && await syncSheet({ table, roster, previous, sheet, saveSheet, stageSheet, appId: config.appId, signal, progress });
+    await table.write('create', add, meter('正在新增班次'));
+    await table.write('update', update, meter('正在更新班次'));
+    const verifyShifts = saved => {
+        if (rows.some(row => !matches(saved.shifts.get(row.同步标识), row))) throw new ReportError('飞书班次核对失败，请重试。');
+        for (const old of remove) {
+            if (!isDeepStrictEqual(saved.shifts.get(old.fields.同步标识), old)) {
+                throw new ReportError('待移除班次在同步期间发生变更，已保留飞书数据。');
+            }
+        }
+    };
+    if (add.length || update.length) verifyShifts(indexRecords(await table.records(meter('正在核对班次'))));
+    const link = native ? { 原始排班: native.sheetUrl } : {};
+    const linkChanged = native && file?.fields.原始排班 !== native.sheetUrl;
+    let token = existing?.[0]?.file_token;
+    if (replaceFile) {
+        progress('正在上传 Excel 原件');
+        token = await table.upload(roster.bytes);
+        await table.download(token, roster.hash);
+        const fields = { 人员: filename, 岗位: '原件', 附件: [{ file_token: token }], 同步标识: fileKey, ...link };
+        if (file) await table.write('update', [{ record_id: file.record_id, fields }]);
+        else await table.write('create', [{ fields }]);
+    } else if (linkChanged) {
+        await table.write('update', [{ record_id: file.record_id, fields: link }]);
+    }
+    if (replaceFile || linkChanged || remove.length) {
+        const saved = indexRecords(await table.records(meter('正在核对原件与班次')));
+        verifyShifts(saved);
+        const attached = saved.file?.fields.附件;
+        if (!matches(saved.file, { 人员: filename, 岗位: '原件', 同步标识: fileKey, ...link }) ||
+            attached?.length !== 1 || attached[0].file_token !== token || (file && file.record_id !== saved.file.record_id)) {
+            throw new ReportError('飞书原件行核对失败，已保留旧班次，请重试。');
+        }
+    }
+    await table.write('delete', remove.map(row => row.record_id), meter('正在移除旧班次'));
+    return { sheets: sheets.size, shifts: rows.length, created: add.length, updated: update.length, removed: remove.length, ...native };
+}
+
+module.exports = { syncFeishuRoster, connectFeishu, writeRecords };

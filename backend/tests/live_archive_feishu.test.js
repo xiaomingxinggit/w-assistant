@@ -1,0 +1,190 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { shop, sample } = require('./live_archive_fixture');
+const { parseRoom } = require('../src/collector/live-archive/report');
+const { syncArchive } = require('../src/collector/live-archive/feishu');
+
+async function setup(t) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-test-'));
+    t.after(() => fs.rm(directory, { force: true, recursive: true }));
+    const appId = 'cli_synthetic', ownerId = 'ou_syntheticTestOwner';
+    await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'), JSON.stringify({ appId, ownerId }));
+    const settings = { directory, connectionConfig: async () => ({ appId, appSecret: 'unused' }) };
+    const tables = new Map(), calls = [], steps = [];
+    const app = { app_token: 'example', default_table_id: 'default', name: shop + '-直播大屏', url: 'https://test.feishu.cn/base/example' };
+    let owner = 'ou_generatedappalias', member = false;
+    const base = '/bitable/v1/apps/example';
+    const flags = {};
+    const fetchImpl = async (url, options) => {
+        const path = new URL(url).pathname.slice('/open-apis'.length);
+        const method = options.method;
+        const input = options.body ? JSON.parse(options.body) : null;
+        const ok = (data, extra = {}) => Response.json({ code: 0, data, ...extra });
+        calls.push(method + ' ' + path);
+        if (path.startsWith('/auth/')) return ok({}, { tenant_access_token: 'synthetic' });
+        if (path.endsWith('/metas/batch_query') && flags.deferOwner) {
+            flags.deferOwner = false;
+            return ok({ metas: [] });
+        }
+        if (path.endsWith('/metas/batch_query')) return ok({ metas: [{ doc_token: 'example', owner_id: flags.foreign ? 'ou_unknown' : owner }] });
+        if (path.endsWith('/public')) {
+            assert.equal(input.link_share_entity, 'closed');
+            assert.equal(input.external_access_entity, 'closed');
+            return ok({});
+        }
+        if (path.endsWith('/members')) {
+            if (flags.deferMember) {
+                flags.deferMember = false;
+                return ok({ items: [] });
+            }
+            if (owner === ownerId && flags.breakRoles) throw Error('interrupted');
+            if (method === 'POST') member = input.member_id === ownerId;
+            if (owner === ownerId && flags.pending) {
+                flags.pending = false;
+                return ok({ items: [{ member_id: appId, perm: 'full_access' }] });
+            }
+            return ok({ items: member ? [{ member_id: ownerId, perm: 'full_access' }, { member_id: appId, perm: 'edit' }] : [{ member_type: 'appid', member_id: appId, perm: 'full_access' }] });
+        }
+        if (path.endsWith('/transfer_owner')) {
+            assert.ok(member && url.includes('old_owner_perm=edit'));
+            owner = input.member_id;
+            return ok({});
+        }
+        if (path.endsWith('/apps')) {
+            assert.equal(input.name, app.name);
+            assert.equal(input.time_zone, 'Asia/Shanghai');
+            tables.set('default', { table_id: 'default', name: '数据表', rows: [{ fields: {} }] });
+            flags.abortOnCreate?.abort();
+            if (flags.uncertain) throw Error('lost response');
+            return ok({ app });
+        }
+        if (path === base) return ok({ app: flags.renamed ? { ...app, name: '大屏归档' } : app });
+        const [id, section, action] = path.slice((base + '/tables/').length).split('/');
+        if (!id && method === 'POST') {
+            const table_id = 'tbl' + tables.size;
+            tables.set(table_id, { ...input.table, table_id, rows: [] });
+            return ok({ table_id });
+        }
+        const table = tables.get(id);
+        if (method === 'DELETE') {
+            assert.equal(id, app.default_table_id);
+            tables.delete(id);
+            return ok({});
+        }
+        if (action) {
+            assert.equal(owner, ownerId);
+            if (flags.fail && table.name.endsWith('商品')) return Response.json({ code: 1254103 });
+            for (const row of input.records) {
+                if (action === 'batch_create') table.rows.push({ record_id: 'rec' + table.rows.length, ...row });
+                else if (action === 'batch_update') Object.assign(table.rows.find(r => r.record_id === row.record_id).fields, row.fields);
+                else assert.fail(action);
+            }
+            return ok({ records: input.records });
+        }
+        const items = !id ? [...tables.values()] : section === 'fields' ? table.fields : table.rows;
+        return ok({ items: items.length ? items : undefined, has_more: false, total: items.length });
+    };
+    const items = [parseRoom(shop, sample())];
+    const write = signal => syncArchive({ shop, settings, rows: items, signal, fetchImpl, progress: message => steps.push(message) });
+    return { write, items, calls, tables, flags, steps };
+}
+
+test('先建两张带类型的子表并转交本人，主表改名后仍可复用，数据不变时只读', async t => {
+    const { write, tables, calls, items, flags } = await setup(t);
+    const result = await write();
+    assert.deepEqual([result.sessions, result.products, result.created], [1, 3, 4]);
+    assert.match(result.productUrl, /^https:\/\/test.feishu.cn\/base\/example\?table=tbl/);
+    assert.deepEqual([...tables.values()].map(x => x.name), ['直播大屏-数据', '直播大屏-商品']);
+    const [data, products] = tables.values();
+    for (const [table, record] of [[data, items[0].summary], [products, items[0].products[0]]]) {
+        assert.deepEqual(table.fields.map(f => f.field_name).sort(), Object.keys(record).sort());
+        assert.equal(table.fields.find(f => f.field_name === '开播日期').type, 5);
+        assert.equal(table.fields.find(f => f.field_name === '场次ID').type, 1);
+        assert.equal(table.fields.find(f => f.field_name === '直播大屏').type, 15);
+    }
+    products.rows[0].fields.退款率 = '0.123';
+    products.rows.push({ fields: { 商品名称: '本人填写' } });
+    flags.renamed = true;
+    const again = await write();
+    assert.deepEqual([again.created, again.updated], [0, 0]);
+    items[0].products[0].累计成交金额 = 20;
+    const fixed = await write();
+    assert.equal(fixed.updated, 1);
+    assert.equal(products.rows[0].fields.累计成交金额, 20);
+    assert.equal(products.rows.length, 4);
+    assert.equal(calls.filter(s => s.endsWith('/apps')).length, 1);
+    assert.equal(calls.filter(s => s.endsWith('/transfer_owner')).length, 1);
+});
+
+test('中断后沿用原店表，检测所有权、记录重复和字段变化', async t => {
+    const { write, tables, flags } = await setup(t);
+    flags.fail = true;
+    await assert.rejects(write, /上限/);
+    flags.fail = false;
+    assert.equal((await write()).created, 3);
+    flags.foreign = true;
+    await assert.rejects(write, /所有者/);
+    flags.foreign = false;
+    const [data] = tables.values();
+    data.rows.push(structuredClone(data.rows[0]));
+    await assert.rejects(write, /重复/);
+    data.rows.pop();
+    data.fields[0].type = 2;
+    await assert.rejects(write, /字段/);
+});
+test('所有权刚转交时等待协作者列表刷新，不重复转交', async t => {
+    const { flags, write, calls } = await setup(t);
+    flags.pending = true;
+    assert.equal((await write()).created, 4);
+    assert.equal(calls.filter(s => s.endsWith('/transfer_owner')).length, 1);
+});
+
+test('已同步场次缩减少于飞书商品集合时不覆盖场次汇总或手填备注', async t => {
+    const { items, tables, write, calls } = await setup(t);
+    await write();
+    const [data, products] = tables.values();
+    products.rows[2].fields.备注 = '保留';
+    items[0].products.pop();
+    items[0].summary.商品数 = 2;
+    calls.length = 0;
+    await assert.rejects(write, /多余|不一致/);
+    assert.ok(!calls.some(path => path.includes('batch_update')));
+    assert.equal(data.rows[0].fields.商品数, 3);
+    assert.equal(products.rows[2].fields.备注, '保留');
+    items[0].products = [];
+    items[0].summary.商品数 = 0;
+    await assert.rejects(write, /多余|不一致/);
+});
+
+test('创建大表期间停止，保存返回的表标识后再停止，恢复不建第二份', async t => {
+    const { write, flags, calls } = await setup(t);
+    const stop = flags.abortOnCreate = new AbortController();
+    await assert.rejects(write(stop.signal), { name: 'AbortError' });
+    assert.equal(calls.filter(s => s.endsWith('/tables')).length, 0);
+    flags.abortOnCreate = null;
+    await write();
+    assert.equal(calls.filter(s => s.endsWith('/apps')).length, 1);
+});
+
+test('建表结果不确定时阻止盲目重复创建', async t => {
+    const { write, flags, calls } = await setup(t);
+    flags.uncertain = true;
+    await assert.rejects(write);
+    flags.uncertain = false;
+    await assert.rejects(write, /创建结果|建表结果/);
+    assert.equal(calls.filter(s => s.endsWith('/apps')).length, 1);
+});
+
+test('新表元数据与协作者尚未返回时重读，转交后立即被改名也可恢复', async t => {
+    const { write, flags, calls } = await setup(t);
+    flags.deferOwner = flags.deferMember = flags.breakRoles = true;
+    await assert.rejects(write, /无法连接飞书/);
+    flags.breakRoles = false;
+    flags.renamed = true;
+    await write();
+    assert.equal(calls.filter(s => s.endsWith('/apps')).length, 1);
+    assert.equal(calls.filter(s => s.endsWith('/transfer_owner')).length, 1);
+});

@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="/theme.css">
     <link rel="stylesheet" href="/performance/workspace.css">
     <link rel="stylesheet" href="/settings.css">
+    <link rel="stylesheet" href="/feishu-sync.css">
+    <link rel="stylesheet" href="/feishu-live.css">
     <link rel="stylesheet" href="/industry.css">
     <style>
         * {
@@ -1134,6 +1136,7 @@
             <button type="button" id="liveTab" role="tab" aria-selected="true" aria-controls="livePanel">直播监控</button>
             <button type="button" id="qianchuanTab" role="tab" aria-selected="false" aria-controls="qianchuanPanel" tabindex="-1">乘方商品</button>
             <button type="button" id="performanceTab" role="tab" aria-selected="false" aria-controls="performancePanel" tabindex="-1">业绩汇总</button>
+            <button type="button" id="feishuTab" role="tab" aria-selected="false" aria-controls="feishuPanel" tabindex="-1" hidden data-enabled="<!--FEISHU_SYNC_ENABLED-->">飞书同步</button>
             <button type="button" id="industryTab" role="tab" aria-selected="false" aria-controls="industryPanel" tabindex="-1" hidden data-industry="<!--INDUSTRY_ENABLED-->">行业榜单</button>
         </div>
         <div id="collectionFeedback" hidden>
@@ -1360,6 +1363,100 @@
             <p id="performanceLoadStatus" role="status">正在加载业绩汇总…</p>
             <button id="performanceRetry" type="button" hidden>重新加载</button>
             <div id="performanceWorkspace" hidden><!--PERFORMANCE_WORKSPACE--></div>
+        </section>
+
+        <section id="feishuPanel" role="tabpanel" aria-labelledby="feishuTab" hidden>
+            <div id="feishuAreas" class="fs-modes" role="group" aria-label="同步内容">
+                <button id="feishuRosterMode" type="button" aria-pressed="true" aria-controls="feishuRosterSection">排班表</button>
+                <button id="feishuLiveMode" type="button" aria-pressed="false" aria-controls="archivePanel">直播大屏</button>
+            </div>
+            <div id="feishuRosterSection">
+            <div class="fs-heading">
+                <h2>直播间排班表</h2>
+                <span id="feishuBadge">读取中</span>
+                <time id="feishuSyncedAt"></time>
+                <div class="fs-actions">
+                    <button type="button" id="feishuConfigure" hidden>飞书设置</button>
+                    <button type="button" id="feishuRetry" hidden>重试上传</button>
+                    <button type="button" id="feishuStart" title="从钉钉下载最新排班并同步到飞书，会短暂使用键鼠" disabled>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M20.5 10A8.8 8.8 0 0 0 6 5.5L3.5 8M3.5 3v5h5M3.5 14A8.8 8.8 0 0 0 18 18.5l2.5-2.5m0 5v-5h-5"/>
+                        </svg>
+                        立即同步
+                    </button>
+                    <button type="button" id="feishuStop" hidden>停止同步</button>
+                </div>
+            </div>
+            <p id="feishuSyncStatus" role="status" hidden></p>
+            <div class="fs-toolbar">
+                <div class="fs-modes" role="group" aria-label="排班视图">
+                    <button type="button" id="feishuOriginalMode" aria-pressed="true" aria-controls="feishuOriginal">原版排班表</button>
+                    <button type="button" id="feishuLinkedMode" aria-pressed="false" aria-controls="feishuLinked">关联多维表格</button>
+                </div>
+                <div class="fs-links">
+                    <a id="feishuNative" target="_blank" rel="noopener noreferrer" hidden>打开电子表格</a>
+                    <a id="feishuOpen" target="_blank" rel="noopener noreferrer" hidden>打开多维表格</a>
+                </div>
+            </div>
+            <p id="feishuPreviewStatus" role="status">正在读取原件…</p>
+            <div id="feishuOriginal" hidden>
+                <div id="feishuGrid" tabindex="0" aria-label="原版排班表"></div>
+                <output id="feishuCell" hidden></output>
+                <div class="fs-sheet-tools">
+                    <div id="feishuMonths" role="group" aria-label="工作表"></div>
+                    <select id="feishuZoom" aria-label="缩放">
+                        <option>65%</option><option>75%</option><option>85%</option>
+                        <option selected>100%</option><option>115%</option><option>125%</option>
+                    </select>
+                </div>
+            </div>
+            <div id="feishuLinked" hidden>
+                <div class="fs-search">
+                    <input id="feishuFilter" type="search" aria-label="搜索班次" placeholder="搜索人员、店铺或日期" autocomplete="off">
+                    <select id="feishuRole" aria-label="岗位">
+                        <option value="">全部岗位</option><option>主播</option><option>中控</option><option>场控</option>
+                    </select>
+                    <select id="feishuMonth" aria-label="筛选工作表"></select>
+                </div>
+                <div id="feishuRecords" tabindex="0">
+                    <table>
+                        <thead><tr><th>日期</th><th>店铺</th><th>岗位</th><th>人员</th><th>时段</th><th>工时</th><th>原表位置</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+            </div>
+            <section id="archivePanel" aria-labelledby="feishuLiveMode" hidden>
+                <div class="fs-heading">
+                    <h2>离线直播大屏</h2>
+                    <div class="fs-actions">
+                        <button id="archiveResume" type="button" hidden>继续同步</button>
+                        <button id="archiveStart" type="button" disabled>同步到飞书</button>
+                        <button id="archiveStop" type="button" hidden>停止同步</button>
+                    </div>
+                </div>
+                <div class="la-range">
+                    <span>开播日期</span>
+                    <div class="la-dates">
+                        <input type="date" id="archiveFrom" aria-label="开播起始日" required>
+                        <span>至</span>
+                        <input type="date" id="archiveTo" aria-label="开播结束日" required>
+                    </div>
+                    <div class="fs-modes" role="group" aria-label="快捷日期">
+                        <button type="button" data-archive-range="yesterday" aria-pressed="true">昨天</button>
+                        <button type="button" data-archive-range="month" aria-pressed="false">本月</button>
+                        <button type="button" data-archive-range="last" aria-pressed="false">上月</button>
+                    </div>
+                </div>
+                <div class="la-board">
+                    <div class="la-head">
+                        <label><input type="checkbox" id="archiveAll">全选直播间</label>
+                        <span>同步进度</span><span>场次</span><span>商品</span><span>飞书多维表格</span>
+                    </div>
+                    <div id="archiveShops"></div>
+                </div>
+                <p id="archiveStatus" role="status"></p>
+            </section>
         </section>
 
         <section id="industryPanel" role="tabpanel" aria-labelledby="industryTab" hidden>
@@ -3480,6 +3577,7 @@
                 const tabId = tabs[index].id;
                 if (tabId === 'qianchuanTab' && !loading) void load(true);
                 if (tabId === 'performanceTab') void showPerformance();
+                if (tabId === 'feishuTab') window.dispatchEvent(new CustomEvent('feishu:show', { detail: { loadScript } }));
                 if (tabId === 'industryTab') window.dispatchEvent(new Event('industry:show'));
             }
 
@@ -3522,7 +3620,8 @@
             prev.addEventListener('click', () => { page--; render(); });
             next.addEventListener('click', () => { page++; render(); });
             pageSizeSelect.addEventListener('change', () => { pageSize = Number(pageSizeSelect.value) || 30; page = 1; render(); });
-            const initialTab = tabs.findIndex((tab) => `#${tab.id.replace(/Tab$/, '')}` === window.location.hash);
+            const initialHash = window.location.hash === '#feishu-live' ? '#feishu' : window.location.hash;
+            const initialTab = tabs.findIndex((tab) => `#${tab.id.replace(/Tab$/, '')}` === initialHash);
             if (initialTab !== -1) selectTab(initialTab);
         }
         window.addEventListener('DOMContentLoaded', setupQianchuan);
@@ -4080,10 +4179,23 @@
             connectSse();
         });
     </script>
+    <aside id="archiveFloat" aria-label="直播大屏同步进度" hidden>
+        <div class="la-float-head">
+            <button type="button" id="archiveJump" title="查看直播大屏同步">直播大屏</button>
+            <span id="archiveCount"></span>
+            <button type="button" id="archiveToggle" aria-controls="archiveSteps" aria-expanded="true" aria-label="收起同步进度">
+                <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="m5 8 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+        </div>
+        <ol id="archiveSteps"></ol>
+    </aside>
     <script src="/settings.js" defer></script>
+    <script src="/feishu-grid.js" defer></script>
+    <script src="/feishu-sync.js" defer></script>
     <script src="/live-monitor.js" defer></script>
     <script src="/live-preview.js" defer></script>
     <script src="/verification.js" defer></script>
+    <script src="/feishu-live.js" defer></script>
     <script src="/collection.js" defer></script>
     <script src="/industry.js" defer></script>
     <script src="/commands.js" defer></script>

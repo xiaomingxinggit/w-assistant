@@ -1,6 +1,7 @@
 (() => {
     'use strict';
 
+    const XLSX = typeof module === 'object' ? require('xlsx-js-style/dist/xlsx.bundle.js') : globalThis.XLSX;
     const stores = Object.freeze(['chikoku鞋类旗舰店', 'chikoku官方旗舰店', 'chikoku女鞋旗舰店']);
     const headers = [
         '', '主播时间', '主播人员', '主播时长', '时间段成交', '时间段消耗', '时间段roi', '当天整体roi',
@@ -54,14 +55,14 @@
         return Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 10) === date ? date : '';
     }
 
-    function readShift(value) {
+    function readShift(value, allowExtendedEnd = false) {
         const rawShift = cellText(value);
         const match = rawShift.match(shiftPattern);
         if (!match) return null;
 
         const [fromHour, fromMinute, toHour, toMinute] = match.slice(1).map(Number);
         if (fromHour > 24 || toHour > 24 || fromMinute > 59 || toMinute > 59
-            || (fromHour === 24 && fromMinute !== 0) || (toHour === 24 && toMinute !== 0)) return null;
+            || (fromHour === 24 && fromMinute !== 0) || (!allowExtendedEnd && toHour === 24 && toMinute !== 0)) return null;
 
         const startMinute = fromHour * 60 + fromMinute;
         let endMinute = toHour * 60 + toMinute;
@@ -87,7 +88,7 @@
                 const storeTitle = cellText(titles[column]);
                 const store = stores.find((name) => storeTitle.startsWith(name)) ?? storeTitle;
                 const date = civilDate(rows[0]?.[column], date1904);
-                if (!store || !date) continue;
+                if (!store || !date || cellText(rows[marker + 1]?.[column]) === '中控') continue;
                 const group = `${marker}:${column}`;
                 for (let row = marker + 2; row < nextMarker; row++) {
                     for (const [offset, role] of ['主播', '中控'].entries()) {
@@ -100,6 +101,31 @@
             }
         }
         return schedule;
+    }
+
+    function rosterSheets(book, range) {
+        const matching = new Map();
+        let latest = '';
+        // 历史整月的次月首日只用于匹配上月跨夜班的小时明细。
+        const overnight = range && range.startDate.endsWith('-01') && range.endDate.endsWith('-01') && range.endDate > range.startDate;
+        for (const name of book.SheetNames) {
+            const ref = book.Sheets[name]['!ref'];
+            if (!ref) continue;
+            const { s, e } = XLSX.utils.decode_range(ref);
+            if ((e.c - s.c + 1) * (e.r + 1) > 2_000_000) throw new Error('排班表范围过大。');
+            for (const shift of readSchedule(book, name)) {
+                if (shift.role !== '主播' || !stores.includes(shift.store) ||
+                    /^(?:休|休息|待定|空班|-+)?$/.test(shift.person.replace(/^兼职[\s_—–~～:：-]*/, ''))) continue;
+                const month = shift.date.slice(0, 7);
+                if (month > latest) latest = month;
+                if (range && (shift.date < range.startDate || shift.date > range.endDate || (overnight && shift.date === range.endDate))) continue;
+                const previous = matching.get(name);
+                if (!previous || (range ? month < previous : month > previous)) matching.set(name, month);
+            }
+        }
+        const sheets = [...matching.keys()].sort((a, b) => range
+            ? matching.get(a).localeCompare(matching.get(b)) : matching.get(b).localeCompare(matching.get(a)));
+        return { latest, sheets };
     }
 
     function parseAmount(value) {
@@ -323,7 +349,11 @@
         return { totalFile: workbookFile('直播间业绩汇总.xlsx', totalRows), storeFiles };
     }
 
+    if (typeof module === 'object') {
+        module.exports = { rosterSheets, readGrid, civilDate, readShift, shiftPattern };
+        return;
+    }
     window.performanceCalc = Object.freeze({
-        stores, readWorkbook, readSchedule, readHourly, shiftValue, createReports, groupSyncedDetails, syncedDetailFile
+        stores, readWorkbook, readSchedule, rosterSheets, readHourly, shiftValue, createReports, groupSyncedDetails, syncedDetailFile
     });
 })();

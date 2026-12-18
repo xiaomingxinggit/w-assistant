@@ -12,12 +12,15 @@
     const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
     const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
     const sources = { report: {}, parttime: {} };
+    let rosterTask;
+    let requestedRoster;
     const detailFiles = {};
     const manualDetailFiles = new Map();
     const syncedDetailFiles = new Map();
     const clearedSyncedVersions = new Map();
     const detailInputs = new Map();
     let syncedPeriod;
+    let rosterPeriod;
     let syncingDetails = false;
     let refreshAfterSync = false;
     let clearRevision = 0;
@@ -69,7 +72,7 @@
         const text = label?.querySelector('[data-wp-file-name]');
         if (!text) return;
         text.dataset.empty ||= text.textContent;
-        text.textContent = file ? (synced ? '已同步 ' : '') + file.name : text.dataset.empty;
+        text.textContent = file ? (synced ? '已同步 ' : '') + file.name.replace(/\u00b7/g, ' ') : text.dataset.empty;
         label.dataset.selected = String(Boolean(file));
     }
 
@@ -107,7 +110,7 @@
     }
 
     function setOptions(select, options, selected) {
-        select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+        select.replaceChildren(...options.map(([value, label]) => new Option(label.replace(/\u00b7/g, ' '), value)));
         select.value = selected;
     }
 
@@ -314,9 +317,11 @@
             if (!response.ok) throw new Error('读取同步归档失败');
             const { snapshots } = await response.json();
             if (!Array.isArray(snapshots)) throw new Error('同步归档格式异常');
-            syncedPeriod = calc.groupSyncedDetails(snapshots)[0];
+            const periods = calc.groupSyncedDetails(snapshots);
+            syncedPeriod = rosterPeriod ? periods.find(period => period.key === rosterPeriod) : periods[0];
             if (requestedClear !== clearRevision) ignoreCurrentSyncedVersions();
             const changed = applyDetails();
+            if (changed && active === 'parttime') void refreshPartTime();
             const mayUpdate = requestedStatus === reportStatusRevision && !pendingReport &&
                 (!reportStatus.hasAttribute('data-error') || statusBeforeSyncError !== undefined);
             if (changed && mayUpdate) {
@@ -346,12 +351,85 @@
         }
     }
 
+    function manualRoster(state) {
+        window.dispatchEvent(new CustomEvent('performance:manual-roster', { detail: { id: rosterTask?.id, state } }));
+    }
+
+    function checkManualSheet() {
+        const source = sources.report;
+        if (source.manualTask !== rosterTask?.id || rosterTask?.roster !== 'pending' || rosterTask.state !== 'paused' || !source.validSheets) return;
+        const valid = source.validSheets.includes(source.sheet);
+        manualRoster(valid ? 'ready' : 'invalid');
+        status('report', valid ? '已选择排班表，可继续采集千川。' : '该工作表没有采集区间内的主播班次。', !valid);
+    }
+
+    function showSheets(select, state) {
+        setOptions(select, state.workbook.SheetNames.map(name => [name, name]), state.sheet);
+        select.disabled = false;
+    }
+
+    async function loadSyncedRoster(task) {
+        const state = sources.report;
+        const newSource = task.id !== rosterTask?.id || task.roster !== rosterTask?.roster;
+        if (task.roster === 'pending' && task.state === 'running' && rosterTask?.state === 'paused') {
+            // 重试沿用同一任务编号，清空手动文件后仍要接收这次新下载的排班。
+            requestedRoster = undefined;
+        }
+        rosterTask = task;
+        if (newSource && (task.roster === 'synced' || task.roster === 'manual')) {
+            const key = task.job.startDate + '/' + task.job.endDate;
+            if (key !== rosterPeriod) {
+                rosterPeriod = key;
+                if (syncedPeriod?.key !== key) {
+                    syncedPeriod = undefined;
+                    applyDetails();
+                    if (syncingDetails) refreshAfterSync = true;
+                    else void loadSyncedDetails();
+                }
+            }
+        }
+        if (task.roster === 'pending' || task.roster === 'manual') return;
+        // 手选和清空锁定整个任务，自动读取则跟随该任务再次校验后的原件版本。
+        if (task.roster === 'synced' && requestedRoster === task.id) return;
+        const key = task.roster === 'synced' ? task.id + '/' + task.rosterVersion : 'saved';
+        if (requestedRoster === key || (key === 'saved' && (state.file || clearRevision))) return;
+        requestedRoster = key;
+        const version = state.version;
+        const current = () => requestedRoster === key && state.version === version && !['pending', 'manual'].includes(rosterTask.roster);
+        try {
+            const response = await fetch('/api/qianchuan/collection/schedule', { cache: 'no-store' });
+            if ((response.status === 204 || response.status === 404) && key === 'saved') return;
+            if (!response.ok || response.status === 204) throw new Error();
+            const file = new File([await response.arrayBuffer()], '全新直播间排班表.xlsx', { type: response.headers.get('Content-Type') });
+            if (!current()) return;
+            const workbook = await calc.readWorkbook(file);
+            if (!current()) return;
+            const sheet = decodeURIComponent(response.headers.get('X-Roster-Sheet') || '');
+            if (!workbook.SheetNames.includes(sheet)) throw new Error();
+            Object.assign(state, { file, workbook, sheet, version: (version ?? 0) + 1, validSheets: null });
+            const input = get('schedule-file');
+            input.value = '';
+            setFileLabel(input, file, true);
+            showSheets(get('schedule-sheet'), state);
+            invalidateReport();
+            status('report', '已同步钉钉排班表。');
+            if (!sources.parttime.file) void refreshPartTime();
+        } catch {
+            if (!current()) return;
+            requestedRoster = undefined;
+            status('report', '读取钉钉排班表失败，可手动上传或切回页面重试。', true);
+        }
+    }
+
     function setupSource(view, input, select, field) {
         const state = sources[view];
         bindFile(input, async (file) => {
             const version = (state.version ?? 0) + 1;
             const previous = state.sheet;
-            Object.assign(state, { version, file, workbook: null, sheet: '' });
+            const fallback = view === 'report' && rosterTask?.roster === 'pending' && rosterTask.state === 'paused';
+            Object.assign(state, { version, file, workbook: null, sheet: '', validSheets: null, manualTask: fallback ? rosterTask.id : null });
+            if (view === 'report' && rosterTask?.id && !fallback) requestedRoster = rosterTask.id;
+            if (fallback) manualRoster('reading');
             setOptions(select, [], '');
             select.disabled = true;
             if (view === 'report') invalidateReport();
@@ -363,22 +441,33 @@
                 if (!sheets.length) throw new Error('工作簿没有可读取的工作表。');
                 state.workbook = workbook;
                 state.sheet = preferredSheet(sheets, previous);
-                setOptions(select, sheets.map((name) => [name, name]), state.sheet);
-                select.disabled = false;
+                if (fallback && state.manualTask === rosterTask.id) {
+                    state.validSheets = calc.rosterSheets(workbook, rosterTask.job).sheets;
+                    state.sheet = state.validSheets[0] || state.sheet;
+                }
+                showSheets(select, state);
                 if (field) field.hidden = false;
-                if (view === 'report') {
+                if (state.validSheets) {
+                    checkManualSheet();
+                } else if (view === 'report') {
                     status(view, Object.keys(detailFiles).length ? '已选择排班表，可生成业绩表。' : '已选择排班表。请选择千川小时级明细。');
                 } else {
                     void refreshPartTime();
                 }
             } catch (error) {
-                if (version === state.version) status(view, error.message, true);
+                if (version !== state.version) return;
+                if (fallback && state.manualTask === rosterTask.id) manualRoster('invalid');
+                status(view, error.message, true);
             }
         });
         select.addEventListener('change', () => {
             state.sheet = select.value;
-            if (view === 'report') invalidateReport();
-            else void refreshPartTime();
+            if (view === 'report') {
+                state.version = (state.version ?? 0) + 1;
+                if (rosterTask?.id) requestedRoster = rosterTask.id;
+                invalidateReport();
+                checkManualSheet();
+            } else void refreshPartTime();
         });
     }
 
@@ -400,7 +489,9 @@
 
     get('reset').addEventListener('click', () => {
         const source = sources.report;
-        Object.assign(source, { version: (source.version ?? 0) + 1, workbook: null, file: null, sheet: '' });
+        Object.assign(source, { version: (source.version ?? 0) + 1, workbook: null, file: null, sheet: '', validSheets: null });
+        requestedRoster = rosterTask?.state === 'paused' && rosterTask.roster === 'pending' ? undefined : rosterTask?.id;
+        manualRoster('');
         clearRevision++;
         ignoreCurrentSyncedVersions();
         manualDetailFiles.clear();
@@ -566,12 +657,15 @@
         });
     }
 
+    window.addEventListener('qianchuan:roster', ({ detail }) => void loadSyncedRoster(detail));
     window.addEventListener('performance:show', () => {
         refreshVisibleDetails();
         requestAnimationFrame(syncCharts);
     });
     window.addEventListener('qianchuan:archive', ({ detail }) => {
         if (detail.type !== 'performance') return;
+        // 油猴归档不带任务区间。独立补传后恢复选择最新区间。
+        if (!detail.startDate && !(rosterTask?.roster && ['running', 'paused'].includes(rosterTask.state))) rosterPeriod = undefined;
         if (syncingDetails) refreshAfterSync = true;
         else void loadSyncedDetails();
     });

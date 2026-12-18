@@ -35,6 +35,7 @@
     let downloading = false;
     let connectionError = '';
     let notice = '';
+    let manualRoster = '';
 
     function recent() {
         if (!archive.value) return;
@@ -109,14 +110,15 @@
         stop.hidden = !active();
         resume.hidden = task?.state !== 'paused';
         stop.disabled = posting || task?.state === 'stopping';
-        resume.disabled = posting || unavailable;
+        resume.disabled = posting || unavailable || manualRoster === 'reading' || manualRoster === 'invalid';
         status.textContent = clean(connectionError || notice);
         status.dataset.state = connectionError || notice ? 'error' : '';
 
         const state = task?.state;
         const waiting = state === 'running' && task.waitingForVerification;
         showVerification(task, posting, connectionError || notice);
-        const stateLabel = waiting ? '等待验证' : labels[state];
+        const syncing = task?.roster === 'pending';
+        const stateLabel = syncing && state === 'running' ? '同步排班中' : waiting ? '等待验证' : labels[state];
         for (const { type, trigger } of entries) {
             trigger.disabled = locked || unavailable;
             trigger.textContent = active() && task.job.type === type ? stateLabel : '自动采集';
@@ -129,8 +131,20 @@
         const name = task.job.type === 'performance' ? '直播业绩' : '商品统计';
         get('collectionShop').textContent = task.shop ? name + '  第 ' + index + ' / ' + task.total + ' 家  ' + clean(task.shop) : name;
         get('collectionState').textContent = stateLabel;
-        get('collectionMessage').textContent = clean(task.message);
+        let message = task.message;
+        if (syncing && state === 'paused') {
+            message = {
+                reading: '正在读取排班表',
+                invalid: '请重新上传排班表，或清空选择后重试钉钉。',
+                ready: '已选择排班表，点击继续采集千川。'
+            }[manualRoster] || message + ' 可上传排班表后继续，或直接继续重试钉钉。';
+        }
+        get('collectionMessage').textContent = clean(message);
         get('collectionWarnings').textContent = (task.warnings || []).slice(-2).map(clean).join(' ');
+    }
+
+    function notifyRoster() {
+        if (task) window.dispatchEvent(new CustomEvent('qianchuan:roster', { detail: task }));
     }
 
     function accept(next) {
@@ -138,6 +152,9 @@
         const previous = task;
         task = next;
         connectionError = '';
+        if (task.id !== previous?.id || task.state !== 'paused' || task.roster !== 'pending') manualRoster = '';
+        if (!previous || task.id !== previous.id || task.roster !== previous.roster ||
+            task.rosterVersion !== previous.rosterVersion || task.state !== previous.state) notifyRoster();
         if (previous && (task.id !== previous.id || task.state !== previous.state)) notice = '';
         if (active()) showJob(task.job);
         if (!previous || !task.job) return;
@@ -188,13 +205,14 @@
         if (posting || !task) return;
         if (name === 'start' && (active() || connectionError)) return;
         if (name === 'stop' && !['running', 'paused'].includes(task.state)) return;
-        if (name === 'resume' && (task.state !== 'paused' || connectionError)) return;
+        if (name === 'resume' && (task.state !== 'paused' || resume.disabled)) return;
         cancelPoll();
         posting = true;
         notice = '';
         let awaitingResult = false;
         try {
             const payload = name === 'start' ? jobValues(type) : { id: task.id };
+            if (name === 'resume' && manualRoster === 'ready') payload.manualRoster = true;
             render();
             awaitingResult = true;
             accept(await request(endpoint + '/' + name, {
@@ -282,6 +300,12 @@
         });
         panel.addEventListener('input', () => { notice = ''; render(); });
     }
+    window.addEventListener('performance:show', notifyRoster);
+    window.addEventListener('performance:manual-roster', ({ detail }) => {
+        if (task?.roster !== 'pending' || task.state !== 'paused' || detail.id !== task.id) return;
+        manualRoster = detail.state;
+        render();
+    });
     archive.addEventListener('change', recent);
     get('collectionRecent').addEventListener('click', recent);
     month.addEventListener('change', selectMonth);

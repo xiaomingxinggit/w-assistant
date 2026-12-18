@@ -6,6 +6,8 @@
 /backend/data/qianchuan_live_performance/
 /backend/data/qianchuan_live_performance.db*
 /backend/data/qianchuan-task.json*
+/backend/data/全新直播间排班表.xlsx
+/backend/data/roster-*.xlsx.tmp
 /backend/data/logs/
 /backend/data/industry_rankings.db*
 /backend/node_modules/
