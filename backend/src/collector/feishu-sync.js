@@ -1,4 +1,4 @@
-const { createHash, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { acquireLock } = require('../storage/settings');
@@ -8,16 +8,7 @@ const { filename, readSavedRoster, syncRoster } = require('./dingtalk-roster');
 const { syncFeishuRoster } = require('./feishu-base');
 const { validSheetUrl } = require('./feishu-sheet');
 
-function target(settings, resource) {
-    if (!resource || !settings.appId || !settings.hasAppSecret) return null;
-    const { appToken, tableId, documentUrl } = resource;
-    if (![appToken, tableId].every(id => typeof id === 'string' && /^[\w-]{1,256}$/.test(id))) return null;
-    const url = URL.canParse(documentUrl) && new URL(documentUrl);
-    if (!url || url.protocol !== 'https:' || !url.hostname.endsWith('.feishu.cn') || url.port || url.username || url.password ||
-        url.pathname.replace(/\/$/, '') !== '/base/' + appToken) return null;
-    const key = createHash('sha256').update([settings.appId, appToken, tableId].join('/')).digest('hex');
-    return { key, appToken, tableId, url: url.origin + '/base/' + appToken + '?table=' + tableId };
-}
+const { FeishuSetup, target } = require('./feishu-setup');
 
 class FeishuSync {
     constructor({ settings, browser, dataDir, download, fetchImpl }) {
@@ -29,18 +20,20 @@ class FeishuSync {
         this.file = path.join(settings.directory, 'feishu-roster.json');
         this.binding = path.join(settings.directory, 'feishu-roster-sheet.json');
         this.cache = path.join(settings.directory, 'feishu-roster');
+        this.setup = new FeishuSetup(this);
         this.job = { state: 'idle', message: '' };
     }
 
     async destination() {
         const settings = await this.settings.read();
         const explicit = settings.resources.find(item => item.id === 'ai-data-roster');
-        if (explicit) return target(settings, explicit);
         if (!settings.resources.length) return null;
         // 删除后重新粘贴的链接会得到新 ID，只允许恢复同一应用和子表。
         let binding;
         try { binding = JSON.parse(await fs.readFile(this.binding, 'utf8')); }
-        catch { return null; }
+        catch (error) { return error.code === 'ENOENT' && explicit ? target(settings, explicit) : null; }
+        if (binding?.appId !== settings.appId) return null;
+        if (explicit) return target(settings, explicit);
         for (const resource of settings.resources) {
             const dest = target(settings, resource);
             if (dest && dest.key === binding?.key) return dest;

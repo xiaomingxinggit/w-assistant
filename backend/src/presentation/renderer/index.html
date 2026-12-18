@@ -1615,6 +1615,25 @@
                                     <button class="settings-quiet settings-clear" id="feishuClearSecret" type="button" hidden>清除</button>
                                 </div>
                             </div>
+                            <div class="settings-setup" id="feishuSetup" hidden>
+                                <div class="settings-resource-heading">
+                                    <h3>排班与直播大屏</h3>
+                                    <button class="settings-quiet settings-add-resource" id="feishuInitialize" type="button"
+                                        aria-controls="feishuSetupReview" aria-expanded="false" disabled>初始化同步</button>
+                                    <span id="feishuSetupBound" hidden>已绑定</span>
+                                </div>
+                                <div class="settings-setup-review" id="feishuSetupReview" hidden>
+                                    <dl>
+                                        <dt>应用</dt><dd id="feishuSetupApp"></dd>
+                                        <dt>所有者</dt><dd id="feishuSetupOwner"></dd>
+                                    </dl>
+                                    <p>创建「直播间排班表」并转交给该所有者</p>
+                                    <div class="settings-setup-actions">
+                                        <button class="settings-quiet" id="feishuCancelSetup" type="button">取消</button>
+                                        <button class="settings-save" id="feishuConfirmSetup" type="button">确认创建</button>
+                                    </div>
+                                </div>
+                            </div>
                         </section>
                         <section class="settings-card" aria-labelledby="feishuResourceTitle">
                             <div class="settings-card-heading">

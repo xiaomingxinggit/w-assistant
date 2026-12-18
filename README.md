@@ -139,6 +139,31 @@ npm start
 
 ### 7. 飞书同步与设置
 
+#### 新电脑首次使用
+
+只需把 [Windows x64 便携版](https://github.com/xiaomingxinggit/w-assistant/releases/latest) 发给同事。每个人用自己的 Windows 用户、钉钉账号和飞书自建应用，不要复制他人的设置目录、排班副本或 Chrome 登录资料。已显示「已绑定」的用户可直接继续同步。
+
+1. 登录电脑版钉钉，确认能搜索并下载《全新直播间排班表.xlsx》。Windows 需要简体中文 OCR。自动下载期间保持桌面解锁，暂时不要操作鼠标键盘。
+2. 在[飞书开放平台](https://open.feishu.cn/app)准备本人为所有者的企业自建应用，开通下表所需的应用身份权限并发布生效。如需审批，请联系本企业管理员。不要把 App Secret 发给其他人。
+3. 打开「系统设置 → 飞书」，输入自己的 App ID 和 App Secret，点「保存」，再点「初始化同步」。核对应用名和所有者 Open ID。确认是自己的应用后点「确认创建」。软件会创建「直播间排班表」多维表格并转交给该所有者，应用保留编辑权限。无需手动建列或粘贴链接。
+4. 打开「飞书同步 → 排班表」，点「立即同步」。首次成功同步会生成同名的原版电子表格。当天改班后再点一次即可获取新版。首次同步某店的直播大屏时才会为该店建表，需要在本机专用 Chrome 登录对应店铺。
+
+| 用途 | 可用权限组合 |
+| --- | --- |
+| [核对应用所有者](https://open.feishu.cn/document/server-docs/application-v6/application/get) | `application:application:self_manage` |
+| [创建多维表格](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app/create)和[配置子表](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table/create) | `bitable:app` |
+| [导入 Excel](https://open.feishu.cn/document/server-docs/docs/drive-v1/import_task/create)、[读取文件元数据](https://open.feishu.cn/document/server-docs/docs/drive-v1/file/batch_query)、[更新电子表格](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/write-data-to-a-single-range)和[转交文档](https://open.feishu.cn/document/server-docs/docs/permission/permission-member/transfer_owner) | `drive:drive` 可覆盖这些操作。使用细分授权时需覆盖导入、元数据、电子表格读写、素材和文档权限管理 |
+
+同一 Windows 账号的桌面版和 Web 版共用飞书绑定。用 `Win + R` 打开下列 Windows 路径，系统会自动替换当前用户目录。无需设置发送者的盘符。
+
+| 文件 | 路径 |
+| --- | --- |
+| 桌面版下载并校验的排班 | `%APPDATA%\w-assistant\data\全新直播间排班表.xlsx` |
+| 独立 Web 服务下载并校验的排班 | 项目目录下的 `backend/data/全新直播间排班表.xlsx` |
+| 两种入口共用的飞书预览 | `%APPDATA%\w-assistant\settings\feishu-roster\全新直播间排班表.xlsx` |
+
+#### 日常同步
+
 在「飞书同步 → 排班表」中点击「立即同步」，总控会从钉钉下载排班、核对 Excel 原件，并同步到已绑定的飞书电子表格和排班多维表格。这一路径不启动千川。「业绩汇总 → 自动采集」也会在钉钉下载成功后后台同步同一份原件。飞书失败不影响本次千川采集，可点「重试上传」复用本机已校验的文件。手动选取的排班仅在当前窗口使用。
 
 - 「原版排班表」按月展示最近一次同步成功的 Excel，可切换工作表、缩放或点选单元格查看全文。「打开电子表格」进入飞书对应月份。
@@ -146,7 +171,7 @@ npm start
 
 普通改班沿用电子表格链接。遇到新增月份或版式变化需要重新导入时，保留旧文档，核对新表后更新入口。新文档转交给已绑定的个人账号，应用保留编辑权限。飞书中的修改不会回写钉钉。原表和飞书转换效果有差异时以 Excel 附件为准。
 
-点击总控右上角的「系统设置」，也可按 `Ctrl+,` 打开。在「飞书」中填写一次自建应用的 App ID 和 App Secret，再到「文档与多维表格」粘贴资源链接。点击「添加链接」可继续添加其他文档或表格。每个链接都有独立的 App Token 和 Table ID，粘贴多维表格直链时会自动带入，也可在该项的高级设置中修改。
+如需管理其他文档，点击总控右上角的「系统设置」或按 `Ctrl+,`，在「飞书 → 文档与多维表格」点击「添加链接」并粘贴资源链接。每个链接都有独立的 App Token 和 Table ID，粘贴多维表格直链时会自动带入，也可在该项的高级设置中修改。
 
 填齐应用凭证和多维表格链接后，总控会自动测试该表的读取权限。点击相应链接的「测试连接」可立即重试。添加、修改或移除链接后点击「保存」，下次打开时会按原顺序显示。升级前保存的链接会出现在第一项，已有密钥可继续使用。
 

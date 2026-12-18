@@ -42,7 +42,7 @@
         stop.disabled = posting || state === 'stopping';
         retry.hidden = active || !url || !data.canRetry;
         retry.disabled = posting;
-        if (!url) message('请在飞书设置中绑定排班多维表格。');
+        if (!url) message('请在飞书设置中保存应用凭证，再点「初始化同步」。');
         else if (!canDownload) message('从钉钉下载排班需要 Windows 本机总控。');
         else message(active || state === 'failed' ? data.message : '');
     }

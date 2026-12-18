@@ -16,6 +16,11 @@
     const addButton = byId('addFeishuResource');
     const list = byId('feishuResourceList');
     const template = byId('feishuResourceTemplate');
+    const setupEnabled = byId('feishuTab')?.dataset.enabled === 'true';
+    const initialize = byId('feishuInitialize');
+    const setupReview = byId('feishuSetupReview');
+    const confirmSetup = byId('feishuConfirmSetup');
+    const cancelSetup = byId('feishuCancelSetup');
     const resourceKeys = ['documentUrl', 'appToken', 'tableId'];
     const rows = [];
     const pendingTests = new Set();
@@ -26,6 +31,8 @@
     let reopenedDuringSave = false;
     let conflict = false;
     let clearSecret = false;
+    let setupTicket = null;
+    let setupController = null;
     let returnFocus;
 
     function parseResource(value) {
@@ -52,7 +59,7 @@
     }
 
     function setStatus(message = '', state = '') {
-        status.textContent = message;
+        status.textContent = message.replaceAll('\u00b7', ' ');
         status.dataset.state = state;
     }
 
@@ -153,11 +160,28 @@
         return patch;
     }
 
+    function resetSetup() {
+        setupTicket = null;
+        setupReview.hidden = true;
+        initialize.setAttribute('aria-expanded', 'false');
+        byId('feishuSetupOwner').textContent = byId('feishuSetupApp').textContent = '';
+    }
+
     function updateControls() {
-        const busy = Boolean(loadController || saving);
+        const busy = Boolean(loadController || saving || setupController);
         fieldset.disabled = busy || !saved;
         fieldset.setAttribute('aria-busy', String(busy));
-        saveButton.disabled = fieldset.disabled || conflict || !Object.keys(patchValues()).length;
+        const dirty = saved && Object.keys(patchValues()).length > 0;
+        saveButton.disabled = fieldset.disabled || conflict || !dirty;
+        if (setupEnabled) {
+            if (dirty || !saved || conflict) resetSetup();
+            const bound = Boolean(saved?.bound && !dirty);
+            byId('feishuSetup').hidden = false;
+            byId('feishuSetupBound').hidden = !bound;
+            initialize.hidden = bound || Boolean(setupTicket);
+            initialize.disabled = fieldset.disabled || conflict || dirty || !saved?.appId || !saved.hasAppSecret;
+            initialize.title = initialize.disabled ? '先保存应用凭证' : '';
+        }
         saveButton.textContent = saving ? '保存中…' : '保存';
         clearButton.hidden = !saved?.hasAppSecret;
         clearButton.textContent = clearSecret ? '撤销清除' : '清除';
@@ -274,8 +298,56 @@
             || !data.resources.every(row => row && typeof row.id === 'string' && resourceKeys.every(key => typeof row[key] === 'string'))) {
             throw new Error('设置服务返回的数据无效。');
         }
+        if (setupEnabled && data.appId && data.hasAppSecret && data.resources.length) {
+            const state = await requestJson('/api/feishu/sync', 'GET', null, 10000, signal).catch(() => null);
+            data.bound = Boolean(state?.url);
+        }
         return data;
     }
+
+    async function setupSync(ticket) {
+        if (setupController || !dialog.open || form.hidden || fieldset.disabled || conflict ||
+            Object.keys(patchValues()).length || (ticket ? ticket !== setupTicket : initialize.disabled)) return;
+        const controller = setupController = new AbortController();
+        updateControls();
+        setStatus(ticket ? '正在创建并转交排班表…' : '正在核对应用所有者…');
+        try {
+            const result = await requestJson('/api/feishu/sync/setup', 'POST', ticket ? { ticket } : {},
+                ticket ? 180000 : 60000, controller.signal);
+            if (controller.signal.aborted) return;
+            if (result?.configured) {
+                await load();
+                if (saved?.bound && !controller.signal.aborted) setStatus('排班表已绑定。', 'success');
+                return;
+            }
+            if (!result?.ticket || !result.ownerId || !result.appName) throw new Error('无法核对应用所有者。');
+            setupTicket = result.ticket;
+            byId('feishuSetupApp').textContent = result.appName;
+            byId('feishuSetupOwner').textContent = [result.ownerName, result.ownerId].filter(Boolean).join(' ');
+            confirmSetup.textContent = result.resume ? '继续初始化' : '确认创建';
+            setupReview.hidden = false;
+            initialize.setAttribute('aria-expanded', 'true');
+            setStatus();
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            resetSetup();
+            setStatus(requestError(error), 'error');
+        } finally {
+            if (setupController === controller) {
+                setupController = null;
+                updateControls();
+                if (setupTicket) cancelSetup.focus();
+            }
+        }
+    }
+
+    initialize.addEventListener('click', () => setupSync(null));
+    confirmSetup.addEventListener('click', () => { if (setupTicket) void setupSync(setupTicket); });
+    cancelSetup.addEventListener('click', () => {
+        resetSetup();
+        updateControls();
+        initialize.focus();
+    });
 
     function requestError(error) {
         if (error.name === 'TimeoutError') return '请求超时，请重试。';
@@ -458,6 +530,9 @@
     });
     dialog.addEventListener('close', () => {
         if (dialog.open) return;
+        setupController?.abort();
+        setupController = null;
+        resetSetup();
         loadController?.abort();
         rows.forEach(cancelTest);
         secret.value = '';

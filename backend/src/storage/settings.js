@@ -195,7 +195,8 @@ class FeishuSettings {
             if (expectedResources && !isDeepStrictEqual(current, expectedResources)) {
                 throw new FeishuResourcesConflict('链接已在其他窗口更新，请重新打开设置后再保存。');
             }
-            let next = resources ?? current;
+            // 首次建表期间保持同一个设置锁，防止另一窗口切换应用后接收旧应用的链接。
+            let next = typeof resources === 'function' ? await resources(view(stored)) : resources ?? current;
             if (!resources && resourceKeys.some(key => key in metadata)) {
                 const first = resourceFields({ ...current[0], ...metadata });
                 next = current.slice(1);

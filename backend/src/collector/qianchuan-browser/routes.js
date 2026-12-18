@@ -124,6 +124,7 @@ async function handleBrowserRequest(req, res, pathname, { browser, browserSetup,
             return send(415, { error: '请使用 JSON' });
         }
         const body = await read(req);
+        if (pathname === feishu + '/setup') return send(200, await feishuSync.setup.run(body));
         if (pathname === archive + '/start') return send(200, await liveArchive.start(body));
         if (pathname === archive + '/stop' || pathname === archive + '/resume') {
             if (Object.keys(body).length !== 1 || typeof body.id !== 'string') throw new ReportError('任务编号无效');

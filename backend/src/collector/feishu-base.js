@@ -8,6 +8,15 @@ const { syncSheet } = require('./feishu-sheet');
 
 const apiRoot = 'https://open.feishu.cn/open-apis';
 const fields = { 人员: 1, 岗位: 3, 日期: 5, 附件: 17, 店铺: 1, 时段: 1, 工时: 2, 工作表: 1, 单元格: 1, 原始排班: 1, 同步标识: 1 };
+const properties = {
+    岗位: { options: ['主播', '中控', '场控', '原件'].map(name => ({ name })) },
+    日期: { date_formatter: 'yyyy/MM/dd' },
+    工时: { formatter: '0.00' }
+};
+const rosterTable = {
+    name: '直播间排班表', default_view_name: '全部排班',
+    fields: Object.entries(fields).map(([field_name, type]) => ({ field_name, type, property: properties[field_name] }))
+};
 const filePrefix = 'wa:file:';
 const identifier = /^[a-zA-Z0-9_-]{1,256}$/;
 const invalidResponse = '飞书返回数据不完整，请重试。';
@@ -99,6 +108,12 @@ async function writeRecords(request, table, action, records, progress) {
     }
 }
 
+function verifyRosterFields(columns) {
+    for (const [name, type] of Object.entries(fields)) {
+        if (!columns.some(f => f.field_name === name && f.type === type)) throw new ReportError('请检查飞书排班表的「' + name + '」字段。');
+    }
+}
+
 async function openTable(config, fetchImpl, signal) {
     const { appId, appSecret, appToken, tableId } = config;
     if (!appId || !appSecret || !appToken || !tableId || !identifier.test(appToken) || !identifier.test(tableId)) {
@@ -111,10 +126,7 @@ async function openTable(config, fetchImpl, signal) {
     if (meta.data?.app?.app_token !== appToken || !(await list(base + '/tables')).some(t => t.table_id === tableId)) {
         throw new ReportError('找不到已绑定的排班多维表格或子表，请检查飞书设置。');
     }
-    const columns = await list(table + '/fields');
-    for (const [name, type] of Object.entries(fields)) {
-        if (!columns.some(f => f.field_name === name && f.type === type)) throw new ReportError('请检查飞书排班表的「' + name + '」字段。');
-    }
+    verifyRosterFields(await list(table + '/fields'));
     return {
         request,
         records: progress => list(table + '/records', progress),
@@ -244,4 +256,4 @@ async function syncFeishuRoster({ config, roster, sheet, saveSheet, stageSheet, 
     return { sheets: sheets.size, shifts: rows.length, created: add.length, updated: update.length, removed: remove.length, ...native };
 }
 
-module.exports = { syncFeishuRoster, connectFeishu, writeRecords };
+module.exports = { syncFeishuRoster, connectFeishu, writeRecords, rosterTable, verifyRosterFields };
