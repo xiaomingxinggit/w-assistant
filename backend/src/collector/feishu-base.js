@@ -4,7 +4,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { ReportError } = require('./qianchuan-browser/network');
 const { filename } = require('./dingtalk-roster');
 const { rosterRecords, shiftPrefix } = require('./feishu-roster');
-const { syncSheet } = require('./feishu-sheet');
+const { syncSheet, transferCreatedDocument } = require('./feishu-sheet');
 
 const apiRoot = 'https://open.feishu.cn/open-apis';
 const fields = { 人员: 1, 岗位: 3, 日期: 5, 附件: 17, 店铺: 1, 时段: 1, 工时: 2, 工作表: 1, 单元格: 1, 原始排班: 1, 同步标识: 1 };
@@ -20,14 +20,20 @@ const rosterTable = {
 const filePrefix = 'wa:file:';
 const identifier = /^[a-zA-Z0-9_-]{1,256}$/;
 const invalidResponse = '飞书返回数据不完整，请重试。';
+const permissionErrors = [99991672, 99991676, 1254302, 1254304, 1254701, 91403];
+const authErrors = [20002, 20048, 99991663, 99991668];
+const throttled = [99991400, 1254290, 1254291];
+// 飞书可能以 HTTP 200 返回 RPC 或序列化错误，不能据此认定建表没有发生。
+const rejectedCodes = new Set([...permissionErrors, ...authErrors, ...throttled,
+    1254000, 1254001, 1254010, 1254031, 1254102, 1254702, 1254800]);
 
 function serviceError(status, code) {
-    if (status === 403 || [99991672, 99991676, 1254302, 1254304, 91403].includes(code)) {
+    if (status === 403 || permissionErrors.includes(code)) {
         return '飞书权限不足，请检查电子表格、云文档、多维表格和附件的授权。';
     }
-    if (status === 401 || [20002, 20048, 99991663, 99991668].includes(code)) return '飞书认证失败，请检查应用凭证。';
+    if (status === 401 || authErrors.includes(code)) return '飞书认证失败，请检查应用凭证。';
     if (code === 1254103) return '飞书子表已达记录上限，请扩容后重试。';
-    if (status === 429 || code === 99991400) return '飞书请求频繁，请稍后重试。';
+    if (status === 429 || throttled.includes(code)) return '飞书请求频繁，请稍后重试。';
     return '飞书同步失败，请重试' + (Number.isSafeInteger(code) ? '（错误码 ' + code + '）' : '') + '。';
 }
 
@@ -53,12 +59,13 @@ async function connectFeishu({ appId, appSecret }, fetchImpl = globalThis.fetch,
                 const result = await response.json().catch(() => null);
                 if (!keepResponse) signal.throwIfAborted();
                 if (response.ok && result?.code === 0) return result;
-                if (attempt < 2 && (response.status === 429 || [99991400, 1254290, 1254291].includes(result?.code))) {
+                if (attempt < 2 && (response.status === 429 || throttled.includes(result?.code))) {
                     await delay(1000 * (attempt + 1), undefined, { signal });
                     continue;
                 }
                 const error = new ReportError(serviceError(response.status, result?.code));
-                error.rejectedByService = response.status < 500 && Number.isInteger(result?.code) && result.code !== 0;
+                error.rejectedByService = response.status < 500 &&
+                    ([401, 403, 429].includes(response.status) || rejectedCodes.has(result?.code));
                 throw error;
             } catch (error) {
                 signal.throwIfAborted();
@@ -194,6 +201,10 @@ async function syncFeishuRoster({ config, roster, sheet, saveSheet, stageSheet, 
     const meter = label => (done, total) => progress(label + ' ' + done + (total ? '/' + total : ''));
     progress('正在连接飞书');
     const table = await openTable(config, fetchImpl, signal);
+    if (sheet?.baseToken) {
+        if (sheet.baseToken !== config.appToken || sheet.appId !== config.appId) throw new ReportError('排班多维表格绑定已变化。');
+        await transferCreatedDocument(table.request, 'bitable', sheet.baseToken, sheet, false);
+    }
     const { file, shifts } = indexRecords(await table.records(meter('正在读取班次')));
     const add = [], update = [], remove = [];
     for (const [key, record] of shifts) {

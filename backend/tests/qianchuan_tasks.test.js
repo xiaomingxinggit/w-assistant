@@ -173,8 +173,34 @@ test('飞书双表绑定按应用与子表隔离，链接随原件恢复，所�
     assert.equal((await (await call(syncPath)).json()).url, '');
     server.settings.read = read;
     fs.writeFileSync(file, JSON.stringify({ ...binding, key: 'different' }));
-    await call(syncPath + '/retry', {});
-    assert.match((await waitForSync(call, 'failed')).message, /绑定/);
+    const retry = await call(syncPath + '/retry', {});
+    assert.equal(retry.status, 400);
+    assert.match((await retry.json()).error, /绑定/);
+    assert.equal((await (await call(syncPath)).json()).url, '');
+});
+
+test('旧版专用链接在原表绑定丢失或应用变化时不再自动写入，只恢复同一应用的旧单表', async t => {
+    const api = fakeFeishu();
+    const { server, dir } = await fixture(t, {}, api);
+    const sync = server.feishuSync;
+    const file = path.join(dir, 'feishu-roster.json');
+    const original = await sync.destination();
+    const settings = await server.settings.read();
+    const options = [
+        { key: original.key, sheetUrl: 'https://example.feishu.cn/sheets/lost' },
+        { key: 'another-key' }
+    ];
+    for (const history of options) {
+        fs.writeFileSync(file, JSON.stringify(history));
+        assert.equal(await sync.destination(), null);
+    }
+    fs.writeFileSync(file, JSON.stringify({ key: original.key }));
+    assert.deepEqual(await sync.destination(), original);
+    server.settings.read = async () => ({ ...settings, appId: 'cli_another' });
+    sync.fromPerformance(require('./feishu-fixture').schedule());
+    await sync.operation;
+    assert.equal(await sync.destination(), null);
+    assert.equal(api.writes.length, 0);
 });
 
 test('业绩下载后异步写飞书，失败不阻塞千川，可只重试本地原件，商品采集不触发', async t => {

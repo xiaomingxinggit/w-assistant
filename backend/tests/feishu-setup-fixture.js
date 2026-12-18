@@ -43,6 +43,7 @@ function setupApi(suffix = '') {
                 assert.deepEqual(JSON.parse(body), { name: '直播间排班表', time_zone: 'Asia/Shanghai' });
                 api.created++;
                 if (api.uncertain) throw new Error('response lost');
+                if (api.createError) return Response.json({ code: api.createError });
                 return ok({ app: { app_token: appToken, default_table_id: 'defaultTable',
                     url: 'https://example.feishu.cn/base/' + appToken } });
             }

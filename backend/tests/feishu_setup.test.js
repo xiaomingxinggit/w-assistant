@@ -6,6 +6,7 @@ const os = require('node:os');
 const { CollectorServer } = require('../src/collector/server');
 const { receiver } = require('../src/collector/live-archive/feishu');
 const { setupApi } = require('./feishu-setup-fixture');
+const { schedule } = require('./feishu-fixture');
 
 async function fixture(t, suffix = '') {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-setup-'));
@@ -125,6 +126,40 @@ test('创建多维表格响应丢失后，重启仍提示先核对，避免重�
     const next = await open();
     assert.match((await next.post()).error, /核对|确认|不确定/);
     assert.equal(api.created, 1);
+});
+
+test('飞书返回 HTTP 200 内部错误时保留建表进度，重启后不重发', async t => {
+    const { api, post, preview, open } = await fixture(t);
+    api.createError = 1255003;
+    const failure = await post(await preview());
+    assert.match(failure.error, /核对|不确定/);
+    api.createError = null;
+    const next = await open();
+    assert.match((await next.post()).error, /核对|不确定/);
+    assert.equal(api.created, 1);
+});
+
+test('飞书明确拒绝创建时，补齐权限后可以重新核对并建表', async t => {
+    const { api, post, preview, open } = await fixture(t);
+    api.createError = 99991672;
+    assert.match((await post(await preview())).error, /权限/);
+    api.createError = null;
+    const next = await open();
+    assert.equal((await next.post(await next.preview())).configured, true);
+    assert.equal(api.owners.get(api.appToken), api.ownerId);
+});
+
+test('已建排班表转给其他人后，业绩采集不上传原件、班次或导入原版电子表格', async t => {
+    const { api, post, preview, server } = await fixture(t);
+    assert.equal((await post(await preview())).configured, true);
+    api.owners.set(api.appToken, 'ou_new_owner_not_confirmed');
+    server.feishuSync.fromPerformance(schedule());
+    await server.feishuSync.operation;
+    assert.equal(api.writes.length, 0);
+    assert.equal(api.imported, 0);
+    assert.equal(api.files.size, 0);
+    assert.equal(api.owners.get(api.appToken), 'ou_new_owner_not_confirmed');
+    assert.match((await server.feishuSync.view()).message, /所有者/);
 });
 
 test('两个服务同时确认只建一份表，字段不完整不转交，已有账号不沿用到其他应用', async t => {

@@ -156,7 +156,7 @@ class FeishuSetup {
                     if (ownerId !== offer.ownerId || (pending && pending.ownerId !== ownerId)) throw new ReportError(changed);
                     const owner = { appId, ownerId };
                     const { resource, key } = await prepareBase(this.file, pending, owner, api);
-                    await save(sync.binding, { ...owner, key });
+                    await save(sync.binding, { ...owner, key, baseToken: resource.appToken });
                     return [...settings.resources, resource];
                 } });
                 await fs.rm(this.file, { force: true });
@@ -168,4 +168,4 @@ class FeishuSetup {
     }
 }
 
-module.exports = { FeishuSetup, target };
+module.exports = { FeishuSetup, target, readState };

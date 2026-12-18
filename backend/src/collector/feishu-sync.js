@@ -7,8 +7,7 @@ const { ReportError } = require('./qianchuan-browser/network');
 const { filename, readSavedRoster, syncRoster } = require('./dingtalk-roster');
 const { syncFeishuRoster } = require('./feishu-base');
 const { validSheetUrl } = require('./feishu-sheet');
-
-const { FeishuSetup, target } = require('./feishu-setup');
+const { FeishuSetup, target, readState } = require('./feishu-setup');
 
 class FeishuSync {
     constructor({ settings, browser, dataDir, download, fetchImpl }) {
@@ -28,13 +27,17 @@ class FeishuSync {
         const settings = await this.settings.read();
         const explicit = settings.resources.find(item => item.id === 'ai-data-roster');
         if (!settings.resources.length) return null;
+        const binding = await readState(this.binding);
+        if (!binding) {
+            // 旧单表没有电子表格绑定。历史记录若指向别的应用或已有原版表，不能降级为单表继续写。
+            const dest = target(settings, explicit);
+            if (!dest) return null;
+            const last = await readState(this.file);
+            return last && (last.key !== dest.key || last.sheetUrl) ? null : dest;
+        }
+        if (binding.appId !== settings.appId) return null;
         // 删除后重新粘贴的链接会得到新 ID，只允许恢复同一应用和子表。
-        let binding;
-        try { binding = JSON.parse(await fs.readFile(this.binding, 'utf8')); }
-        catch (error) { return error.code === 'ENOENT' && explicit ? target(settings, explicit) : null; }
-        if (binding?.appId !== settings.appId) return null;
-        if (explicit) return target(settings, explicit);
-        for (const resource of settings.resources) {
+        for (const resource of explicit ? [explicit] : settings.resources) {
             const dest = target(settings, resource);
             if (dest && dest.key === binding?.key) return dest;
         }
