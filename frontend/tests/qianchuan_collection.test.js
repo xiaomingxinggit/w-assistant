@@ -1124,21 +1124,21 @@ test('defaults concurrency to ten while preserving active jobs and custom settin
     assertNextJob(mountQianchuanPanel(settings), 5);
 });
 
-test('defaults fresh tasks to full audience and keeps the groups-only scope on an active task only', () => {
+test('defaults fresh tasks to eight groups and keeps the selected scope on an active task only', () => {
     const settingsKey = 'xiaozhushou:qianchuan:v1:settings';
-    const settings = new Map([[settingsKey, { audienceScope: 'groups', concurrency: 8 }]]);
+    const settings = new Map([[settingsKey, { audienceScope: 'full', concurrency: 8 }]]);
     const { nodes, qc, timers } = mountQianchuanPanel(settings);
     const scope = nodes.get('audienceScope');
-    assert.equal(scope.value, 'full');
+    assert.equal(scope.value, 'groups');
     assert.equal(nodes.get('concurrency').value, 8);
 
-    scope.value = 'groups';
+    scope.value = 'full';
     nodes.get('batch').onclick();
     const active = qc.readJob();
-    assert.equal(active.audienceScope, 'groups');
+    assert.equal(active.audienceScope, 'full');
     assert.equal(Object.hasOwn(settings.get(settingsKey), 'audienceScope'), false);
     nodes.get('stop').onclick();
-    assert.equal(scope.value, 'full');
+    assert.equal(scope.value, 'groups');
     assert.equal(qc.readJob(), null);
     for (const callback of timers) callback();
 
@@ -1219,7 +1219,7 @@ function crowdResponse(body, labels = ['Z世代']) {
 }
 
 function materialHarness(rows, {
-    failedOffset, xhr, archiveDay = date, startDate = date, endDate = date, metrics, rowsByDay = {}, failedDay, fetchDaily,
+    failedOffset, xhr, archiveDay = date, startDate = date, endDate = date, metrics, rowsByDay = {}, failedDay,
     fetchCrowd = (body) => Response.json(crowdResponse(body)), batch = false, concurrency = 1, audienceScope, observeStatus
 } = {}) {
     const calls = [];
@@ -1250,18 +1250,17 @@ function materialHarness(rows, {
                 const request = new Request(input, options);
                 const body = await request.json();
                 if (body.DataSetKey === crowdDataSet) {
-                    crowdCalls.push({ receiver: this, request, body, at: now });
+                    crowdCalls.push({ receiver: this, request, body });
                     return fetchCrowd(body);
                 }
                 if (body.DataSetKey === 'roi2_product_analysis') {
                     associationCalls.push(body);
                     return Response.json(materialResponse([], {}, 0, 0));
                 }
-                calls.push({ receiver: this, request, body, at: now });
+                calls.push({ receiver: this, request, body });
                 const { Offset: offset, Limit: limit } = body.PageParams;
                 const day = body.StartTime.slice(0, 10);
                 const isSingleDay = day === body.EndTime.slice(0, 10);
-                if (isSingleDay && fetchDaily) return fetchDaily({ day, offset, limit, qc });
                 if (limit === 100 && (offset === failedOffset || (isSingleDay && day === failedDay))) {
                     return new Response(null, { status: 503 });
                 }
@@ -1272,7 +1271,7 @@ function materialHarness(rows, {
     });
     const materialJob = {
         ...job, type: batch ? 'batch' : 'materials', phase: 'materials', date: archiveDay, startDate, endDate,
-        concurrency, audienceScope, errors: []
+        concurrency, audienceScope
     };
     qc.writeJob(materialJob);
     const template = {
@@ -1295,7 +1294,7 @@ function materialHarness(rows, {
         headers: { 'Content-Type': 'application/json', 'X-Template-Test': 'preserve' }, body: JSON.stringify(body)
     }));
     return { page: qc.page, records: qc.records, endpoint, calls, crowdCalls, associationCalls, capture, template, totals,
-        errors: materialJob.errors, collect: () => qc.collectMaterials(materialJob, shop, account) };
+        collect: () => qc.collectMaterials(materialJob, shop, account) };
 }
 
 test('replays all material pages for the selected day and preserves raw row order', async () => {
@@ -1338,7 +1337,7 @@ test('replays all material pages for the selected day and preserves raw row orde
     assert.deepEqual(plain(materials.dailyAudience).map(({ date }) => date), ['2026-12-02', '2026-12-03', '2026-12-04']);
     assert.equal(materials.total, '205');
     assert.equal(materials.audience.length, 50);
-    assert.equal(crowdCalls.length, 50 * 4 * 15);
+    assert.equal(crowdCalls.length, 50 * (crowdDimensions.length + 3) * crowdMetrics.length);
     assert.deepEqual(plain(materials.totals), totals);
     assert.equal(materials.rows.length, rows.length);
     for (const [index, row] of rows.entries()) {
@@ -1365,7 +1364,7 @@ test('replays the selected historical material range and accepts an empty result
     assert.equal(calls[1].body.EndTime, endDate + ' 23:59:59');
 });
 
-test('collects all five audience dimensions over the range and each trend day for the top 50 materials', async () => {
+test('collects the top 50 material audiences, daily audience labels and product associations across pages', async () => {
     const idAt = (index) => String(7700000000000000000n + BigInt(index));
     const row = (id, spend, products = 1) => ({
         Dimensions: { material_id: { Value: id } },
@@ -1381,8 +1380,7 @@ test('collects all five audience dimensions over the range and each trend day fo
         startDate, endDate, batch: true, concurrency: 10,
         fetchCrowd(body) {
             const id = body.Filters.Conditions.find(({ Field }) => Field === 'material_id').Values[0];
-            if (id === idAt(103) && body.StartTime.startsWith(startDate)
-                && body.reqFrom === 'province_name' && body.Metrics[0] === crowdMetrics[0]) {
+            if (id === idAt(103) && body.reqFrom === 'province_name' && body.Metrics[0] === crowdMetrics[0]) {
                 return new Response(null, { status: 503 });
             }
             if (id === idAt(102) && body.reqFrom === 'gender' && body.Metrics[0] === crowdMetrics[2]) {
@@ -1404,7 +1402,7 @@ test('collects all five audience dimensions over the range and each trend day fo
     const rangeCalls = crowdCalls.filter(isBaseRange);
     const dailyCalls = crowdCalls.filter((call) => !isBaseRange(call));
     assert.equal(rangeCalls.length, 50 * 15);
-    assert.equal(dailyCalls.length, 50 * 3 * 15);
+    assert.equal(dailyCalls.length, 50 * 3 * 3);
     assert.deepEqual(associationCalls.map((body) => body.Filters.Conditions.find(({ Field }) => Field === 'material_id').Values[0]),
         [...expectedIds.filter((id) => id !== idAt(102)), idAt(52)]);
 
@@ -1453,121 +1451,19 @@ test('collects all five audience dimensions over the range and each trend day fo
     for (const { date, items } of dailyAudience) {
         assert.deepEqual(items.map(({ id }) => id), expectedIds);
         const calls = dailyCalls.filter(({ body }) => body.StartTime === date + ' 00:00:00');
-        assert.equal(calls.length, 50 * 15);
+        assert.equal(calls.length, 50 * 3);
         for (const { body } of calls) {
             assert.equal(body.EndTime, date + ' 23:59:59');
-            assert.deepEqual(body.Dimensions, [body.reqFrom]);
+            assert.deepEqual(body.Dimensions, ['user_group_label_name']);
         }
         for (const { id, reports } of items) {
             const expectedMetrics = date === '2026-12-03' && id === idAt(103) ? crowdMetrics.slice(1) : crowdMetrics;
-            assert.deepEqual(reports.map(({ metric, dimension }) => [metric, dimension]),
-                expectedMetrics.flatMap(metric => crowdDimensions.map(dimension => [metric, dimension])));
-            assert.equal(reports[0].rows[0].label, 'Z世代');
+            assert.deepEqual(reports.map(({ metric }) => metric), expectedMetrics);
+            assert.ok(reports.every(({ dimension, rows }) => dimension === 'user_group_label_name' && rows[0].label === 'Z世代'));
         }
     }
     assert.doesNotMatch(JSON.stringify(audience), /do-not-archive/);
     assert.doesNotMatch(JSON.stringify(dailyAudience), /do-not-archive/);
-});
-
-test('completes paged city reports with the original total and preserves numeric audience keys and zero values', async () => {
-    const { capture, collect, crowdCalls } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-        audienceScope: 'full',
-        fetchCrowd(body) {
-            const cities = ['杭州', '南京', '石家庄', '苏州', '厦门'];
-            const result = crowdResponse(body, body.reqFrom === 'city_name' ? cities : undefined);
-            const stats = result.data.StatsData;
-            if (body.reqFrom === 'city_name') {
-                const offset = body.PageParams?.Offset ?? 0;
-                stats.Rows = stats.Rows.slice(offset, offset + 2);
-                stats.PageParams = { Offset: String(offset) };
-                if (offset) delete stats.Totals;
-                if (offset === 4) delete stats.TotalCount;
-            } else if (body.reqFrom === 'gender') {
-                stats.Rows[0].Dimensions.gender = { Value: 2, ValueStr: '女' };
-            } else if (body.reqFrom === 'age') {
-                stats.Rows[0].Dimensions.age = { Value: 0, ValueStr: '  ' };
-                stats.Rows[0].Metrics[body.Metrics[0]] = { Value: 0, ValueStr: '' };
-            }
-            return Response.json(result);
-        }
-    });
-    await capture();
-    const { audience: [{ reports }] } = plain(await collect());
-    assert.equal(reports.length, 15);
-    const report = dimension => reports.find(r => r.dimension === dimension && r.metric === crowdMetrics[0]);
-    assert.deepEqual(report('gender').rows[0], { key: '2', label: '女', value: 1437, displayValue: '1,437' });
-    assert.deepEqual(report('age').rows[0], { key: '0', label: '0', value: 0, displayValue: '0' });
-    assert.deepEqual(report('city_name').rows.map(row => row.label), ['杭州', '南京', '石家庄', '苏州', '厦门']);
-    assert.deepEqual(report('city_name').total, { value: 7185, displayValue: '7,185' });
-    const pages = crowdCalls.filter(({ body }) => body.StartTime.startsWith(date)
-        && body.reqFrom === 'city_name' && body.Metrics[0] === crowdMetrics[0]);
-    assert.deepEqual(pages.map(({ body }) => body.PageParams), [undefined, { Offset: 2, Limit: 2 }, { Offset: 4, Limit: 2 }]);
-    assert.ok(crowdCalls.slice(1).every(({ at }, i) => at - crowdCalls[i].at >= 300));
-});
-
-test('drops only the affected audience reports when a page repeats, ends early or changes its offset or count', async () => {
-    const messages = [];
-    const { capture, collect, crowdCalls } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-        observeStatus: message => messages.push(message),
-        fetchCrowd(body) {
-            const dimension = body.reqFrom;
-            if (!body.StartTime.startsWith(date) || dimension === 'user_group_label_name' || body.Metrics[0] !== crowdMetrics[0]) {
-                return Response.json(crowdResponse(body));
-            }
-            const result = crowdResponse(body, ['甲', '乙']);
-            const stats = result.data.StatsData;
-            if (!body.PageParams || dimension === 'city_name') stats.Rows.pop();
-            else {
-                stats.Rows.shift();
-                if (dimension === 'age') result.data.pagination = { offset: 0 };
-                if (dimension === 'gender') stats.Rows = [];
-                if (dimension === 'province_name') stats.TotalCount = 3;
-            }
-            return Response.json(result);
-        }
-    });
-    await capture();
-    const { audience: [{ reports }] } = plain(await collect());
-    assert.equal(crowdCalls.filter(({ body }) => body.PageParams).length, 4);
-    assert.equal(reports.length, 11);
-    assert.deepEqual(reports.filter(r => r.metric === crowdMetrics[0]).map(r => r.dimension), ['user_group_label_name']);
-    assert.ok(messages.at(-1).includes('失败 4'));
-});
-
-for (const foreignOffset of [0, 1]) {
-    test('rejects the material archive when another account owns audience page ' + (foreignOffset + 1), async () => {
-        const { capture, collect, crowdCalls } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-            fetchCrowd(body) {
-                if (body.reqFrom !== 'city_name') return Response.json(crowdResponse(body));
-                const offset = body.PageParams?.Offset ?? 0;
-                const result = crowdResponse(body, ['杭州', '南京']);
-                const stats = result.data.StatsData;
-                stats.Rows = [stats.Rows[offset]];
-                stats.Rows[0].Dimensions.advertiser_id = { Value: offset === foreignOffset ? '999' : account };
-                if (offset) stats.TotalCount = 3;
-                return Response.json(result);
-            }
-        });
-        await capture();
-        await assert.rejects(collect(), /账户/);
-        assert.equal(crowdCalls.at(-1).body.reqFrom, 'city_name');
-        assert.equal(crowdCalls.filter(({ body }) => body.reqFrom === 'city_name').length, foreignOffset + 1);
-    });
-}
-
-test('stops audience pagination before the next page when the active account changes', async () => {
-    const { capture, collect, crowdCalls, page } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-        fetchCrowd(body) {
-            if (body.reqFrom !== 'city_name') return Response.json(crowdResponse(body));
-            const result = crowdResponse(body, ['杭州', '南京', '厦门']);
-            result.data.StatsData.Rows = [result.data.StatsData.Rows[body.PageParams?.Offset ?? 0]];
-            if (body.PageParams) page.location.searchParams.set('aavid', '999');
-            return Response.json(result);
-        }
-    });
-    await capture();
-    await assert.rejects(collect(), /账户已切换/);
-    assert.equal(crowdCalls.filter(({ body }) => body.reqFrom === 'city_name').length, 2);
 });
 
 test('limits fast audience collection to the eight groups for the top 50 materials in all four periods', async () => {
@@ -1643,17 +1539,6 @@ test('uses the latest available audience data and reuses an overlapping single-d
     for (const { body } of crowdCalls) assert.equal(body.EndTime, body.StartTime.slice(0, 10) + ' 23:59:59');
 });
 
-test('deduplicates every audience dimension when a one-day range overlaps a daily report', async () => {
-    const { capture, collect, crowdCalls } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-        startDate: '2026-12-04', endDate: '2026-12-04', audienceScope: 'full'
-    });
-    await capture();
-    const { audience, dailyAudience } = plain(await collect());
-    assert.deepEqual(dailyAudience[2].items, audience);
-    assert.equal(crowdCalls.length, 45);
-    assert.equal(new Set(crowdCalls.map(({ body }) => [body.StartTime, body.reqFrom, body.Metrics[0]].join('/'))).size, 45);
-});
-
 test('continues material audience requests around a slow response without changing report order', async () => {
     const id = '7700000000000000001';
     const { promise: firstResponse, resolve: releaseFirst } = Promise.withResolvers();
@@ -1691,14 +1576,14 @@ test('continues material audience requests around a slow response without changi
     try {
         for (let turn = 0; turn < 30 && !continuedWhileFirstPending; turn++) await new Promise(setImmediate);
         assert.equal(continuedWhileFirstPending, true, 'the freed lane should start a third request');
-        assert.ok(statuses.some((message) => message.includes('素材人群 2/60 ')), 'progress should update after the first base result');
+        assert.ok(statuses.some((message) => message.includes('素材人群 2/24 ')), 'progress should update after the first base result');
     } finally {
         releaseFirst();
         archive = await collection;
     }
     const { audience } = plain(archive);
     assert.equal(peak, 2);
-    assert.equal(started, 60);
+    assert.equal(started, crowdMetrics.length * (crowdDimensions.length + 3));
     assert.deepEqual(audience.map(({ id }) => id), [id]);
     assert.deepEqual(audience[0].reports.map(({ metric, dimension }) => [metric, dimension]),
         crowdMetrics.flatMap((metric) => crowdDimensions.map((dimension) => [metric, dimension])));
@@ -1713,7 +1598,7 @@ test('archives exact daily material trend metrics within the selected range and 
         Dimensions: { material_id: { Value: id } },
         Metrics: { stat_cost_for_roi2: { Value: cost }, video_like_count_for_roi2: { Value: 7 } }
     });
-    const { calls, capture, collect, errors } = materialHarness([row(90)], {
+    const { calls, capture, collect } = materialHarness([row(90)], {
         startDate: '2026-12-01', endDate: '2026-12-04', metrics: [...dailyFields, 'video_like_count_for_roi2'],
         rowsByDay: { '2026-12-04': [row(12)] }, failedDay: '2026-12-03'
     });
@@ -1724,166 +1609,10 @@ test('archives exact daily material trend metrics within the selected range and 
         date: '2026-12-04', items: [{ id, metrics: { stat_cost_for_roi2: { Value: 12 } } }]
     }]);
     assert.deepEqual(result.dailyAudience.map(({ date }) => date), ['2026-12-02', '2026-12-03', '2026-12-04']);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], /2026-12-03.*503/);
     assert.deepEqual(calls.slice(2).map(({ body }) => [body.StartTime, body.EndTime, body.Metrics]), [
-        ['2026-12-03 00:00:00', '2026-12-03 23:59:59', dailyFields],
-        ['2026-12-03 00:00:00', '2026-12-03 23:59:59', dailyFields],
         ['2026-12-03 00:00:00', '2026-12-03 23:59:59', dailyFields],
         ['2026-12-04 00:00:00', '2026-12-04 23:59:59', dailyFields]
     ]);
-});
-
-test('restarts a failed material day from page one with backoff and lower parallelism, keeping only the final attempt', async () => {
-    const row = (index, cost) => ({
-        Dimensions: { material_id: { Value: String(index) } }, Metrics: { stat_cost_for_roi2: { Value: cost } }
-    });
-    const peaks = [];
-    let active = 0;
-    let attempt = 0;
-    const { capture, collect, calls, errors } = materialHarness([row(1, 100)], {
-        startDate: '2026-12-04', concurrency: 10,
-        async fetchDaily({ day, offset, limit }) {
-            if (day !== date) return Response.json(materialResponse([row(1, 50)], {}, offset, limit));
-            if (!offset) {
-                attempt++;
-                peaks.push(0);
-            }
-            peaks[attempt - 1] = Math.max(peaks[attempt - 1], ++active);
-            await new Promise(setImmediate);
-            active--;
-            if (offset === 200 && attempt === 1) return new Response(null, { status: 503 });
-            const start = offset === 200 && attempt === 2 ? 0 : offset;
-            const rows = Array.from({ length: 401 }, (_, i) => row(i, attempt));
-            const result = materialResponse(rows, {}, start, limit);
-            if (start !== offset) {
-                result.data.StatsData.Rows = result.data.StatsData.Rows.map(({ Dimensions, Metrics }) => ({ Metrics, Dimensions }));
-            }
-            return Response.json(result);
-        }
-    });
-    await capture();
-    const result = plain(await collect());
-    assert.deepEqual(peaks, [4, 3, 1]);
-    const todayCalls = calls.filter(({ body }) => body.StartTime.startsWith(date));
-    const firstPages = todayCalls.flatMap(({ body }, index) => body.PageParams.Offset ? [] : [index]);
-    const gaps = firstPages.slice(1).map(index => todayCalls[index].at - todayCalls[index - 1].at);
-    assert.ok(gaps[0] > 0 && gaps[1] > gaps[0]);
-    assert.deepEqual(result.dailyMetrics.map(({ date, items }) => [date, items.length]), [['2026-12-04', 1], [date, 401]]);
-    assert.deepEqual(result.dailyMetrics[1].items.map(item => item.id), Array.from({ length: 401 }, (_, i) => String(i)));
-    assert.ok(result.dailyMetrics[1].items.every(item => item.metrics.stat_cost_for_roi2.Value === 3));
-    assert.deepEqual(errors, []);
-});
-
-test('accepts pages with the same ordered material IDs when their daily metrics differ', async () => {
-    const rows = Array.from({ length: 200 }, (_, i) => ({
-        Dimensions: { material_id: { Value: String(i % 100) } },
-        Metrics: { stat_cost_for_roi2: { Value: i } }
-    }));
-    const { capture, collect, errors } = materialHarness([rows[0]], { startDate: '2026-12-04', rowsByDay: { [date]: rows } });
-    await capture();
-    const { dailyMetrics } = plain(await collect());
-    assert.deepEqual(errors, []);
-    assert.deepEqual(dailyMetrics[1].items.filter(item => item.id === '0').map(item => item.metrics.stat_cost_for_roi2.Value), [0, 100]);
-});
-
-test('reports the day and service error code when an HTTP 200 material response keeps failing', async () => {
-    const { capture, collect, errors } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-        startDate: '2026-12-04',
-        fetchDaily: ({ day }) => Response.json(day === date ? { status_code: 8123 } : materialResponse([], {}, 0, 100))
-    });
-    await capture();
-    const { dailyMetrics } = plain(await collect());
-    assert.deepEqual(dailyMetrics, [{ date: '2026-12-04', items: [] }]);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], /2026-12-05.*8123/);
-});
-
-test('rejects changed totals, stale offsets and short pages for one material day without losing adjacent days', async () => {
-    const rows = Array.from({ length: 102 }, (_, i) => ({ Dimensions: { material_id: { Value: String(i) } } }));
-    let attempts = 0;
-    const { capture, collect, errors } = materialHarness([rows[0]], {
-        startDate: '2026-12-03',
-        fetchDaily({ day, offset, limit }) {
-            const result = materialResponse(rows, {}, offset, limit);
-            if (day === '2026-12-04' && offset) {
-                attempts++;
-                if (attempts === 1) result.data.StatsData.TotalCount = '103';
-                if (attempts === 2) result.data.pagination = { offset: 0 };
-                if (attempts === 3) result.data.StatsData.Rows.pop();
-            }
-            return Response.json(result);
-        }
-    });
-    await capture();
-    const result = plain(await collect());
-    assert.equal(attempts, 3);
-    assert.deepEqual(result.dailyMetrics.map(day => day.date), ['2026-12-03', date]);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], /2026-12-04.*分页/);
-});
-
-for (const [reason, interrupt, expected] of [
-    ['stopped job', qc => qc.writeJob({ id: 'other' }), /已停止/],
-    ['paused job', qc => qc.writeJob({ ...qc.readJob(), paused: true }), /已暂停/],
-    ['changed account', qc => qc.page.location.searchParams.set('aavid', '999'), /账户/],
-    ['foreign response', (_, row) => { row.Dimensions.advertiser_id = { Value: '999' }; }, /账户/]
-]) {
-    test('aborts daily material collection without retry on ' + reason, async () => {
-        const row = { Dimensions: { material_id: { Value: '123' } } };
-        const { capture, collect, calls, crowdCalls } = materialHarness([row], {
-            startDate: '2026-12-04',
-            fetchDaily({ qc }) {
-                interrupt(qc, row);
-                return Response.json(materialResponse([row], {}, 0, 100));
-            }
-        });
-        await capture();
-        await assert.rejects(collect(), expected);
-        assert.equal(calls.length, 3);
-        assert.equal(crowdCalls.length, 0);
-    });
-}
-
-for (const status of [401, 403]) {
-    test('stops daily material and audience requests on HTTP ' + status + ' even alongside another page failure', async () => {
-        const rows = Array.from({ length: 201 }, (_, i) => ({ Dimensions: { material_id: { Value: String(i) } } }));
-        const { capture, collect, calls, crowdCalls } = materialHarness([rows[0]], {
-            startDate: '2026-12-04', concurrency: 3,
-            fetchDaily({ offset, limit }) {
-                if (!offset) return Response.json(materialResponse(rows, {}, offset, limit));
-                return new Response(null, { status: offset === 100 ? 503 : status });
-            }
-        });
-        await capture();
-        await assert.rejects(collect(), new RegExp('HTTP ' + status));
-        assert.deepEqual(calls.slice(2).map(({ body }) => body.PageParams.Offset), [0, 100, 200]);
-        assert.equal(crowdCalls.length, 0);
-    });
-}
-
-test('recognizes expired access in a successful HTTP response before trying the next day', async () => {
-    const { capture, collect, calls, crowdCalls } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-        startDate: '2026-12-04',
-        fetchDaily: () => Response.json({ status_code: '401' })
-    });
-    await capture();
-    await assert.rejects(collect(), /401/);
-    assert.equal(calls.length, 3);
-    assert.equal(crowdCalls.length, 0);
-});
-
-test('retries daily pages without material IDs instead of archiving an empty success', async () => {
-    const { capture, collect, calls, errors } = materialHarness([{ Dimensions: { material_id: { Value: '123' } } }], {
-        startDate: '2026-12-04',
-        fetchDaily: ({ day }) => Response.json(materialResponse(day === date ? [{}] : [], {}, 0, 100))
-    });
-    await capture();
-    const { dailyMetrics } = plain(await collect());
-    assert.equal(calls.filter(({ body }) => body.StartTime.startsWith(date)).length, 3);
-    assert.deepEqual(dailyMetrics, [{ date: '2026-12-04', items: [] }]);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], /2026-12-05.*素材 ID/);
 });
 
 test('stops a material capture when a replay page fails', async () => {
@@ -1941,7 +1670,7 @@ test('replays native material XHR with its headers and credentials without recor
     assert.deepEqual(requests.slice(1), [0, 100].map((offset) => ({
         method: 'POST', url, async: true, headers, withCredentials: true, offset, limit: 100
     })));
-    assert.equal(crowdRequests.length, 60);
+    assert.equal(crowdRequests.length, crowdMetrics.length * (crowdDimensions.length + 3));
     for (const { dimension, ...transport } of crowdRequests) {
         assert.deepEqual(transport, { method: 'POST', url: `${url}&reqFrom=${dimension}`, async: true, headers, withCredentials: true });
     }
@@ -2360,7 +2089,7 @@ const queueShops = [
 const materialPath = '/dataV3/roi2-material-analysis';
 const planPath = '/overall-prom';
 
-function queueHarness({ type = 'batch', rejectUpload = () => false, materialAudience } = {}) {
+function queueHarness({ type = 'batch', rejectUpload = () => false } = {}) {
     const actions = [];
     const uploads = [];
     const statuses = [];
@@ -2431,7 +2160,7 @@ function queueHarness({ type = 'batch', rejectUpload = () => false, materialAudi
                     assert.equal(aavid, current.aavid);
                     assert.equal(activeJob.startDate, date);
                     assert.equal(activeJob.endDate, date);
-                    return { startDate: activeJob.startDate, endDate: activeJob.endDate, rows: [], total: '0', ...materialAudience };
+                    return { startDate: activeJob.startDate, endDate: activeJob.endDate, rows: [], total: '0' };
                 },
                 async collectProducts(activeJob, name, aavid, douyin) {
                     actions.push(['collect', name, 'products']);
@@ -2496,17 +2225,6 @@ test('collects materials then Douyin plans and uploads both before switching to 
     assert.equal(batch.navigating, false);
     assert.match(batch.statuses.at(-1).message, /完成/);
     assert.equal(Boolean(batch.statuses.at(-1).error), false);
-});
-
-test('counts missing audience reports against the range and three full trend days', async () => {
-    const items = (count) => [{ id: '123', reports: Array(count).fill({}) }];
-    const batch = queueHarness({ materialAudience: {
-        audience: items(15),
-        dailyAudience: ['2026-12-02', '2026-12-03', '2026-12-04'].map((day, i) => ({ date: day, items: items(i ? 15 : 14) }))
-    } });
-    await batch.runDocument();
-    await batch.runDocument();
-    assert.deepEqual(plain(batch.state.errors), [shop + ' 素材人群已采集 59/60 项']);
 });
 
 test('recollects the first stage if a resumed material archive has a different range', async () => {

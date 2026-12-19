@@ -1,7 +1,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { ReportError, origin, paths } = require('./network');
 const {
-    DataError, trendKeys, trendMetrics, offsetDay, timeRange, count, verify, point, delay, poll,
+    DataError, trendKeys, trendMetrics, offsetDay, timeRange, count, point, delay, poll,
     runReport, replay, batches, dailyMetrics
 } = require('./product-report');
 
@@ -14,7 +14,6 @@ const groupNames = new Set([
     'genz', 'z世代', '小镇青年', '新锐白领', '都市蓝领', '资深中产', '小镇中老年', '都市银发', '精致妈妈'
 ]);
 const audienceDimensions = [group, 'age', 'gender', 'province_name', 'city_name'];
-const audiencePageLimit = 1000;
 const audienceMetrics = [
     'product_show_count_for_audience', 'total_pay_order_gmv_include_coupon_for_roi2', 'product_click_count_for_audience'
 ];
@@ -90,28 +89,6 @@ function assertAccount(rows, account) {
     })) throw new ReportError('素材所属账户发生变化');
 }
 
-function pageError(index, reason, expected, actual) {
-    const detail = reason === 'duplicate_page' ? '重复'
-        : reason === 'row_count' || reason === 'total_count' ? '不完整' : '与请求不一致';
-    const error = new DataError('素材分页' + detail + '，已保留原有归档');
-    // 与请求日志一致，异常长的数字可能是账户或素材标识。
-    const logCount = value => value > 99_999_999 ? null : value;
-    error.diagnostic = { page: index + 1, reason, expected: logCount(expected), actual: logCount(actual) };
-    return error;
-}
-
-function pageCount(index, reason, value, expected) {
-    let actual;
-    try {
-        actual = count(value, '素材分页信息');
-    } catch (error) {
-        if (!(error instanceof DataError)) throw error;
-        throw pageError(index, reason, expected, null);
-    }
-    if (expected != null && actual !== expected) throw pageError(index, reason, expected, actual);
-    return actual;
-}
-
 function checkMaterialPage(data, index) {
     const stats = data.StatsData;
     for (const meta of [stats, stats?.PageParams, stats?.pagination, data.PageParams, data.pagination]) {
@@ -119,77 +96,43 @@ function checkMaterialPage(data, index) {
         const offset = meta.Offset ?? meta.offset;
         const limit = meta.Limit ?? meta.limit ?? meta.PageSize ?? meta.pageSize;
         const page = meta.Page ?? meta.page;
-        if (offset != null) pageCount(index, 'offset', offset, index * pageSize);
-        if (limit != null) pageCount(index, 'limit', limit, pageSize);
-        if (page != null) pageCount(index, 'page_number', page, index + 1);
+        if ((offset != null && count(offset, '素材分页偏移量') !== index * pageSize)
+            || (limit != null && count(limit, '素材分页条数') !== pageSize)
+            || (page != null && count(page, '素材分页页码') !== index + 1)) {
+            throw new DataError('素材分页与请求不一致，已保留原有归档');
+        }
     }
 }
 
-function dailyMaterialId(row) {
-    const id = row?.Dimensions?.material_id?.Value;
-    return typeof id === 'string' ? id.trim() : '';
-}
-
-async function materialRange(ctx, template, request, { daily = false, concurrency } = {}) {
+async function materialRange(ctx, template, request) {
     const fetchPage = async index => {
         const PageParams = { ...request.PageParams, Offset: index * pageSize };
-        let data;
-        try {
-            data = await replay(ctx, template, { ...request, PageParams });
-        } catch (error) {
-            if (daily && error instanceof DataError) {
-                if (error.accessDenied) throw new ReportError('千川登录失效或权限不足，请检查后继续');
-                error.diagnostic = { page: index + 1, reason: 'query_failed' };
-            }
-            throw error;
-        }
-        // 同批中其他页即使校验失败，账户变化也必须优先中止采集。
-        if (Array.isArray(data.StatsData?.Rows)) assertAccount(data.StatsData.Rows, ctx.account);
+        const data = await replay(ctx, template, { ...request, PageParams });
         checkMaterialPage(data, index);
         return data.StatsData;
     };
     const first = await fetchPage(0);
-    const total = pageCount(0, 'total_count', first?.TotalCount);
+    const total = count(first?.TotalCount, '素材总数');
     const rows = [];
     const pages = [];
     function append(stats) {
-        const index = pages.length;
-        if (index && stats?.TotalCount != null) pageCount(index, 'total_count', stats.TotalCount, total);
         const items = stats?.Rows ?? (total === 0 ? [] : null);
-        const expected = Math.min(pageSize, total - rows.length);
-        const actual = Array.isArray(items) ? items.length : null;
-        if (actual !== expected) throw pageError(index, 'row_count', expected, actual);
-        if (daily && items.length && !items.some(dailyMaterialId)) throw pageError(index, 'missing_material_id', 1, 0);
+        if (!Array.isArray(items) || items.length !== Math.min(pageSize, total - rows.length)
+            || (stats?.TotalCount != null && count(stats.TotalCount, '素材总数') !== total)) {
+            throw new DataError('素材分页不完整，已保留原有归档');
+        }
+        assertAccount(items, ctx.account);
         // Material IDs may legitimately repeat, so compare the entire ordered page.
         if (pages.some(page => isDeepStrictEqual(page, items))) {
-            throw pageError(index, 'duplicate_page');
+            throw new DataError('素材分页重复，已保留原有归档');
         }
         pages.push(items);
         rows.push(...items);
         ctx.progress('素材 ' + rows.length + '/' + total);
     }
     append(first);
-    for await (const { value } of batches(ctx, 1, Math.ceil(total / pageSize) - 1, fetchPage, concurrency)) append(value);
+    for await (const { value } of batches(ctx, 1, Math.ceil(total / pageSize) - 1, fetchPage)) append(value);
     return { rows, total: first.TotalCount, totals: first.Totals };
-}
-
-async function dailyMaterialRange(ctx, template, request, date) {
-    const limits = [ctx.job.concurrency, Math.min(ctx.job.concurrency, 3), 1];
-    for (const [index, concurrency] of limits.entries()) {
-        if (index) {
-            ctx.progress('素材 单日指标 ' + date + ' 重试 ' + index + '/' + (limits.length - 1));
-            await delay(ctx, 600 * index);
-        }
-        try {
-            // 消耗排序和总数都可能变化，不能把上一轮的分页拼到本轮。
-            return await materialRange(ctx, template, request, { daily: true, concurrency });
-        } catch (error) {
-            if (!(error instanceof DataError)) throw error;
-            ctx.log?.('daily_material_failed', { date, attempt: index + 1, concurrency, ...error.diagnostic });
-            if (index === limits.length - 1) throw error;
-            await verify(ctx);
-        }
-    }
 }
 
 function topRows(rows) {
@@ -270,7 +213,7 @@ async function collectAssociations(ctx, template, rows) {
 }
 
 function display(value, fallback) {
-    return (typeof value === 'string' && value.trim() ? value : String(fallback)).replace(/\u00b7/g, ' ');
+    return (typeof value === 'string' ? value : String(fallback)).replace(/\u00b7/g, ' ');
 }
 
 function audienceValue(metric) {
@@ -278,37 +221,20 @@ function audienceValue(metric) {
     return { value: metric.Value, displayValue: display(metric.ValueStr, metric.Value) };
 }
 
-function appendAudiencePage(data, report, keys, account) {
-    const { dimension, metric, rows } = report;
-    const stats = data.StatsData;
-    const items = stats?.Rows ?? [];
-    if (!Array.isArray(items)) throw new DataError('素材人群分类不完整');
-    assertAccount(items, account);
-    const totalCount = count(stats?.TotalCount ?? report.totalCount, '人群分类总数');
-    if (!rows.length) {
-        report.totalCount = totalCount;
-        report.total = audienceValue(summary(stats)[metric]);
-    }
-    if (totalCount !== report.totalCount || (totalCount && !items.length) || rows.length + items.length > totalCount) {
-        throw new DataError('素材人群分类不完整');
-    }
-    for (const meta of [stats, stats.PageParams, stats.pagination, data.PageParams, data.pagination]) {
-        const offset = meta?.Offset ?? meta?.offset;
-        if (offset != null && count(offset, '人群分页偏移量') !== rows.length) {
-            throw new DataError('素材人群分页与请求不一致');
-        }
-    }
-    for (const row of items) {
-        const category = row?.Dimensions?.[dimension];
-        const value = audienceValue(row?.Metrics?.[metric]);
-        if ((typeof category?.Value !== 'string' && !Number.isFinite(category?.Value)) || !value) {
-            throw new DataError('素材人群数据不完整');
-        }
-        const key = String(category.Value);
-        if (keys.has(key)) throw new DataError('素材人群分类重复');
-        keys.add(key);
-        rows.push({ key, label: display(category.ValueStr, key), ...value });
-    }
+function audienceReport(stats, dimension, metric, account) {
+    const totalCount = count(stats?.TotalCount, '人群分类总数');
+    const rows = stats.Rows ?? (totalCount === 0 ? [] : null);
+    if (!Array.isArray(rows) || rows.length !== totalCount) throw new DataError('素材人群分类不完整');
+    assertAccount(rows, account);
+    return {
+        dimension, metric, totalCount, total: audienceValue(summary(stats)[metric]),
+        rows: rows.map(row => {
+            const category = row?.Dimensions?.[dimension];
+            const value = audienceValue(row?.Metrics?.[metric]);
+            if (typeof category?.Value !== 'string' || !value) throw new DataError('素材人群数据不完整');
+            return { key: category.Value, label: display(category.ValueStr, category.Value), ...value };
+        })
+    };
 }
 
 async function collectAudience(ctx, template, rows) {
@@ -321,25 +247,13 @@ async function collectAudience(ctx, template, rows) {
     const reports = new Map();
     const key = q => [q.id, q.dimension, q.metric, q.StartTime, q.EndTime].join('|');
 
-    async function fetchReport({ id, dimension, metric, StartTime, EndTime }, waitForSlot) {
-        const request = {
+    async function fetchReport({ id, dimension, metric, StartTime, EndTime }) {
+        const data = await replay(ctx, template, {
             StartTime, EndTime, refer, DataSetKey: 'roi2_video_material_analysis_crow',
             Dimensions: [dimension], Metrics: [metric], Filters: detailFilters(ctx.account, id),
             OrderBy: [{ Field: metric, Type: 2 }], reqFrom: dimension
-        };
-        const report = { dimension, metric, rows: [] };
-        const keys = new Set();
-        const first = await replay(ctx, template, request, dimension);
-        appendAudiencePage(first, report, keys, ctx.account);
-        const limit = report.rows.length;
-        for (let page = 1; report.rows.length < report.totalCount; page++) {
-            if (page >= audiencePageLimit) throw new DataError('素材人群分页过多');
-            await waitForSlot();
-            const PageParams = { Offset: report.rows.length, Limit: limit };
-            const data = await replay(ctx, template, { ...request, PageParams }, dimension);
-            appendAudiencePage(data, report, keys, ctx.account);
-        }
-        return report;
+        }, dimension);
+        return audienceReport(data.StatsData, dimension, metric, ctx.account);
     }
 
     async function collect(queries, probe, completed = 0) {
@@ -350,18 +264,14 @@ async function collectAudience(ctx, template, rows) {
         let done = completed;
         const total = completed + queries.length;
         async function worker(_, lane) {
-            async function waitForSlot() {
+            while (!found && !fatal && next < queries.length) {
                 const wait = nextStart[lane] - Date.now();
                 if (wait > 0) await delay(ctx, wait);
-                if (fatal) throw fatal;
+                if (found || fatal || next >= queries.length) return;
+                const query = queries[next++];
                 nextStart[lane] = Date.now() + 300;
-            }
-            while (!found && !fatal && next < queries.length) {
                 try {
-                    await waitForSlot();
-                    if (found || fatal || next >= queries.length) return;
-                    const query = queries[next++];
-                    const report = await fetchReport(query, waitForSlot);
+                    const report = await fetchReport(query);
                     reports.set(key(query), report);
                     if (probe && report.rows.some(row => row.value > 0 && [row.key, row.label]
                         .some(name => groupNames.has(name.trim().toLowerCase())))) found = true;
@@ -395,9 +305,9 @@ async function collectAudience(ctx, template, rows) {
 
     const days = audienceTrendEndDate ? [-2, -1, 0].map(offset => offsetDay(audienceTrendEndDate, offset)) : [];
     const periods = [null, ...days].map(day => ({ date: day, items: ids.map(id => ({ id, reports: [] })) }));
-    const dimensions = audienceScope === 'full' ? audienceDimensions : [group];
     const queries = periods.flatMap(period => {
         const range = period.date ? timeRange(period.date) : timeRange(startDate, endDate);
+        const dimensions = !period.date && audienceScope === 'full' ? audienceDimensions : [group];
         return period.items.flatMap(item => audienceMetrics.flatMap(metric => dimensions.map(dimension =>
             ({ item, id: item.id, dimension, metric, ...range }))));
     });
@@ -430,12 +340,12 @@ async function collectMaterials(context) {
         const associations = await collectAssociations(ctx, template, range.rows);
         const metrics = Array.isArray(request.Metrics) ? request.Metrics.filter(key => trendKeys.has(key)) : [];
         const daily = await dailyMetrics(ctx, '素材', async day => {
-            const { rows } = await dailyMaterialRange(ctx, template, {
+            const { rows } = await materialRange(ctx, template, {
                 ...request, ...timeRange(day), ...(metrics.includes('stat_cost_for_roi2') && { Metrics: metrics })
-            }, day);
+            });
             return rows.flatMap(row => {
-                const id = dailyMaterialId(row);
-                return id ? [{ id, metrics: trendMetrics(row.Metrics) }] : [];
+                const id = row?.Dimensions?.material_id?.Value;
+                return typeof id === 'string' && id ? [{ id, metrics: trendMetrics(row.Metrics) }] : [];
             });
         });
         const audience = await collectAudience(ctx, template, range.rows);

@@ -95,9 +95,7 @@ async function runReport(ctx, url, collect) {
 
 function responseData(result) {
     if (result.status !== 200 || String(result.response?.status_code) !== '0' || !result.response.data) {
-        const error = new DataError('千川查询失败（HTTP ' + (result.status || '无响应') + '）');
-        error.accessDenied = [result.status, result.response?.status_code].some(code => ['401', '403'].includes(String(code)));
-        throw error;
+        throw new DataError('千川查询失败（HTTP ' + (result.status || '无响应') + '）');
     }
     return result.response.data;
 }
@@ -109,7 +107,8 @@ async function replay(ctx, template, body, reqFrom) {
     return responseData(result);
 }
 
-async function* batches(ctx, start, end, fetchItem, size = ctx.job.concurrency) {
+async function* batches(ctx, start, end, fetchItem) {
+    const size = ctx.job.concurrency;
     for (let base = start; base <= end; base += size) {
         if (base !== start) await delay(ctx, 300);
         const indexes = Array.from({ length: Math.min(size, end - base + 1) }, (_, i) => base + i);

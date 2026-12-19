@@ -9,7 +9,6 @@
     <link rel="stylesheet" href="/settings.css">
     <link rel="stylesheet" href="/feishu-sync.css">
     <link rel="stylesheet" href="/feishu-live.css">
-    <link rel="stylesheet" href="/audience.css">
     <link rel="stylesheet" href="/industry.css">
     <style>
         * {
@@ -823,7 +822,6 @@
             white-space: nowrap;
         }
         .qianchuan-detail-btn:hover { background: rgba(0, 113, 227, 0.18); }
-        .qianchuan-detail-btn + .qianchuan-detail-btn { margin-left: 6px; }
 
         .qc-modal-backdrop {
             position: fixed;
@@ -884,38 +882,6 @@
             display: grid;
             gap: 12px;
         }
-        .qc-modal-card:has(#qc-trend-content) {
-            height: min(720px, 86dvh, calc(100dvh - 40px));
-        }
-        .qc-modal-card:has(#qc-trend-content) .qc-modal-head h3 {
-            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        }
-        .qc-modal-body:has(> #qc-trend-content) {
-            grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
-            overflow: hidden;
-        }
-        .qc-modal-body:has(> #qc-trend-content) .qc-modal-title-block {
-            max-height: min(110px, 20dvh);
-            overflow-y: auto;
-            overflow-wrap: anywhere;
-        }
-        #qc-trend-content {
-            display: flex;
-            flex-direction: column;
-            min-height: 0;
-            overflow: auto;
-            overscroll-behavior: contain;
-            scrollbar-gutter: stable both-edges;
-            scrollbar-width: thin;
-            margin-inline: -12px;
-            padding-inline: 4px;
-        }
-        #qc-trend-content > * { flex-shrink: 0; }
-        #qc-trend-content .qc-modal-kpi-val { overflow-wrap: anywhere; }
-        @media (max-height: 550px) {
-            .qc-modal-card:has(#qc-trend-content) .qc-modal-head { padding-block: 6px; }
-            .qc-modal-body:has(> #qc-trend-content) { gap: 6px; padding-block: 8px; }
-        }
         .qc-modal-name { font-size: 14px; font-weight: 600; color: var(--text-main); line-height: 1.45; }
         .qc-modal-kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
         .qc-modal-kpi {
@@ -960,7 +926,7 @@
         }
         .qc-trend-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
         .qc-trend-heading h4 { margin: 0; font-size: 15px; font-weight: 700; }
-        .qc-detail-content { display: grid; min-width: 0; gap: 12px; }
+        .qc-trend-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
         .qc-trend-tabs {
             display: inline-flex; align-items: center; gap: 2px; padding: 2px;
             border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--seg-bg);
@@ -971,7 +937,7 @@
             transition: transform 180ms var(--ease-spring);
         }
         .qc-trend-tabs button:active { transform: scale(.97); }
-        .qc-trend-tabs button[aria-selected="true"], .qc-trend-tabs button[aria-pressed="true"] {
+        .qc-trend-tabs button[aria-selected="true"] {
             background: var(--seg-thumb-bg); color: var(--text-main); box-shadow: var(--seg-thumb-shadow);
         }
         .qc-audience-metric {
@@ -1005,6 +971,46 @@
         .qc-trend-tooltip dt::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 100%; background: var(--trend-color); }
         .qc-trend-tooltip dd { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
         .qc-trend-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+        .qc-audience-panel { padding: 8px 4px 5px; }
+        .qc-audience-panel > .qc-trend-status {
+            display: grid; place-items: center; min-height: clamp(180px, 26vh, 248px);
+        }
+        .qc-audience-legend {
+            display: flex; justify-content: center; flex-wrap: wrap; gap: 4px 14px;
+            padding: 0; margin: 2px 0 5px; list-style: none; font-size: 11px; color: var(--text-muted);
+        }
+        .qc-audience-legend li { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+        .qc-audience-legend li[data-missing] .qc-audience-swatch { background: none; border: 1px dashed var(--text-muted); }
+        .qc-audience-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--audience-day-color); }
+        .qc-audience-chart { position: relative; padding-left: 33px; --audience-plot-height: clamp(115px, 19vh, 183px); }
+        .qc-audience-scale {
+            position: absolute; inset: 19px 0 auto 0; height: var(--audience-plot-height);
+            display: flex; flex-direction: column; justify-content: space-between; pointer-events: none;
+        }
+        .qc-audience-scale span {
+            display: flex; align-items: center; gap: 4px; height: 0; color: var(--text-muted); font-size: 10px;
+        }
+        .qc-audience-scale span::before { content: attr(data-value); width: 29px; text-align: right; }
+        .qc-audience-scale span::after { content: ''; flex: 1; border-top: 1px solid var(--border-color); }
+        .qc-audience-groups { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); }
+        .qc-audience-group {
+            position: relative; display: grid; grid-template-rows: 19px var(--audience-plot-height) auto;
+            justify-items: center; text-align: center; min-width: 0; border-radius: 7px;
+        }
+        .qc-audience-group:is(:hover, :focus-visible) { background: var(--row-hover); }
+        .qc-audience-change { color: var(--text-muted); font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .qc-audience-change[data-direction="up"] { color: var(--ratio-color); }
+        .qc-audience-change[data-direction="down"] { color: var(--audience-down); }
+        .qc-audience-bars {
+            display: flex; align-items: end; justify-content: center; gap: clamp(1px, .4vw, 4px); width: 100%; min-width: 0;
+        }
+        .qc-audience-bar {
+            width: min(22%, 19px); border-radius: 3px 3px 0 0; background: var(--audience-day-color);
+        }
+        .qc-audience-bar[data-zero] { min-height: 2px; background: none; border-bottom: 2px solid var(--audience-day-color); }
+        .qc-audience-group-name { padding: 6px 1px 0; color: var(--text-main); font-size: 11px; overflow-wrap: anywhere; }
+        .qc-audience-tooltip { top: 18px; max-width: calc(100% - 4px); }
+        .qc-audience-tooltip dt::before { background: var(--audience-day-color); }
         @media (prefers-reduced-motion: reduce) {
             .qc-trend-tabs button { transition: none; }
         }
@@ -1316,7 +1322,7 @@
                         <label class="settings-field"><span>结束日期</span><input id="collectionEndDate" type="date" required></label>
                         <button id="collectionRecent" type="button" class="settings-quiet">近 3 天</button>
                         <label class="settings-field"><span>人群范围</span>
-                            <select id="collectionAudience"><option value="full">完整人群</option><option value="groups">仅八大人群</option></select>
+                            <select id="collectionAudience"><option value="groups">仅八大人群</option><option value="full">完整人群</option></select>
                         </label>
                         <label class="settings-field"><span>并发数</span><input id="collectionConcurrency" type="number" min="1" max="10" value="10" required></label>
                     </fieldset>
@@ -2047,45 +2053,29 @@
 
         function qianchuanAudienceDailyRecords(data) {
             const daily = Array.isArray(data.dailyAudience) ? data.dailyAudience : [];
-            if (!data.startDate || data.startDate !== data.endDate || !Array.isArray(data.audience)) return daily;
+            if (data.startDate !== data.endDate || !Array.isArray(data.audience)) return daily;
             return [{ date: data.startDate, items: data.audience }, ...daily];
         }
 
         function qianchuanAudienceReport(report) {
             if (!Array.isArray(report?.rows) ||
                 qianchuanTrendNumber(report.totalCount ?? report.rows.length) !== report.rows.length) return null;
-            const grouped = report.dimension === 'user_group_label_name';
             const values = new Map();
-            const labels = new Map();
             let sum = 0;
             for (const row of report.rows) {
                 const value = qianchuanTrendNumber(row?.value);
                 if (value === null) return null;
-                sum += value;
-                const key = String(row.key ?? '').trim();
-                let label = (String(row.label ?? '').trim() || key || '未知').replaceAll('\u00b7', ' ');
-                if (grouped) {
-                    label = qianchuanAudienceGroupNames.get(label.toLowerCase())
-                        ?? qianchuanAudienceGroupNames.get(key.toLowerCase());
-                    if (!label) continue;
+                const name = qianchuanAudienceGroupNames.get(String(row.label ?? '').trim().toLowerCase())
+                    ?? qianchuanAudienceGroupNames.get(String(row.key ?? '').trim().toLowerCase());
+                if (name) {
+                    if (values.has(name)) return null;
+                    values.set(name, value);
                 }
-                const id = grouped ? label : key || label;
-                if (values.has(id)) return null;
-                values.set(id, value);
-                labels.set(id, label);
+                sum += value;
             }
-            const total = report.total == null ? sum : qianchuanTrendNumber(report.total);
-            if (total === null || !Number.isFinite(total) || Math.round(sum * 100) > Math.round(total * 100)) return null;
-            return { total, values, labels };
-        }
-
-        function qianchuanMaterialAudience(records, { date, shop, materialId }) {
-            const data = records.find(record =>
-                record.kind === 'materials' && record.shop === shop && record.date === date)?.data;
-            const hasItem = items => Array.isArray(items) && items.some(entry =>
-                String(entry?.id ?? '') === String(materialId) && Array.isArray(entry.reports) && entry.reports.length);
-            return Boolean(materialId && data && (hasItem(data.audience)
-                || (Array.isArray(data.dailyAudience) && data.dailyAudience.some(day => hasItem(day?.items)))));
+            const total = qianchuanTrendNumber(report.total) ?? sum;
+            if ([...values.values()].some((value) => value > total)) return null;
+            return { total, values };
         }
 
         function qianchuanAudienceWindow(records, { date, shop }) {
@@ -2102,17 +2092,16 @@
             const candidates = archives.flatMap((record) => qianchuanAudienceDailyRecords(record.data))
                 .filter((day) => day?.date <= cutoff && Array.isArray(day.items) && qianchuanTrendDates(day.date).length)
                 .sort((a, b) => b.date.localeCompare(a.date));
-            const latestFor = dimensions => candidates.find((day) => day.items.some((item) =>
+            const latest = candidates.find((day) => day.items.some((item) =>
                 Array.isArray(item?.reports) && item.reports.some((report) => {
-                    if (!dimensions.includes(report?.dimension) || !metricKeys.has(report.metric)) return false;
+                    if (report?.dimension !== 'user_group_label_name' || !metricKeys.has(report.metric)) return false;
                     const data = qianchuanAudienceReport(report);
                     return data?.total > 0 && [...data.values.values()].some((value) => value > 0);
                 })));
-            const latest = latestFor(['user_group_label_name']) ?? latestFor(['age', 'gender', 'province_name', 'city_name']);
             return { dates: qianchuanTrendDates(latest?.date), confirmed: false };
         }
 
-        function qianchuanAudienceTrendData(records, { dates, shop, materialId, metric, dimension = 'user_group_label_name' }) {
+        function qianchuanAudienceTrendData(records, { dates, shop, materialId, metric }) {
             const requestedDates = new Set(dates);
             const id = String(materialId ?? '');
             const collectedDays = new Map();
@@ -2122,7 +2111,7 @@
                     (collectedDays.get(date)?.collectedAt ?? -Infinity) >= collectedAt) return;
                 const item = items.find((entry) => String(entry?.id ?? '') === id);
                 if (!Array.isArray(item?.reports)) return;
-                const report = item.reports.find((entry) => entry?.dimension === dimension && entry.metric === metric);
+                const report = item.reports.find((entry) => entry?.dimension === 'user_group_label_name' && entry.metric === metric);
                 const data = qianchuanAudienceReport(report);
                 if (data) collectedDays.set(date, { collectedAt, ...data });
             }
@@ -2146,31 +2135,10 @@
                     total: captured?.total ?? null
                 };
             });
-            const grouped = dimension === 'user_group_label_name';
-            const labels = new Map();
-            for (const date of dates) {
-                for (const [key, label] of collectedDays.get(date)?.labels ?? []) labels.set(key, label);
-            }
-            const keys = grouped ? qianchuanAudienceGroups : [...labels.keys()];
-            if (dimension === 'age') {
-                const lowerAge = key => /以下|未满/.test(labels.get(key)) || /^-\d+$/.test(key)
-                    ? 0 : Number(labels.get(key).match(/^\d+/)?.[0] ?? Infinity);
-                keys.sort((a, b) => lowerAge(a) - lowerAge(b));
-            } else if (!grouped) {
-                keys.sort((a, b) => {
-                    for (let i = dates.length - 1; i >= 0; i--) {
-                        const values = collectedDays.get(dates[i])?.values;
-                        const difference = (values?.get(b) ?? -1) - (values?.get(a) ?? -1);
-                        if (difference) return difference;
-                    }
-                    return labels.get(a).localeCompare(labels.get(b), 'zh-CN');
-                });
-            }
-            const groups = keys.map((key) => {
-                const name = labels.get(key) ?? key;
+            const groups = qianchuanAudienceGroups.map((name) => {
                 const values = dates.map((date) => {
                     const captured = collectedDays.get(date);
-                    const value = captured?.values.get(key);
+                    const value = captured?.values.get(name);
                     if (value == null) return null;
                     return { value, share: captured.total > 0 ? value / captured.total * 100 : null };
                 });
@@ -2428,7 +2396,6 @@
             function closeDetailModal() {
                 modal.hidden = true;
                 disposeTrend();
-                modalBody.replaceChildren();
                 disposeTrend = () => {};
             }
 
@@ -2443,14 +2410,137 @@
                 return node;
             }
 
-            function appendDetailTrend(content, trend, kind, ids, material) {
-                const { known, disabledSeries } = trend;
-                const selection = { ...trend.selection, kind, ids: ids.filter(Boolean) };
+            function createAudienceTrend(materialId, selection, currency, percentage) {
+                const dayColors = ['--audience-day-first', '--audience-day-middle', '--audience-day-last'];
+                const metric = make('select', null, 'qc-audience-metric');
+                metric.setAttribute('aria-label', '人群指标');
+                for (const [value, label] of qianchuanAudienceMetrics) {
+                    const option = make('option', label);
+                    option.value = value;
+                    metric.append(option);
+                }
+                const panel = make('div', null, 'qc-trend-panel qc-audience-panel');
+                const status = make('p', null, 'qc-trend-status');
+                status.setAttribute('role', 'status');
+                const legend = make('ul', null, 'qc-audience-legend');
+                legend.setAttribute('aria-label', '占比按当日八大人群总计计算');
+                const chart = make('div', null, 'qc-audience-chart');
+                chart.setAttribute('role', 'group');
+                chart.setAttribute('aria-label', '八大人群近3天占比分组柱状图');
+                const scale = make('div', null, 'qc-audience-scale');
+                scale.setAttribute('aria-hidden', 'true');
+                const groups = make('div', null, 'qc-audience-groups');
+                const tooltip = make('div', null, 'qc-trend-tooltip qc-audience-tooltip');
+                tooltip.setAttribute('aria-hidden', 'true');
+                chart.append(scale, groups, tooltip);
+                panel.append(legend, status, chart);
+
+                function paint(archives, loading) {
+                    const { dates } = qianchuanAudienceWindow(archives, selection);
+                    const data = qianchuanAudienceTrendData(archives, { dates, shop: selection.shop, materialId, metric: metric.value });
+                    const hasReports = data.days.some((day) => day.available);
+                    const hasData = data.days.some((day) => day.hasDistribution);
+                    tooltip.hidden = true;
+                    legend.hidden = !hasReports;
+                    chart.hidden = !hasData;
+                    status.hidden = hasData;
+                    const shortDates = data.days.map((day) => day.date.slice(5).replace('-', '/'));
+                    const colorDay = (element, index) => element.style.setProperty('--audience-day-color', 'var(' + dayColors[index] + ')');
+                    legend.replaceChildren(...data.days.map(({ available, hasDistribution }, index) => {
+                        const entry = make('li');
+                        entry.toggleAttribute('data-missing', !hasDistribution);
+                        const swatch = make('span', null, 'qc-audience-swatch');
+                        colorDay(swatch, index);
+                        swatch.setAttribute('aria-hidden', 'true');
+                        const detail = available ? ' 暂无人群明细' : ' 未归档';
+                        entry.append(swatch, make('span', shortDates[index] + (hasDistribution ? '' : detail)));
+                        return entry;
+                    }));
+                    if (!hasData) {
+                        status.textContent = loading ? '正在读取人群归档'
+                            : hasReports ? '千川暂未返回这几天的八大人群明细' : '暂无近3天的逐日人群归档';
+                        return;
+                    }
+
+                    const maxShare = Math.max(...data.groups.flatMap((group) => group.days.map((day) => day?.share ?? 0)));
+                    const max = Math.max(60, Math.ceil(maxShare / 20) * 20);
+                    scale.replaceChildren(...[max, max / 2, 0].map((value) => {
+                        const line = make('span');
+                        line.dataset.value = value + '%';
+                        return line;
+                    }));
+
+                    const amount = metric.value === qianchuanAudienceMetrics[2][0];
+                    const formatShare = (share) => share == null ? '占比 —' : percentage.format(share) + '%';
+                    const focusedGroup = [...groups.children].indexOf(document.activeElement);
+                    groups.replaceChildren(...data.groups.map((group) => {
+                        const section = make('div', null, 'qc-audience-group');
+                        section.tabIndex = 0;
+                        section.setAttribute('role', 'group');
+                        const change = group.changePoints == null ? null : Math.round(group.changePoints * 10) / 10;
+                        const signed = change == null ? '—' : (change > 0 ? '+' : '') + change.toFixed(1);
+                        const delta = make('span', change == null ? signed : signed + 'pp', 'qc-audience-change');
+                        delta.dataset.direction = change > 0 ? 'up' : change < 0 ? 'down' : 'flat';
+                        const bars = make('div', null, 'qc-audience-bars');
+                        bars.setAttribute('aria-hidden', 'true');
+                        const values = group.days.map((day, index) => {
+                            const bar = make('span', null, 'qc-audience-bar');
+                            colorDay(bar, index);
+                            if (day?.share > 0) bar.style.height = 'max(2px, ' + (day.share / max * 100) + '%)';
+                            else if (day?.value === 0) bar.dataset.zero = '';
+                            bars.append(bar);
+                            if (!day) {
+                                if (!data.days[index].available) return '未归档';
+                                return data.days[index].hasDistribution ? '暂无该人群明细' : '暂无人群明细';
+                            }
+                            const value = amount ? currency.format(day.value) : percentage.format(day.value) + ' 次';
+                            return value + '  ' + formatShare(day.share);
+                        });
+                        section.append(delta, bars, make('span', group.name, 'qc-audience-group-name'));
+                        const changeLabel = '三日占比变化 ' + (change == null ? '—' : signed + ' 个百分点');
+                        section.setAttribute('aria-label', [group.name, ...values.map((value, index) => shortDates[index] + ' ' + value), changeLabel].join('，'));
+
+                        function showTooltip() {
+                            const list = make('dl');
+                            values.forEach((value, index) => {
+                                const label = make('dt', shortDates[index]);
+                                colorDay(label, index);
+                                list.append(label, make('dd', value));
+                            });
+                            const changeTerm = make('dt', '三日占比变化');
+                            colorDay(changeTerm, 2);
+                            list.append(changeTerm, make('dd', change == null ? '—' : signed + ' 个百分点'));
+                            tooltip.replaceChildren(make('strong', group.name), list);
+                            tooltip.hidden = false;
+                            const x = section.offsetLeft + section.clientWidth / 2;
+                            const w = tooltip.offsetWidth;
+                            const near = x + 10 + w <= chart.clientWidth ? x + 10 : x - w - 10;
+                            tooltip.style.left = Math.max(2, Math.min(near, chart.clientWidth - w - 2)) + 'px';
+                        }
+                        const hideTooltip = () => { tooltip.hidden = true; };
+                        section.addEventListener('pointerenter', showTooltip);
+                        section.addEventListener('pointerleave', () => { if (document.activeElement !== section) hideTooltip(); });
+                        section.addEventListener('focus', showTooltip);
+                        section.addEventListener('blur', hideTooltip);
+                        return section;
+                    }));
+                    groups.children[focusedGroup]?.focus({ preventScroll: true });
+                }
+                return { panel, metric, paint };
+            }
+
+            function appendDetailTrend(storeName, kind, ids, material = null) {
+                const selection = { date: date.value, shop: storeName, kind, ids: ids.filter(Boolean) };
                 const materialSelection = material && { ...selection, kind: 'materials', ids: [material.id].filter(Boolean) };
+                const known = [...records, ...previous];
+                let audienceArchives = known;
                 let days = qianchuanDetailTrendData(known, selection, materialSelection);
+                const audienceMaterialId = materialSelection?.ids[0] ?? (kind === 'materials' ? selection.ids[0] : null);
                 let activeDay = 1;
                 let points = [];
                 let disposed = false;
+                let loadingAudience = Boolean(audienceMaterialId);
+                let requestedAudience = false;
                 const series = [
                     { key: 'spend', label: materialSelection ? '素材消耗' : '消耗', color: '--trend-spend', enabled: true },
                     { key: 'amount', label: materialSelection ? '素材成交金额' : '成交金额', color: '--trend-amount', enabled: true },
@@ -2466,8 +2556,19 @@
                 const percentage = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
                 const section = make('section', null, 'qc-trend');
                 section.setAttribute('aria-label', '近3天走势');
+                const heading = make('div', null, 'qc-trend-heading');
                 const message = make('span', null, 'qc-trend-status');
+                const controls = make('div', null, 'qc-trend-controls');
+                const tablist = make('div', null, 'qc-trend-tabs');
+                tablist.setAttribute('role', 'tablist');
+                tablist.setAttribute('aria-label', '走势图表');
                 const trendPanel = make('div', null, 'qc-trend-panel');
+                const audience = audienceMaterialId ? createAudienceTrend(audienceMaterialId, selection, currency, percentage) : null;
+                heading.append(make('h4', '近3天走势'));
+                if (audience) {
+                    controls.append(tablist, audience.metric);
+                    heading.append(controls);
+                }
                 const legend = make('div', null, 'qc-trend-legend');
                 legend.setAttribute('role', 'group');
                 legend.setAttribute('aria-label', '显示指标');
@@ -2482,11 +2583,38 @@
                 announcement.setAttribute('role', 'status');
                 plot.append(canvas, tooltip);
                 trendPanel.append(legend, message, plot, announcement);
-                section.append(trendPanel);
-                content.append(section);
+                const tabs = audience ? [
+                    { key: 'performance', label: '消耗与成交', panel: trendPanel },
+                    { key: 'audience', label: '八大人群', panel: audience.panel }
+                ] : [];
+                let activeTab = 0;
+                for (const [index, tab] of tabs.entries()) {
+                    const button = make('button', tab.label);
+                    button.type = 'button';
+                    button.id = 'qc-trend-tab-' + tab.key;
+                    tab.panel.id = 'qc-trend-panel-' + tab.key;
+                    button.setAttribute('role', 'tab');
+                    button.setAttribute('aria-controls', tab.panel.id);
+                    tab.panel.setAttribute('role', 'tabpanel');
+                    tab.panel.setAttribute('aria-labelledby', button.id);
+                    tab.button = button;
+                    button.addEventListener('click', () => selectTab(index));
+                    button.addEventListener('keydown', (event) => {
+                        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                        event.preventDefault();
+                        const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                            : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+                        selectTab(next);
+                        tabs[next].button.focus();
+                    });
+                    tablist.append(button);
+                }
+                section.append(heading, trendPanel);
+                if (audience) section.append(audience.panel);
+                modalBody.append(section);
 
                 function paint() {
-                    if (disposed) return;
+                    if (trendPanel.hidden) return;
                     points = drawQianchuanTrend(canvas, days, series, activeDay);
                     const hasData = days.some((day) => series.some(({ key }) => day[key] != null));
                     message.textContent = hasData ? '' : '暂无单日数据';
@@ -2517,6 +2645,32 @@
                     if (announcement.textContent !== text) announcement.textContent = text;
                 }
 
+                function paintSelectedTab() {
+                    if (activeTab === 0) paint();
+                    else audience.paint(audienceArchives, loadingAudience);
+                }
+
+                function selectTab(index) {
+                    activeTab = index;
+                    for (const [i, { button, panel }] of tabs.entries()) {
+                        const selected = i === index;
+                        button.setAttribute('aria-selected', String(selected));
+                        button.tabIndex = selected ? 0 : -1;
+                        panel.hidden = !selected;
+                    }
+                    audience.metric.hidden = index === 0 || !audienceMaterialId;
+                    paintSelectedTab();
+                    if (index === 0 || requestedAudience) return;
+                    requestedAudience = true;
+                    void readAudienceTrendArchives(selection, known, () => disposed).then((history) => {
+                        if (disposed) return;
+                        audienceArchives = [...known, ...history];
+                        loadingAudience = false;
+                        if (activeTab !== 0) paintSelectedTab();
+                    });
+                }
+                audience?.metric.addEventListener('change', paintSelectedTab);
+
                 function selectDay(index) {
                     if (index === activeDay) return;
                     activeDay = index;
@@ -2526,16 +2680,13 @@
                 for (const metric of series) {
                     const button = make('button');
                     button.type = 'button';
-                    metric.enabled = !disabledSeries.has(metric.key);
-                    button.setAttribute('aria-pressed', String(metric.enabled));
+                    button.setAttribute('aria-pressed', 'true');
                     const swatch = make('span', null, metric.key === 'ctr' ? 'qc-trend-swatch dashed' : 'qc-trend-swatch');
                     swatch.style.setProperty('--trend-color', `var(${metric.color})`);
                     swatch.setAttribute('aria-hidden', 'true');
                     button.append(swatch, make('span', metric.label));
                     button.addEventListener('click', () => {
                         metric.enabled = !metric.enabled;
-                        if (metric.enabled) disabledSeries.delete(metric.key);
-                        else disabledSeries.add(metric.key);
                         button.setAttribute('aria-pressed', String(metric.enabled));
                         paint();
                     });
@@ -2570,10 +2721,11 @@
                         if (history.length) {
                             days = qianchuanDetailTrendData([...known, ...history], selection, materialSelection);
                         }
-                        paint();
+                        if (activeTab === 0) paint();
                     });
                 }
-                paint();
+                if (audience) selectTab(0);
+                else paint();
             }
 
             function fields(parent, title, record) {
@@ -2933,85 +3085,15 @@
                 return { assocList, matchedPlans, linkedProducts: [...productMap.values()], allPlans };
             }
 
-            function openDetailModal(mode, row, visibleRecords, showAudience = false) {
-                const { shop: shopName, item } = row;
-                const materialView = mode === 'chengfang' || ['materials', 'auxiliary', 'overview'].includes(view);
-                const selection = { date: date.value, shop: shopName, materialId: item.id };
+            function openDetailModal(mode, row, visibleRecords) {
+                const { shop: shopName, item, material } = row;
                 disposeTrend();
-                disposeTrend = () => {};
                 modalBody.replaceChildren();
                 const nameBlock = make('div', null, 'qc-modal-title-block');
                 nameBlock.append(make('div', item.name || item.id || '—', 'qc-modal-name'));
                 if (item.id) nameBlock.append(make('span', `ID ${item.id}  ${shopName}`, 'qianchuan-id'));
-                const heading = make('div', null, 'qc-trend-heading');
-                heading.append(make('h4', '近3天走势'));
-                const content = make('div', null, 'qc-detail-content');
-                modalBody.append(nameBlock, heading, content);
-                const tabs = [];
-                const known = [...visibleRecords, ...previous];
-                const trend = { selection, known, disabledSeries: new Set() };
-                const audienceState = {};
-                let activeIndex = -1;
+                modalBody.append(nameBlock);
 
-                function selectTab(index) {
-                    if (activeIndex === index) return;
-                    activeIndex = index;
-                    disposeTrend();
-                    content.replaceChildren();
-                    for (const [i, button] of tabs.entries()) {
-                        button.setAttribute('aria-selected', String(i === index));
-                        button.tabIndex = i === index ? 0 : -1;
-                    }
-                    if (tabs.length) content.setAttribute('aria-labelledby', tabs[index].id);
-                    if (index === 1) {
-                        modalTitle.textContent = '素材人群';
-                        const audience = createAudienceTrend(make, selection, audienceState);
-                        content.append(audience.panel);
-                        let disposed = false;
-                        disposeTrend = () => { disposed = true; audience.dispose(); };
-                        audience.paint(known, true);
-                        void readAudienceTrendArchives(selection, known, () => disposed).then(history => {
-                            if (!disposed) audience.paint([...known, ...history], false);
-                        });
-                    } else {
-                        renderPerformanceDetails(content, mode, row, visibleRecords, materialView, trend);
-                    }
-                    content.scrollTop = 0;
-                }
-
-                if (materialView && item.id) {
-                    const tablist = make('div', null, 'qc-trend-tabs');
-                    tablist.setAttribute('role', 'tablist');
-                    tablist.setAttribute('aria-label', '走势图表');
-                    content.id = 'qc-trend-content';
-                    content.setAttribute('role', 'tabpanel');
-                    for (const [key, label] of [['performance', '消耗与成交'], ['audience', '八大人群']]) {
-                        const index = tabs.length;
-                        const button = make('button', label);
-                        button.type = 'button';
-                        button.id = 'qc-trend-tab-' + key;
-                        button.setAttribute('role', 'tab');
-                        button.setAttribute('aria-controls', content.id);
-                        button.addEventListener('click', () => selectTab(index));
-                        button.addEventListener('keydown', event => {
-                            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-                            event.preventDefault();
-                            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-                                : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-                            selectTab(next);
-                            tabs[next].focus();
-                        });
-                        tabs.push(button);
-                        tablist.append(button);
-                    }
-                    heading.append(tablist);
-                }
-                modal.hidden = false;
-                selectTab(showAudience && tabs.length ? 1 : 0);
-            }
-
-            function renderPerformanceDetails(content, mode, row, visibleRecords, materialView, trend) {
-                const { shop: shopName, item } = row;
                 if (mode === 'chengfang') {
                     modalTitle.textContent = '关联商品与乘方计划数据';
                     const { matchedPlans, linkedProducts } = matchedChengfangForMaterial(shopName, item, visibleRecords);
@@ -3028,18 +3110,18 @@
                         kpi.append(make('span', lbl, 'qc-modal-kpi-label'), make('span', val, `qc-modal-kpi-val ${cls}`));
                         kpis.append(kpi);
                     }
-                    content.append(kpis);
-                    appendDetailTrend(content, trend, 'products', planIds, item);
+                    modalBody.append(kpis);
+                    appendDetailTrend(shopName, 'products', planIds, item);
                     if (matchedPlans.length) {
                         matchedPlans.forEach(({ item: plan }) => {
-                            content.append(...groupedMetricSections(plan.metrics));
+                            modalBody.append(...groupedMetricSections(plan.metrics));
                         });
                     } else {
                         const emptySec = make('div', null, 'qc-modal-section');
                         emptySec.append(make('div', '暂未在当前归档中匹配到该素材关联的商品或乘方计划。', 'qc-modal-section-title'));
-                        content.append(emptySec);
+                        modalBody.append(emptySec);
                     }
-                } else if (materialView) {
+                } else if (view === 'materials' || view === 'auxiliary' || view === 'overview') {
                     modalTitle.textContent = '商品素材完整数据';
                     const m = item.metrics || {};
                     const settleVal = m.total_order_settle_amount_for_roi2_1h ?? m.total_order_settle_amount_for_roi2_24h ?? m.total_pay_order_gmv_include_coupon_for_roi2 ?? m.total_pay_order_gmv_for_roi2;
@@ -3058,16 +3140,16 @@
                         kpi.append(make('span', lbl, 'qc-modal-kpi-label'), make('span', val, `qc-modal-kpi-val ${cls}`));
                         kpis.append(kpi);
                     }
-                    content.append(kpis);
-                    appendDetailTrend(content, trend, 'materials', [item.id]);
-                    content.append(...groupedMetricSections(item.metrics));
+                    modalBody.append(kpis);
+                    appendDetailTrend(shopName, 'materials', [item.id]);
+                    modalBody.append(...groupedMetricSections(item.metrics));
                     const dimPairs = [
                         ['所属店铺', shopName],
                         ...Object.entries(item.dimensions || {}).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v, k)]),
                         ...Object.entries(item.fields || {}).map(([k, v]) => [formatFieldLabel(k), formatFieldValue(v, k)])
                     ];
                     const dimSec = modalSection('素材维度信息', dimPairs);
-                    if (dimSec) content.append(dimSec);
+                    if (dimSec) modalBody.append(dimSec);
                 } else {
                     modalTitle.textContent = '乘方计划完整数据';
                     const m = item.metrics || {};
@@ -3090,17 +3172,18 @@
                         kpi.append(make('span', lbl, 'qc-modal-kpi-label'), make('span', val, `qc-modal-kpi-val ${cls}`));
                         kpis.append(kpi);
                     }
-                    content.append(kpis);
-                    appendDetailTrend(content, trend, 'products', [item.id]);
-                    content.append(...groupedMetricSections(item.metrics));
+                    modalBody.append(kpis);
+                    appendDetailTrend(shopName, 'products', [item.id]);
+                    modalBody.append(...groupedMetricSections(item.metrics));
                     const dimPairs = pickDimensionPairs(
                         { ...item.details, ...item.dimensions },
                         planDimensionOrder,
                         [['所属店铺', shopName]]
                     );
                     const dimSec = modalSection('计划与商品维度', dimPairs);
-                    if (dimSec) content.append(dimSec);
+                    if (dimSec) modalBody.append(dimSec);
                 }
+                modal.hidden = false;
             }
 
             function renderRow(body, row, top5RankMap, visibleRecords) {
@@ -3133,18 +3216,9 @@
                 tr.append(make('td', cost ?? '—', 'qianchuan-number'));
                 const last = make('td', null, 'qianchuan-number');
                 const isOverview = view === 'overview';
-                const detailMode = isOverview ? 'chengfang' : 'detail';
-                if ((isOverview || view === 'materials') && qianchuanMaterialAudience(visibleRecords, {
-                    date: date.value, shop: name, materialId: item.id
-                })) {
-                    const audience = make('button', '人群', 'qianchuan-detail-btn');
-                    audience.type = 'button';
-                    audience.addEventListener('click', () => openDetailModal(detailMode, row, visibleRecords, true));
-                    last.append(audience);
-                }
                 const btn = make('button', isOverview ? '查看' : '详情', 'qianchuan-detail-btn');
                 btn.type = 'button';
-                btn.addEventListener('click', () => openDetailModal(detailMode, row, visibleRecords));
+                btn.addEventListener('click', () => openDetailModal(isOverview ? 'chengfang' : 'detail', row, visibleRecords));
                 last.append(btn);
                 tr.append(last);
                 body.append(tr);
@@ -3405,7 +3479,6 @@
 
             async function load(reloadIndex = false, archiveDate) {
                 if (clearing) return;
-                if (!modal.hidden && archiveDate && archiveDate !== date.value) closeDetailModal();
                 const id = ++requestId;
                 page = 1;
                 change = null;
@@ -4143,7 +4216,6 @@
     <script src="/verification.js" defer></script>
     <script src="/feishu-live.js" defer></script>
     <script src="/collection.js" defer></script>
-    <script src="/audience.js" defer></script>
     <script src="/industry.js" defer></script>
     <script src="/commands.js" defer></script>
 </body>

@@ -56,7 +56,7 @@
         const date = today();
         if (type === 'products') {
             archive.max = archive.value = date;
-            audience.value = 'full';
+            audience.value = 'groups';
             concurrency.value = '10';
             recent();
         } else {
