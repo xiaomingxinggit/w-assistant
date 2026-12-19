@@ -1,6 +1,7 @@
 *.har
 /backend/data/stream_events.jsonl
 /backend/data/room_snapshots.json
+/backend/data/transcripts/
 /backend/data/qianchuan_snapshots/
 /backend/data/qianchuan_snapshots.db*
 /backend/data/qianchuan_live_performance/

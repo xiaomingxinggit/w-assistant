@@ -47,6 +47,11 @@ function roomIds(object) {
         object?.[key] == null ? [] : [String(object[key])]);
 }
 
+function isRoomPage(url, roomId) {
+    return url.origin === origin && url.pathname === '/screen/live/shop'
+        && url.searchParams.get('live_room_id') === roomId && roomIds(url.searchParams).length === 1;
+}
+
 function listenLiveData(page, { role, roomId, shop, onEvent, onError }) {
     if (!['metrics', 'products'].includes(role) || !/^[1-9]\d{0,29}$/.test(roomId)) throw new Error('监控页面配置无效');
     const productsOnly = role === 'products';
@@ -60,9 +65,7 @@ function listenLiveData(page, { role, roomId, shop, onEvent, onError }) {
 
     function inRoom() {
         if (!page.url().startsWith(origin + '/')) return false;
-        const pageUrl = new URL(page.url());
-        return pageUrl.origin === origin && pageUrl.pathname === '/screen/live/shop'
-            && pageUrl.searchParams.get('live_room_id') === roomId && roomIds(pageUrl.searchParams).length === 1;
+        return isRoomPage(new URL(page.url()), roomId);
     }
 
     function navigate(frame) {
@@ -159,4 +162,4 @@ function listenLiveData(page, { role, roomId, shop, onEvent, onError }) {
     return { ready: () => configured && inRoom(), stop };
 }
 
-module.exports = { listenLiveData };
+module.exports = { listenLiveData, isRoomPage };

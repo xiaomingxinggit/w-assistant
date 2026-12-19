@@ -1077,6 +1077,7 @@
     </style>
     <link rel="stylesheet" href="/live-monitor.css">
     <link rel="stylesheet" href="/live-preview.css">
+    <link rel="stylesheet" href="/live-transcription.css">
 </head>
 <body>
 
@@ -1200,16 +1201,26 @@
         </section>
         <section id="livePreview" aria-labelledby="previewTitle" hidden>
             <div class="live-toolbar preview-heading">
-                <h2 id="previewTitle">直播画面</h2>
-                <span class="preview-beta">测试</span>
+                <h2 id="previewTitle">直播现场</h2>
+                <span id="previewCount"></span>
+                <span id="speechCount" role="status"></span>
                 <div class="live-actions">
-                    <span id="previewCount"></span>
+                    <div id="liveTranscription" hidden>
+                        <button type="button" id="speechHistory" aria-haspopup="dialog">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>
+                            转录记录
+                        </button>
+                        <button type="button" id="speechInstall" class="speech-primary" hidden></button>
+                        <button type="button" id="speechStart" class="speech-primary" disabled>全部转录</button>
+                        <button type="button" id="speechStop" class="speech-stop" hidden>全部停止</button>
+                    </div>
                     <button id="togglePreview" type="button" aria-expanded="true" aria-controls="previewGrid">
                         <span>收起</span>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
                     </button>
                 </div>
             </div>
+            <p id="speechError" role="alert"></p>
             <div id="previewGrid"></div>
             <dialog id="previewFocus" aria-label="放大直播画面"></dialog>
             <template id="previewTemplate">
@@ -1249,9 +1260,38 @@
                             <span class="preview-empty">暂无弹幕</span>
                             <button type="button" class="preview-latest" hidden>回到最新</button>
                         </div>
+                        <section class="speech-feed" aria-label="主播话术">
+                            <div class="speech-head">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-16v20m5-15v10m4-7v4"/></svg>
+                                <h4>主播话术</h4>
+                                <span role="status"></span>
+                                <button type="button" class="speech-switch"></button>
+                            </div>
+                            <div class="speech-paper">
+                                <ol class="speech-text" tabindex="0" aria-live="off"></ol>
+                                <p class="speech-empty"></p>
+                                <button type="button" class="speech-latest" hidden>回到最新</button>
+                            </div>
+                        </section>
                     </div>
                 </article>
             </template>
+            <dialog id="speechDialog" aria-labelledby="speechHistoryTitle">
+                <div class="live-toolbar">
+                    <h2 id="speechHistoryTitle">转录记录</h2>
+                    <button id="speechClose" type="button" aria-label="关闭转录记录" autofocus>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+                    </button>
+                </div>
+                <div class="speech-filters">
+                    <select id="speechRecord" aria-label="店铺与场次"></select>
+                    <input type="search" id="speechQuery" placeholder="搜索话术" aria-label="搜索话术">
+                    <button id="speechExport" type="button" class="speech-primary">导出 TXT</button>
+                </div>
+                <div class="speech-summary"><span id="speechRoom"></span><span id="speechMatches" role="status"></span></div>
+                <ol id="speechText" aria-label="转录文稿" tabindex="0"></ol>
+                <p id="speechEmpty" role="status"></p>
+            </dialog>
         </section>
         <div class="live-toolbar live-table-heading">
             <h2>实时指标</h2>
@@ -4175,6 +4215,9 @@
             es.addEventListener('live:monitor', event => {
                 window.dispatchEvent(new CustomEvent('live:monitor', { detail: JSON.parse(event.data) }));
             });
+            es.addEventListener('live:transcription', event => {
+                window.dispatchEvent(new CustomEvent('live:transcription', { detail: JSON.parse(event.data) }));
+            });
             es.addEventListener('qianchuan:archive', event => {
                 window.dispatchEvent(new CustomEvent('qianchuan:archive', { detail: JSON.parse(event.data) }));
             });
@@ -4213,6 +4256,7 @@
     <script src="/feishu-sync.js" defer></script>
     <script src="/live-monitor.js" defer></script>
     <script src="/live-preview.js" defer></script>
+    <script src="/live-transcription.js" defer></script>
     <script src="/verification.js" defer></script>
     <script src="/feishu-live.js" defer></script>
     <script src="/collection.js" defer></script>

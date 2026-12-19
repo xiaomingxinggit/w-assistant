@@ -21,7 +21,9 @@ const { localRequestOrigin, hasDashboardOrigin } = require('./local-request');
 const { handleFeishuSettings } = require('./settings');
 const { FeishuSync } = require('./feishu-sync');
 const { LiveArchive } = require('./live-archive/tasks');
-const { controlPath, pollPath, liveControlPath, previewPath, discoveryPath, ScriptCommands, handleCommandRequest } = require('./commands');
+const { controlPath, pollPath, liveControlPath, previewPath, transcriptionPath, discoveryPath,
+    ScriptCommands, handleCommandRequest } = require('./commands');
+const { TranscriptionSessions } = require('./transcription/sessions');
 const { ManagedLive } = require('./managed-live');
 const { openInstallPage, userscriptPath } = require('./live-browser');
 const { checkPlaywrightExtensions } = require('./playwright-extension');
@@ -38,6 +40,8 @@ const dashboardAssetTypes = new Map([
     ['/live-monitor.js', 'text/javascript'],
     ['/live-preview.css', 'text/css'],
     ['/live-preview.js', 'text/javascript'],
+    ['/live-transcription.css', 'text/css'],
+    ['/live-transcription.js', 'text/javascript'],
     ['/settings.css', 'text/css'],
     ['/settings.js', 'text/javascript'],
     ['/feishu-sync.css', 'text/css'],
@@ -76,6 +80,7 @@ class CollectorServer {
             } else {
                 this.liveMonitor = new ManagedLive(options.settingsDir, {
                     drivers: drivers.liveChrome,
+                    beforeClose: run => this.transcription.stopRun(run),
                     emit: event => {
                         if (this._applyEvent(event)) this.broadcastSnapshot();
                     },
@@ -87,6 +92,8 @@ class CollectorServer {
                         this.broadcastSnapshot();
                     }
                 });
+                this.transcription = new TranscriptionSessions(this.liveMonitor, this.store.dataDir, drivers.transcription,
+                    () => this.broadcastTranscription());
             }
             this.browser = new BrowserOperations(options.settingsDir, drivers.connect);
             this.liveArchive = new LiveArchive({
@@ -172,7 +179,9 @@ class CollectorServer {
         this.sseClients.clear();
         this.pendingArchives.clear();
 
-        const shutdown = Promise.allSettled([this.browser?.shutdown(), this.feishuSync?.shutdown(), this.liveMonitor?.stop?.()]);
+        const shutdown = Promise.allSettled([
+            this.browser?.shutdown(), this.feishuSync?.shutdown(), this.transcription?.shutdown(), this.liveMonitor?.stop?.()
+        ]);
         const finalize = async () => {
             if ((await shutdown).some(item => item.status === 'rejected')) console.warn('部分采集窗口未能正常关闭');
             this.store?.qianchuan?.close?.();
@@ -185,6 +194,18 @@ class CollectorServer {
             this.server.close(finalize);
         } else {
             finalize();
+        }
+    }
+
+    broadcastTranscription() {
+        if (!this.transcription || !this.sseClients.size) return;
+        const status = JSON.stringify(this.transcription.view());
+        if (status === this.lastTranscription) return;
+        this.lastTranscription = status;
+        for (const [client, dashboard] of this.sseClients) {
+            if (!dashboard) continue;
+            try { client.write('event: live:transcription\ndata: ' + status + '\n\n'); }
+            catch { this.sseClients.delete(client); }
         }
     }
 
@@ -204,6 +225,7 @@ class CollectorServer {
                 changes += 'event: live:monitor\ndata: ' + status + '\n\n';
             }
         }
+        this.broadcastTranscription();
         for (const [type, date] of this.pendingArchives) {
             changes += `event: qianchuan:archive\ndata: ${JSON.stringify({ type, date })}\n\n`;
         }
@@ -228,8 +250,8 @@ class CollectorServer {
             void handleBrowserRequest(req, res, pathname, this);
             return;
         }
-        if ([controlPath, pollPath, liveControlPath, previewPath, discoveryPath].includes(pathname)) {
-            void handleCommandRequest(req, res, pathname, this.scriptCommands);
+        if ([controlPath, pollPath, liveControlPath, previewPath, transcriptionPath, discoveryPath].includes(pathname)) {
+            void handleCommandRequest(req, res, pathname, this.scriptCommands, this.transcription);
             return;
         }
         if (pathname === '/api/settings/feishu' || pathname === '/api/settings/feishu/test') {
@@ -476,6 +498,9 @@ class CollectorServer {
         this.sseClients.set(res, isDashboard);
         if (isDashboard && this.liveMonitor) {
             res.write('event: live:monitor\ndata: ' + JSON.stringify(this.liveMonitor.view()) + '\n\n');
+        }
+        if (isDashboard && this.transcription) {
+            res.write('event: live:transcription\ndata: ' + JSON.stringify(this.transcription.view()) + '\n\n');
         }
 
         req.on('close', () => {

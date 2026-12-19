@@ -36,11 +36,17 @@
       "node_modules/**/{LICENSE*,NOTICE*}",
       "node_modules/playwright-core/{package.json,browsers.json,index.js,ThirdPartyNotices.txt}",
       "node_modules/playwright-core/lib/**/*",
+      "node_modules/opencc-js/{package.json,THIRD_PARTY_LICENSES.md,LICENSES/*,dist/umd/package.json,dist/umd/t2cn.js}",
+      "node_modules/sherpa-onnx-node/{package.json,*.js}",
+      "node_modules/sherpa-onnx-win-x64/{package.json,index.js,*.node,*.dll}",
       "node_modules/{echarts,exceljs,xlsx-js-style}/package.json",
       "node_modules/echarts/dist/echarts.min.js",
       "node_modules/exceljs/dist/exceljs.min.js",
       "node_modules/xlsx-js-style/dist/xlsx.bundle.js",
       "node_modules/xlsx-js-style/dist/cpexcel.js"
+    ],
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-win-x64/**/*"
     ],
     "directories": {
       "output": "dist"
@@ -70,7 +76,9 @@
   "dependencies": {
     "echarts": "5.5.0",
     "exceljs": "4.4.0",
+    "opencc-js": "1.4.2",
     "playwright-core": "1.66.0",
+    "sherpa-onnx-node": "2.0.4",
     "xlsx-js-style": "1.2.0"
   }
 }

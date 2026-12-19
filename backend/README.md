@@ -48,9 +48,17 @@ Windows 桌面版及本机 Web 版支持[三店直播监控](../README.md#5-三�
 
 采集器直接处理监控页的响应，关闭或重试后旧页立即停止写入。实时指标表按房间展示八项指标，点击房间展开商品，支持按六项商品指标分别排序。
 
-「直播画面」测试区复用数据页的罗盘播放器。仅本机同源总控可向 `/api/control/live-preview` 发送 open、close 请求。接口校验窗口和场次，只交换会话描述。浏览器通过 WebRTC 直接传送音视频，不配置外部中继，不保存录像，不把带签名的播放地址发给总控。每场最多同时连接三个总控页面。
+「直播现场」复用数据页的罗盘播放器。仅本机同源总控可向 `/api/control/live-preview` 发送 open、close 请求。预览接口校验窗口和场次，只交换会话描述。浏览器通过 WebRTC 直接传送音视频，不配置外部中继，不保存录像，不把带签名的播放地址发给总控。每场最多同时连接三个总控页面。
 
 罗盘专业版实时评论按房间和消息编号去重，内存中保留最近 50 条。使用现有数据推送，跨站请求不包含弹幕。收起画面不影响各店原有两个标签的采集。
+
+### 语音模型与转录
+
+在「直播现场」按需下载语音模型。手动安装可从[固定版本的模型目录](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/tree/8e40c43232a1c5c66c82111efc5820d3accca11b)下载 `encoder.int8.onnx`、`decoder.int8.onnx` 和 `tokens.txt`，放入 `%LOCALAPPDATA%\w-assistant\models\sherpa-onnx-streaming-paraformer-bilingual-zh-en`，重启总控。启用前核对文件大小和 SHA-256。源码运行请保留 npm 平台可选依赖，Windows x64 使用 `sherpa-onnx-win-x64`。
+
+本机同源总控通过 `POST /api/control/live-transcription` 发送 JSON，支持 `install`、`start`、`stop`、`history`、`read`。启动按窗口和当前房间校验，停止按转录会话 ID 匹配。每路从已接入数据页取得独立音轨，共用本机识别进程，通过 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 运行流式 Paraformer，再用 [opencc-js](https://github.com/nk2028/opencc-js) 转简体。最后一路结束时释放进程。
+
+`live:transcription` 仅向本机同源总控推送各路最近 40 段和当前草稿。音频只在内存中短暂缓冲。每次转录从第一段定稿开始写入独立 JSONL 文件，桌面版保存在 `%APPDATA%\w-assistant\data\transcripts\`，Web 版保存在 `backend/data/transcripts/`。复盘读取已保存段落，导出完整场次的 UTF-8 TXT。文稿保留至手动删除。
 
 ---
 
@@ -185,7 +193,7 @@ npm run build:win
 
 默认便携版优先缩短启动时间。EXE 以未压缩方式保存运行文件，每次启动直接释放到独立临时目录，退出时清理。若需减小下载体积，可在 `backend` 目录改用 `npm run build:win -- --config.compression=normal`，启动时会多一次解压。
 
-桌面包包含 Playwright Core 运行文件、业绩页依赖、钉钉排班下载组件和许可文件。新增运行时依赖时，请同步更新 `package.json` 的 `build.files` 或 `build.win.extraResources`。打包后在 `backend` 目录运行 `node --test tests/desktop_package.e2e.js`，用包内 Electron 验证 Playwright、排班读取、原生组件和榜单归档。
+桌面包包含 Playwright Core 运行文件、业绩页依赖、钉钉排班下载组件、语音识别运行库和许可文件。语音模型单独下载。新增运行时依赖时，请同步更新 `package.json` 的 `build.files` 或 `build.win.extraResources`。打包后在 `backend` 目录运行 `node --test tests/desktop_package.e2e.js`，用包内 Electron 验证 Playwright、排班读取、原生组件、简繁转换和榜单归档。设置 `WA_ASR_SAMPLES` 后还会验证包内识别进程。
 
 打包会在 `backend/dist` 生成 Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 和对应的校验清单 `portable-update.json`。从 v1.1.1 起，「检测更新」通过 GitHub 正式发布页查询版本。发现新版时，客户端按该版本的清单校验下载文件的大小和 SHA-256，再提示重启更新。应用也会在启动后及运行期间每小时检查更新。
 

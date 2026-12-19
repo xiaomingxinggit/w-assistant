@@ -122,11 +122,20 @@ npm start
 4. 再次启动会复用已连接的窗口。单店故障可单独重试。点击「全部关闭」只关闭这些专用窗口，保留各店登录资料。下次直接点击「一键启动」，登录过期时在对应窗口重新验证。
 5. 在「监控设置」可按需开启「随总控启动」、关闭「自动采集商品」，或指定大屏链接和房间号。变更目标会停止对应的监控，保存后重新启动即可。
 
-「直播画面」测试区位于店铺监控下方。总控会在三家店各自的直播数据页打开罗盘播放器，并排显示画面和每家最近 50 条实时弹幕。默认静音，点击扬声器可单独听一路，点击放大可同时查看单店画面与弹幕，按 Esc 返回。往上翻阅时停止跟随，点「回到最新」恢复。
+「直播现场」每家店一行，分开展示画面、最近 50 条实时弹幕和主播话术。点击扬声器可单独听一路，点击放大查看单店，按 Esc 返回。弹幕和话术各自滚动。向上翻阅时暂停跟随，点「回到最新」恢复。
 
-收起测试区或切到其他功能会释放预览连接，指标和弹幕继续采集。画面断开会自动重试，也可在单店卡片上点「重试」。预览取决于本场罗盘「打开直播」权限和浏览器的 WebRTC 支持。显示范围以罗盘返回的评论为准，时间缺失时显示本机接收时间。
+预览需要本场罗盘「打开直播」权限及浏览器的 WebRTC 支持。画面断开会自动重试，也可点「重试」。收起或切到其他功能会释放预览连接，指标、弹幕和已开启的转录继续运行。评论以罗盘返回的内容为准，时间缺失时显示本机接收时间。
 
 登录资料由 Chrome 保存在 `%LOCALAPPDATA%\w-assistant\live-chrome` 下的各店专用目录里。请勿将资料目录上传或复制到其他店铺。旧版脚本打开的大屏无法写入新版总控。
+
+#### 实时转录与复盘
+
+1. 首次使用，在「直播现场」点「下载模型」。约 227 MiB，校验通过后当前 Windows 用户可离线识别。无法直接下载时，参见[手动安装方法](backend/README.md#语音模型与转录)。
+2. 店铺已接入且罗盘播放器有音轨时，点击对应的「开始转录」。也可点「全部转录」同时开启当前已接入的店铺，最多三路。稍后开播的店铺需另行开启。静音预览不影响转录。
+3. 「主播话术」以简体中文流式显示。蓝色文字是当前草稿，可能随语音修订。识别完成后按段保存。可单店停止或点「全部停止」，关闭该店监控也会结束本次转录。
+4. 打开「转录记录」，按店铺和开始时间选择场次，搜索话术或导出整场已保存的 TXT。时间为北京时间，标注语音段落的开始时间。
+
+请仅转录获授权的直播。识别在本机完成，读取对应直播间的整条音轨，不调用麦克风，不保存音频。背景音乐、多人说话和口音会影响识别结果。重启后可查历史，新转录需手动开启。
 
 ### 6. 旧版千川采集（可选）
 
@@ -203,6 +212,9 @@ node --test backend/tests/automation_pointer.e2e.js
 node --test backend/tests/dingtalk_roster.e2e.js
 node --test backend/tests/feishu_sync.e2e.js backend/tests/live_archive.e2e.js
 node --test backend/tests/browser_setup.e2e.js backend/tests/live_shop_settings.e2e.js backend/tests/live_compass.e2e.js backend/tests/managed_chrome.e2e.js backend/tests/live_chrome.e2e.js backend/tests/live_preview.e2e.js
+node --test backend/tests/transcription_audio.e2e.js backend/tests/transcription.e2e.js backend/tests/transcription_asr.e2e.js
 ```
+
+转录测试默认使用隔离的模拟直播间。验证编码视频需要带 libvpx 和 libopus 的 FFmpeg。实际识别测试还需安装模型并将 `WA_ASR_SAMPLES` 指向包含 `0.wav`、`1.wav`、`2.wav` 的[模型样音目录](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/tree/8e40c43232a1c5c66c82111efc5820d3accca11b/test_wavs)。可用 `WA_ASR_MODEL` 指定测试模型目录。
 
 更多配置、测试和 Windows 打包说明见[油猴脚本指南](frontend/README.md)与[本地总控指南](backend/README.md)。

@@ -6,6 +6,7 @@ const controlPath = '/api/control/commands';
 const pollPath = '/api/sentinel/commands/poll';
 const liveControlPath = '/api/control/live-monitor';
 const previewPath = '/api/control/live-preview';
+const transcriptionPath = '/api/control/live-transcription';
 const discoveryPath = '/api/sentinel/live-monitor';
 const onlineMs = 75_000;
 const receiptDeadlineMs = 120_000;
@@ -218,7 +219,31 @@ async function readBody(req, limit = 4096) {
     catch { throw new CommandError(400, '请输入有效的 JSON。'); }
 }
 
-async function handleCommandRequest(req, res, pathname, commands) {
+async function handleTranscription(service, body) {
+    if (!service) throw new CommandError(404, '请先启用 Chrome 直播监控');
+    const { targets, ids } = body || {};
+    if (body?.action === 'start' && hasOnlyFields(body, ['action', 'targets']) &&
+        Array.isArray(targets) && targets.length > 0 && targets.length <= 3 &&
+        targets.every(target => hasOnlyFields(target, ['browser', 'roomId'])) &&
+        new Set(targets.map(target => target.browser)).size === targets.length) {
+        service.start(targets);
+    } else if (body?.action === 'stop' && hasOnlyFields(body, ['action', 'ids']) &&
+        Array.isArray(ids) && ids.length > 0 && ids.length <= 3 && ids.every(id => typeof id === 'string' && uuid.test(id))) {
+        await service.stop(ids);
+    } else if (body?.action === 'install' && hasOnlyFields(body, ['action'])) {
+        service.install();
+    } else if (body?.action === 'history' && hasOnlyFields(body, ['action'])) {
+        return { items: await service.store.list() };
+    } else if (body?.action === 'read' && hasOnlyFields(body, ['action', 'id']) &&
+        typeof body.id === 'string' && uuid.test(body.id)) {
+        const item = await service.store.read(body.id);
+        if (!item) throw new CommandError(404, '未找到转录记录');
+        return item;
+    } else throw new CommandError(400, '转录操作无效');
+    return service.view();
+}
+
+async function handleCommandRequest(req, res, pathname, commands, transcription) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
@@ -236,6 +261,7 @@ async function handleCommandRequest(req, res, pathname, commands) {
             throw new CommandError(405, '请求方式不支持。');
         }
         const body = await readBody(req, pathname === previewPath ? 32768 : 4096);
+        if (pathname === transcriptionPath) return res.end(JSON.stringify(await handleTranscription(transcription, body)));
         if (pathname === previewPath) {
             if (!monitor?.preview) throw new CommandError(404, '请先启用 Chrome 直播监控');
             if (!hasOnlyFields(body, ['action', 'browser', 'roomId', 'id', 'offer'])
@@ -279,4 +305,6 @@ async function handleCommandRequest(req, res, pathname, commands) {
     }
 }
 
-module.exports = { controlPath, pollPath, liveControlPath, previewPath, discoveryPath, ScriptCommands, handleCommandRequest };
+module.exports = {
+    controlPath, pollPath, liveControlPath, previewPath, transcriptionPath, discoveryPath, ScriptCommands, handleCommandRequest
+};

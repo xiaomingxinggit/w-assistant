@@ -110,6 +110,12 @@ test('直播预览仅允许本地同源总控和当前房间，拒绝外部地�
     assert.equal(failed.status, 400);
     assert.doesNotMatch(await failed.text(), /secret-url/);
     assert.equal(opens, 1);
+    const valid = data.url();
+    for (const alias of ['room_id', 'roomId', 'live_room_id']) {
+        data.location = valid.replace('#data', '&' + alias + '=999#data');
+        assert.equal((await request({})).status, 400);
+        assert.equal(opens, 1);
+    }
     data.location = products.url();
     assert.equal((await request({})).status, 400);
     assert.equal(opens, 1);
@@ -223,4 +229,31 @@ test('同一房间不会绑定到两家店，页面与指定店铺不一致时�
     assert.match(view().sessions.firefox.message, /店铺/);
     assert.deepEqual(Object.values(view().sessions).map(session => session.state).sort(), ['error', 'error', 'ready']);
     assert.equal(launches.filter(i => i.context.pages().length === 2).length, 1);
+});
+
+test('手动房间的转录保存当前房间返回的店名，不改变原监控目标', async t => {
+    const { captures, post, until, view, server } = await fixture(t);
+    const config = view().config;
+    await post({ action: 'save', config: { ...config, shops: { ...config.shops, chrome: '' },
+        rooms: { ...config.rooms, chrome: '501' } } });
+    await post({ action: 'start', browser: 'chrome' });
+    await until('ready', 'chrome');
+    const send = (roomId, shopName) => captures[0].onEvent({ eventType: 'CORE_METRICS', roomId, shopName,
+        timestampIso: new Date().toISOString(), gmv_amount_yuan: 88 });
+    send('502', '其他店');
+    const service = server.transcription;
+    service.model = { view: () => ({ state: 'ready' }), async verify() {}, cancel() {} };
+    const connected = Promise.withResolvers();
+    service.open = async () => {
+        connected.resolve();
+        return { async read() {}, async drain() { return []; }, async close() {} };
+    };
+    service.recognizer = { async finish() { return [{ startMs: 100, endMs: 400, text: '欢迎', final: true }]; }, close() {} };
+    service.start([{ browser: 'chrome', roomId: '501' }]);
+    await connected.promise;
+    send('501', '目标店铺');
+    await service.stop();
+    assert.equal((await service.store.list())[0].shop, '目标店铺');
+    assert.equal(view().sessions.chrome.changed, false);
+    assert.equal(view().config.shops.chrome, '');
 });

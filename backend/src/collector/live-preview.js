@@ -1,3 +1,5 @@
+const { randomUUID } = require('node:crypto');
+const { isRoomPage } = require('./live-data');
 const { browsers, roomPattern, LiveMonitorError } = require('./live-settings');
 
 function validOffer(offer) {
@@ -18,12 +20,10 @@ function validOffer(offer) {
 function dataPage(page, roomId) {
     if (!page || page.isClosed()) return false;
     const url = new URL(page.url());
-    return url.origin === 'https://compass.jinritemai.com' && url.pathname === '/screen/live/shop' &&
-        url.searchParams.get('live_room_id') === roomId && url.searchParams.getAll('live_room_id').length === 1 &&
-        url.hash === '#data';
+    return isRoomPage(url, roomId) && url.hash === '#data';
 }
 
-// 在已核对的罗盘数据页执行。媒体轨道只在浏览器内使用，节点服务只转交会话描述。
+// 在已核对的罗盘数据页执行。预览用 WebRTC，主动开启转录后才读取单独的音轨。
 function createPlayer(href) {
     if (location.href !== href) throw new Error();
     const clients = new Map();
@@ -31,6 +31,12 @@ function createPlayer(href) {
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     let opened = false;
     let hideTimer;
+    let captured;
+
+    function releaseCapture() {
+        captured?.stream.getTracks().forEach(track => track.stop());
+        captured = null;
+    }
 
     function hide() {
         if (!opened || clients.size || location.href !== href) return;
@@ -46,8 +52,13 @@ function createPlayer(href) {
         clients.delete(id);
         clearInterval(client.timer);
         client.pc?.close();
+        client.reader?.cancel().catch(() => {});
         client.stream?.getTracks().forEach(track => track.stop());
-        if (!clients.size) hideTimer = setTimeout(hide, 1800);
+        if (!clients.size) {
+            releaseCapture();
+            if (!video()) opened = false;
+            hideTimer = setTimeout(hide, 1800);
+        }
     }
 
     function stop() {
@@ -76,15 +87,96 @@ function createPlayer(href) {
         throw new Error();
     }
 
+    function capture(element) {
+        // Chrome 重复捕获同一个媒体元素时，停止一路会让其他音轨静默。共用源，每个消费者只关闭副本。
+        if (element.srcObject instanceof MediaStream) return element.srcObject.clone();
+        if (captured?.element !== element || !captured.stream.active) {
+            releaseCapture();
+            captured = { element, stream: element.captureStream() };
+        }
+        return captured.stream.clone();
+    }
+
+    async function listen(id) {
+        if (location.href !== href || clients.has(id)) throw new Error();
+        clearTimeout(hideTimer);
+        const client = { id, audio: true };
+        clients.set(id, client);
+        const element = await playerReady(client);
+        const stream = client.stream = capture(element);
+        const track = stream.getAudioTracks()[0];
+        if (!track || track.readyState !== 'live') return false;
+        stream.getVideoTracks().forEach(t => t.stop());
+        const reader = client.reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+        const valid = () => clients.get(id) === client && location.href === href && video() === element &&
+            !element.paused && track.readyState === 'live';
+        const queue = [];
+        let size = 0, sampleRate = 0;
+        async function pump() {
+            while (valid()) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                try {
+                    if (!valid() || (sampleRate && sampleRate !== value.sampleRate)) break;
+                    sampleRate = value.sampleRate;
+                    const channels = value.numberOfChannels;
+                    const plane = new Float32Array(value.numberOfFrames);
+                    const mono = new Int16Array(plane.length);
+                    for (let i = 0; i < channels; i++) {
+                        value.copyTo(plane, { planeIndex: i, format: 'f32-planar' });
+                        for (let j = 0; j < plane.length; j++) {
+                            mono[j] += Math.max(-1, Math.min(1, plane[j])) * 32767 / channels;
+                        }
+                    }
+                    queue.push(mono);
+                    size += mono.length;
+                    // 识别进程首次加载期间允许短暂积压，始终优先保留最新的直播声音。
+                    while (size > 4 * sampleRate) size -= queue.shift().length;
+                } finally {
+                    value.close();
+                }
+            }
+        }
+        client.read = () => {
+            if (!valid()) throw new Error();
+            if (!size) return null;
+            const atMs = Date.now() - Math.round(size * 1000 / sampleRate);
+            const samples = new Int16Array(Math.min(sampleRate, size));
+            let offset = 0;
+            while (queue.length && offset + queue[0].length <= samples.length) {
+                const block = queue.shift();
+                samples.set(block, offset);
+                offset += block.length;
+            }
+            if (!offset) throw new Error();
+            size -= offset;
+            const bytes = new Uint8Array(samples.buffer, 0, offset * 2);
+            let binary = '';
+            for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+            return { sampleRate, atMs, pcm: btoa(binary) };
+        };
+        client.drain = () => {
+            const frames = [];
+            try {
+                while (size) frames.push(client.read());
+            } finally {
+                close(id);
+            }
+            return frames;
+        };
+        pump().catch(() => {}).finally(() => close(id));
+        return true;
+    }
+
     async function open({ id, offer }) {
-        if (clients.size >= 3) return { error: 'busy' };
+        if ([...clients.values()].filter(c => !c.audio).length >= 3) return { error: 'busy' };
         if (location.href !== href || clients.has(id)) return { error: 'invalid' };
         clearTimeout(hideTimer);
         const client = { id };
         clients.set(id, client);
         try {
             const element = await playerReady(client);
-            const stream = client.stream = element.captureStream();
+            const stream = client.stream = capture(element);
             const pc = client.pc = new RTCPeerConnection({ iceServers: [] });
             const track = stream.getVideoTracks()[0];
             if (!track || track.readyState !== 'live') throw new Error();
@@ -125,7 +217,7 @@ function createPlayer(href) {
             return { error: 'unavailable' };
         }
     }
-    return { open, close, stop };
+    return { open, close, stop, listen, read: id => clients.get(id).read(), drain: id => clients.get(id).drain() };
 }
 
 function sourceHandle(run) {
@@ -184,4 +276,47 @@ async function requestPreview(run, { action, browser, roomId, id, offer }, signa
     }
 }
 
-module.exports = { requestPreview };
+async function openAudio(run, signal = run.signal) {
+    const { page, roomId } = run;
+    const valid = () => !signal.aborted && !run.signal.aborted && run.roomId === roomId && dataPage(page, roomId);
+    if (run.state !== 'ready' || !valid()) throw new LiveMonitorError('请等待本场直播接入');
+    const id = 'audio-' + randomUUID();
+    const player = await sourceHandle(run);
+    const close = () => {
+        signal.removeEventListener('abort', close);
+        return player.evaluate((source, key) => source.close(key), id).catch(() => {});
+    };
+    signal.addEventListener('abort', close, { once: true });
+    try {
+        if (!valid() || !await player.evaluate((source, key) => source.listen(key), id) || !valid()) {
+            throw new LiveMonitorError('未检测到直播音轨');
+        }
+        function unpack({ sampleRate, atMs, pcm }) {
+            if (!valid() || !Number.isSafeInteger(atMs) || !Number.isInteger(sampleRate) ||
+                sampleRate < 8000 || sampleRate > 192000 || typeof pcm !== 'string' || pcm.length > sampleRate * 3) {
+                throw new LiveMonitorError('直播音轨异常');
+            }
+            const bytes = Buffer.from(pcm, 'base64');
+            if (!bytes.length || bytes.length % 2 || bytes.length > sampleRate * 2) throw new LiveMonitorError('直播音轨异常');
+            return { atMs, sampleRate, samples: new Int16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2) };
+        }
+        return {
+            close,
+            async read() {
+                if (!valid()) throw new LiveMonitorError('本场直播已断开');
+                const frame = await player.evaluate((source, key) => source.read(key), id);
+                return frame ? unpack(frame) : null;
+            },
+            async drain() {
+                if (!valid()) return [];
+                const frames = await player.evaluate((source, key) => source.drain(key), id);
+                return frames.map(unpack);
+            }
+        };
+    } catch (error) {
+        await close();
+        throw error;
+    }
+}
+
+module.exports = { requestPreview, openAudio };

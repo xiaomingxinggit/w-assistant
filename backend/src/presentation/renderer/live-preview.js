@@ -7,7 +7,9 @@
     const count = document.getElementById('previewCount');
     const endpoint = '/api/control/live-preview';
     const clean = value => String(value ?? '').replace(/\u00b7/g, ' ');
-    const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    const clock = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+    });
     let view;
     let connected = false;
     let rooms = new Map();
@@ -28,6 +30,7 @@
 
     function makeCard(browser) {
         const node = document.getElementById('previewTemplate').content.firstElementChild.cloneNode(true);
+        node.dataset.browser = browser;
         const slot = document.createElement('div');
         slot.className = 'preview-slot';
         slot.append(node);
@@ -35,7 +38,7 @@
         const get = selector => node.querySelector(selector);
         const card = {
             browser, slot, node, name: get('h3'), video: get('video'), sound: get('.preview-sound'),
-            expand: get('.preview-expand'), status: get('[role="status"]'), retry: get('.preview-retry'),
+            expand: get('.preview-expand'), status: get('.preview-cover [role="status"]'), retry: get('.preview-retry'),
             list: get('.preview-chat'), latest: get('.preview-latest'), attempts: 0, roomId: '', session: null
         };
         const { list, latest, video } = card;

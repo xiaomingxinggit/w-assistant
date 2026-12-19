@@ -46,7 +46,7 @@ function safeMessage(error) {
 }
 
 class ManagedLive extends LiveSettings {
-    constructor(directory, { emit, release, drivers = {} }) {
+    constructor(directory, { emit, release, beforeClose, drivers = {} }) {
         super(directory);
         this.config.shops = { ...defaultShops };
         this.root = !directory && process.env.LOCALAPPDATA
@@ -54,6 +54,7 @@ class ManagedLive extends LiveSettings {
             : path.join(path.dirname(this.file), 'live-chrome');
         this.emit = emit;
         this.release = release;
+        this.beforeClose = beforeClose;
         this.drivers = drivers;
         this.runs = new Map();
         this.archiveShops = new Set();
@@ -119,6 +120,7 @@ class ManagedLive extends LiveSettings {
         const run = this.runs.get(id);
         if (!run) return;
         run.state = 'stopping';
+        if (!run.signal.aborted) await this.beforeClose?.(run);
         this.revoke(run);
         const session = await run.launch.catch(() => null);
         if (session) {
@@ -276,6 +278,7 @@ class ManagedLive extends LiveSettings {
             onEvent: event => {
                 if (signal.aborted || !this.matches(run.id, run) || event.roomId !== roomId ||
                     (role === 'products') !== (event.eventType === 'PRODUCT_LIST')) return;
+                if (!run.verifiedShop && typeof event.shopName === 'string') run.observedShop ||= event.shopName.trim();
                 if (event.eventType === 'CORE_METRICS' || event.eventType === 'PRODUCT_LIST') item.lastSample = Date.now();
                 this.emit(event);
             }

@@ -31,6 +31,30 @@ async function checkNewProfile(load) {
     }
 }
 
+async function checkSpeech(load) {
+    assert.equal(load('opencc-js/t2cn').Converter({ from: 't', to: 'cn' })('歡迎來到直播間'), '欢迎来到直播间');
+    assert.equal(typeof load('sherpa-onnx-node').OnlineRecognizer, 'function');
+    if (!process.env.WA_ASR_SAMPLES) return;
+    const { SpeechModel } = load('../transcription/model');
+    const { Recognizer } = load('../transcription/recognizer');
+    const model = new SpeechModel(process.env.WA_ASR_MODEL);
+    const asr = new Recognizer(model);
+    try {
+        const bytes = fs.readFileSync(path.join(process.env.WA_ASR_SAMPLES, '1.wav'));
+        const audio = new Int16Array(bytes.buffer, bytes.byteOffset + 44, (bytes.length - 44) / 2);
+        const results = [];
+        for (let i = 0; i < audio.length; i += 4800) {
+            results.push(...await asr.push('room', {
+                samples: audio.slice(i, i + 4800), sampleRate: 16000, atMs: 1700000000000 + i / 16
+            }));
+        }
+        results.push(...await asr.finish('room'));
+        assert.match(results.filter(r => r.final).map(r => r.text).join(''), /第二种.*意思/);
+    } finally {
+        asr.close();
+    }
+}
+
 if (process.versions.electron) {
     const archive = path.join(process.resourcesPath, 'app.asar');
     const load = createRequire(path.join(archive, 'src/collector/qianchuan-browser/connection.js'));
@@ -46,7 +70,7 @@ if (process.versions.electron) {
     assert.deepEqual(rosterSheets(book), { latest: '2026-12', sheets: ['排班'] });
     const data = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
     assert.equal(load('../feishu-roster').rosterRecords(data)[0].单元格, 'B4');
-    checkNewProfile(load).catch(error => {
+    Promise.all([checkNewProfile(load), checkSpeech(load)]).catch(error => {
         console.error(error);
         process.exitCode = 1;
     });
