@@ -318,6 +318,85 @@ test('Qianchuan overview shows material metrics alongside the linked plans’ da
     ]);
 });
 
+test('地域按单日分类对齐，区间汇总、其他指标、素材和店铺不会混入三天对比', () => {
+    const runtime = loadQianchuanRuntime();
+    const dates = ['2026-12-12', '2026-12-13', '2026-12-14'];
+    const shop = '测试店';
+    const id = '7707204313541558315';
+    const metric = 'product_show_count_for_audience';
+    const dimension = 'city_name';
+    const city = (key, label, value) => ({ key, label, value });
+    const report = (total, rows) => ({ dimension, metric, total: { value: total }, rows });
+    const other = { id, reports: [report(200, [city('1', '其他市', 200)])] };
+    const record = { date: '2026-12-15', shop, kind: 'materials', data: {
+        startDate: dates[0], endDate: dates[2], audience: [other],
+        dailyAudience: [
+            { date: dates[0], items: [{ id, reports: [report(100, [city('1', '某市', 30), city(0, '未知', 0)])] }] },
+            { date: dates[1], items: [{ ...other, id: '7707204313541558316' }, { id, reports: [
+                { ...other.reports[0], metric: 'product_click_count_for_audience' }
+            ] }] },
+            { date: dates[2], items: [{ id, reports: [report(200, [city('2', '乙市', 10), city('1', '某市', 100)])] }] }
+        ]
+    } };
+    const records = [
+        { ...record, shop: '其他店', data: { startDate: dates[1], endDate: dates[1], audience: [other] } },
+        { ...record, kind: 'products', data: { startDate: dates[1], endDate: dates[1], audience: [other] } },
+        record
+    ];
+    const data = JSON.parse(JSON.stringify(runtime.qianchuanAudienceTrendData(records, { dates, shop, materialId: id, metric, dimension })));
+    assert.deepEqual(data.groups, [
+        { name: '某市', days: [{ value: 30, share: 30 }, null, { value: 100, share: 50 }], changePoints: 20 },
+        { name: '乙市', days: [null, null, { value: 10, share: 5 }], changePoints: null },
+        { name: '未知', days: [{ value: 0, share: 0 }, null, null], changePoints: null }
+    ]);
+    assert.equal(data.days[1].available, false);
+});
+
+test('年龄分布按年龄下限排序，将18岁以下放在18-23之前', () => {
+    const runtime = loadQianchuanRuntime();
+    const date = '2026-12-14';
+    const metric = 'product_show_count_for_audience';
+    const report = { dimension: 'age', metric, rows: [
+        { key: '18-23', label: '18-23', value: 30 }, { key: '-18', label: '18岁以下', value: 20 },
+        { key: '50-', label: '50岁以上', value: 10 }, { key: '31-40', label: '31-40', value: 40 }
+    ] };
+    const record = { date, shop: '测试店', kind: 'materials', data: {
+        startDate: date, endDate: date, audience: [{ id: '1', reports: [report] }]
+    } };
+    const data = runtime.qianchuanAudienceTrendData([record], {
+        dates: [date], shop: record.shop, materialId: '1', metric, dimension: 'age'
+    });
+    assert.deepEqual(Array.from(data.groups, g => g.name), ['18岁以下', '18-23', '31-40', '50岁以上']);
+});
+
+test('逐日分布区分未归档、空报告、残缺报告和真实零值，金额按分校验', () => {
+    const runtime = loadQianchuanRuntime();
+    const date = '2026-12-08';
+    const shop = '测试店';
+    const metric = 'total_pay_order_gmv_include_coupon_for_roi2';
+    const reports = [
+        { dimension: 'age', metric, rows: [], totalCount: 0 },
+        { dimension: 'gender', metric, rows: [{ label: '女', value: 0 }], total: { value: 0 } },
+        { dimension: 'city_name', metric, rows: [{ label: '某市', value: 1 }], totalCount: 2 },
+        { dimension: 'province_name', metric, rows: [{ label: '某省', value: null }] }
+    ];
+    const records = [{ date, shop, kind: 'materials', data: { startDate: date, endDate: date, audience: [{ id: '1', reports }] } }];
+    const trend = dimension => runtime.qianchuanAudienceTrendData(records, { dates: [date], shop, materialId: '1', metric, dimension });
+    assert.equal(trend('user_group_label_name').days[0].available, false);
+    assert.equal(trend('age').days[0].available, true);
+    assert.equal(trend('age').groups.length, 0);
+    assert.equal(trend('gender').groups[0].days[0].value, 0);
+    assert.equal(trend('gender').groups[0].days[0].share, null);
+    assert.equal(trend('city_name').days[0].available, false);
+    assert.equal(trend('province_name').days[0].available, false);
+    reports[2] = { dimension: 'city_name', metric, total: { value: 1500 },
+        rows: [{ label: '郑州', value: 1437 }, { label: '合肥', value: 1437 }] };
+    reports[1] = { dimension: 'gender', metric, total: { value: 0.3 },
+        rows: [{ label: '女', value: 0.2 }, { label: '男', value: 0.1 }] };
+    assert.equal(trend('city_name').days[0].available, false);
+    assert.equal(trend('gender').days[0].total, 0.3);
+});
+
 test('Qianchuan audience trends select the newest valid report for each day, shop, material and metric', () => {
     const runtime = loadQianchuanRuntime();
     const dates = ['2026-12-06', '2026-12-07', '2026-12-08'];
@@ -455,6 +534,14 @@ test('Qianchuan infers a legacy audience window from usable single-day shop repo
     const exact = snapshot('2026-12-04', { startDate: '2026-12-04', endDate: '2026-12-04', audience: [item(valid)] });
     const window = (records) => JSON.parse(JSON.stringify(runtime.qianchuanAudienceWindow(records, { date, shop })));
     assert.deepEqual(window(noUsableDays), { confirmed: false, dates: [] });
+    const cityOnly = snapshot(date, { startDate: '2026-12-06', endDate: '2026-12-06', audience: [{
+        id: '1', reports: [{ dimension: 'city_name', metric, rows: [{ label: '某\u00b7市', value: 3 }] }]
+    }] });
+    const { dates } = window([cityOnly]);
+    assert.equal(dates.at(-1), '2026-12-06');
+    assert.equal(runtime.qianchuanAudienceTrendData([cityOnly], {
+        dates, shop, materialId: '1', metric, dimension: 'city_name'
+    }).groups[0].name, '某 市');
     assert.deepEqual(window([...noUsableDays, exact]), {
         confirmed: false, dates: ['2026-12-02', '2026-12-03', '2026-12-04']
     });

@@ -1,5 +1,6 @@
 const archiveKinds = new Set(['materials', 'products', 'associations']);
-const maxSnapshotBytes = 32 * 1024 * 1024;
+const maxProductSnapshotBytes = 64 * 1024 * 1024;
+const maxLivePerformanceBytes = 32 * 1024 * 1024;
 const livePerformanceMaxDays = 32;
 const millisecondsPerDay = 86400000;
 const qianchuanOrigin = 'https://qianchuan.jinritemai.com';
@@ -100,12 +101,12 @@ function parseSnapshot(payload) {
     return { shop, date, kind, collectedAt: timestamp, data: business };
 }
 
-async function readJson(req) {
+async function readJson(req, maxBytes) {
     const chunks = [];
     let size = 0;
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         size += chunk.length;
-        if (size > maxSnapshotBytes) {
+        if (size > maxBytes) {
             const error = new Error('Qianchuan snapshot is too large');
             error.status = 413;
             throw error;
@@ -123,12 +124,12 @@ function isLocalQianchuanRequest(req) {
     return allowedHost && localAddress && (origin === undefined || origin === `http://${host}` || script);
 }
 
-function isJsonSnapshotRequest(req, res) {
+function isJsonSnapshotRequest(req, res, maxBytes) {
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
         writeJson(res, 415, { error: 'Qianchuan snapshots require application/json' });
         return false;
     }
-    if (Number(req.headers['content-length']) > maxSnapshotBytes) {
+    if (Number(req.headers['content-length']) > maxBytes) {
         writeJson(res, 413, { error: 'Qianchuan snapshot is too large' });
         return false;
     }
@@ -158,11 +159,11 @@ async function handleQianchuanRequest(req, res, url, store, beforeClear, onSaved
             writeJson(res, 500, { error: 'Could not read Qianchuan snapshots' });
         }
     } else if (req.method === 'POST') {
-        if (!isJsonSnapshotRequest(req, res)) return;
+        if (!isJsonSnapshotRequest(req, res, maxProductSnapshotBytes)) return;
         const clearRevision = store.clearRevision;
         let snapshot;
         try {
-            snapshot = parseSnapshot(await readJson(req));
+            snapshot = parseSnapshot(await readJson(req, maxProductSnapshotBytes));
         } catch (error) {
             writeJson(res, error.status || 400, { error: error.status === 413 ? error.message : 'Invalid Qianchuan snapshot' });
             return;
@@ -214,10 +215,10 @@ async function handleLivePerformanceRequest(req, res, url, store, onSaved) {
             writeJson(res, 500, { error: 'Could not read live performance snapshots' });
         }
     } else if (req.method === 'POST') {
-        if (!isJsonSnapshotRequest(req, res)) return;
+        if (!isJsonSnapshotRequest(req, res, maxLivePerformanceBytes)) return;
         let snapshot;
         try {
-            snapshot = parseLivePerformance(await readJson(req));
+            snapshot = parseLivePerformance(await readJson(req, maxLivePerformanceBytes));
         } catch (error) {
             writeJson(res, error.status || 400, { error: error.status === 413 ? error.message : 'Invalid live performance snapshot' });
             return;

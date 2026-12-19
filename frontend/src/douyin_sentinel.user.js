@@ -3468,7 +3468,9 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
     }
 
     function verifyShop(job, shop, expectedAccount) {
-        if (readJob()?.id !== job.id) throw new Error('采集已停止');
+        const current = readJob();
+        if (current?.id !== job.id) throw new Error('采集已停止');
+        if (current.paused) throw new Error('采集已暂停');
         if (account() !== expectedAccount || currentShop() !== shop) throw new Error('千川账户已切换，请重新采集');
     }
 
@@ -3720,6 +3722,8 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
             .filter((date) => date >= startDate && date <= endDate);
     }
 
+    class MaterialAccessError extends Error {}
+
     async function collectDailyMetrics(job, shop, expectedAccount, collectDay) {
         const days = [];
         for (const [index, date] of dailyTrendDates(job).entries()) {
@@ -3729,8 +3733,9 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
                 const items = await collectDay(date);
                 verifyShop(job, shop, expectedAccount);
                 days.push({ date, items });
-            } catch {
+            } catch (error) {
                 // Keep the main archive when an individual trend date is unavailable.
+                if (error instanceof MaterialAccessError) throw error;
                 verifyShop(job, shop, expectedAccount);
             }
         }
@@ -3782,40 +3787,82 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
             const payload = { ...request, PageParams: { ...request.PageParams, Offset: offset } };
             const { status, response } = await template.replay(JSON.stringify(payload));
             verifyShop(job, shop, expectedAccount);
-            if (status !== 200 || String(response?.status_code) !== '0') {
-                throw new Error(`素材请求失败（HTTP ${status || '无响应'}）`);
+            const code = String(response?.status_code);
+            if (status === 401 || status === 403 || (status === 200 && (code === '401' || code === '403'))) {
+                const reason = status === 200 ? `千川错误码 ${code}` : `HTTP ${status}`;
+                throw new MaterialAccessError(`请检查千川登录状态及账户权限（${reason}）`);
             }
-            return response.data?.StatsData;
+            if (status !== 200) throw new Error(`素材请求失败（HTTP ${status || '无响应'}）`);
+            if (code !== '0') {
+                throw new Error(/^-?\d+$/.test(code) ? `素材请求失败（千川错误码 ${code}）` : '千川未返回有效素材数据');
+            }
+            const data = response.data;
+            const stats = data?.StatsData;
+            if (Array.isArray(stats?.Rows) && stats.Rows.some(row => {
+                const owner = row?.Dimensions?.advertiser_id?.Value;
+                return owner != null && String(owner) !== expectedAccount;
+            })) throw new MaterialAccessError('素材所属账户不一致，请重新采集');
+            for (const meta of [stats, stats?.PageParams, stats?.pagination, data?.PageParams, data?.pagination]) {
+                if (!meta) continue;
+                const start = meta.Offset ?? meta.offset;
+                const limit = meta.Limit ?? meta.limit ?? meta.PageSize ?? meta.pageSize;
+                const page = meta.Page ?? meta.page;
+                if ((start != null && parseCount(start, '素材分页偏移量') !== offset)
+                    || (limit != null && parseCount(limit, '素材分页条数') !== materialPageSize)
+                    || (page != null && parseCount(page, '素材分页页码') !== offset / materialPageSize + 1)) {
+                    throw new Error('素材分页与请求不一致');
+                }
+            }
+            return stats;
         }
 
-        async function fetchMaterialRange(request, onProgress) {
+        function hasMaterialId(row) {
+            const id = row?.Dimensions?.material_id?.Value;
+            return typeof id === 'string' && id.trim() !== '';
+        }
+
+        function sameMaterialData(left, right) {
+            if (left === right) return true;
+            if (!left || !right || typeof left !== 'object' || typeof right !== 'object'
+                || Array.isArray(left) !== Array.isArray(right)) return false;
+            const keys = Object.keys(left);
+            return keys.length === Object.keys(right).length
+                && keys.every(key => Object.hasOwn(right, key) && sameMaterialData(left[key], right[key]));
+        }
+
+        async function fetchMaterialRange(request, onProgress, { parallelism = concurrency, daily = false } = {}) {
             const firstStats = await fetchMaterialPage(request, 0);
             const total = firstStats?.TotalCount;
             const totals = firstStats?.Totals;
             const count = parseCount(total, '素材总数');
-            const firstRows = firstStats?.Rows ?? (count === 0 ? [] : null);
-            if (!Array.isArray(firstRows) || (!firstRows.length && count > 0)) {
-                throw new Error('素材分页提前结束，已保留原有归档');
+            const rows = [];
+            const pages = [];
+            function append(stats) {
+                const items = stats?.Rows ?? (count === 0 ? [] : null);
+                if (!Array.isArray(items) || items.length !== Math.min(materialPageSize, count - rows.length)
+                    || (stats?.TotalCount != null && parseCount(stats.TotalCount, '素材总数') !== count)) {
+                    throw new Error('素材分页不完整');
+                }
+                if (daily && items.length && !items.some(hasMaterialId)) throw new Error('素材分页缺少有效素材 ID');
+                // 同一个素材可能有多条记录，只有整页相同才能判为重复。
+                if (pages.some(page => sameMaterialData(page, items))) throw new Error('素材分页重复');
+                pages.push(items);
+                rows.push(...items);
             }
-            const rows = [...firstRows];
+            append(firstStats);
             onProgress(rows.length, count);
-            const offsets = [];
-            for (let offset = rows.length; offset < count; offset += materialPageSize) {
-                offsets.push(offset);
-            }
-            for (let i = 0; i < offsets.length; i += concurrency) {
-                const batchOffsets = offsets.slice(i, i + concurrency);
-                const batchStats = await Promise.allSettled(batchOffsets.map((offset) => fetchMaterialPage(request, offset)));
+            while (rows.length < count) {
+                const size = Math.min(parallelism, Math.ceil((count - rows.length) / materialPageSize));
+                const batchStats = await Promise.allSettled(Array.from({ length: size }, (_, index) =>
+                    fetchMaterialPage(request, rows.length + index * materialPageSize)));
+                const denied = batchStats.find(result => result.reason instanceof MaterialAccessError);
+                if (denied) throw denied.reason;
                 for (const result of batchStats) {
                     if (result.status === 'rejected') throw result.reason;
-                    const pageRows = result.value?.Rows;
-                    if (!Array.isArray(pageRows) || (!pageRows.length && rows.length < count)) {
-                        throw new Error('素材分页提前结束，已保留原有归档');
-                    }
-                    rows.push(...pageRows);
+                    append(result.value);
                 }
                 onProgress(rows.length, count);
-                if (i + concurrency < offsets.length) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
+                if (rows.length < count) await new Promise((resolve) => setTimeout(resolve, pageBatchDelay));
             }
             return { rows, total, totals };
         }
@@ -3827,16 +3874,37 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
         }
         const requestedMetrics = Array.isArray(baseRequest.Metrics)
             ? baseRequest.Metrics.filter((metric) => dailyMetricKeys.has(metric)) : [];
-        const dailyMetrics = rows.length ? await collectDailyMetrics(job, shop, expectedAccount, async (date) => {
-            const { rows: dailyRows, total } = await fetchMaterialRange({
+        async function dailyMaterialRange(date) {
+            const request = {
                 ...baseRequest, StartTime: dateStart(date), EndTime: dateEnd(date),
                 ...(requestedMetrics.includes('stat_cost_for_roi2') ? { Metrics: requestedMetrics } : {})
-            }, (size, count) => showStatus(`${shop} 素材 ${rows.length}/${materialRange.total} 采集 ${date} 单日指标 ${size}/${count}`));
-            if (dailyRows.length !== parseCount(total, '单日素材总数')) throw new Error('单日素材分页不完整');
-            return dailyRows.flatMap((row) => {
-                const id = row?.Dimensions?.material_id?.Value;
-                return typeof id === 'string' && id ? [{ id, metrics: trendMetrics(row.Metrics) }] : [];
-            });
+            };
+            const progress = (size, count) => showStatus(`${shop} 素材 ${rows.length}/${materialRange.total} 采集 ${date} 单日指标 ${size}/${count}`);
+            const attempts = [concurrency, Math.min(3, concurrency), 1];
+            for (const [index, parallelism] of attempts.entries()) {
+                if (index) {
+                    showStatus(`${shop} 素材 ${date} 单日指标重试 ${index}/2 并发上限 ${parallelism}`);
+                    await new Promise(resolve => setTimeout(resolve, 600 * index));
+                }
+                try {
+                    return await fetchMaterialRange(request, progress, { parallelism, daily: true });
+                } catch (error) {
+                    verifyShop(job, shop, expectedAccount);
+                    if (error instanceof MaterialAccessError) throw error;
+                    if (index === attempts.length - 1) {
+                        const warning = `${shop} ${date} 单日素材缺失 ${error.message}`;
+                        job.errors.push(warning);
+                        showStatus(warning, true);
+                        throw error;
+                    }
+                }
+            }
+        }
+        const dailyMetrics = rows.length ? await collectDailyMetrics(job, shop, expectedAccount, async (date) => {
+            const { rows: dailyRows } = await dailyMaterialRange(date);
+            return dailyRows.filter(hasMaterialId).map((row) => ({
+                id: row.Dimensions.material_id.Value, metrics: trendMetrics(row.Metrics)
+            }));
         }) : [];
         const audienceArchive = await collectMaterialAudience(job, shop, expectedAccount, baseRequest, rows, template, concurrency);
         return {
@@ -3874,13 +3942,15 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
     ];
     const audienceModuleId = '7405153070042087450';
     const audienceLookbackDays = 7;
+    const audiencePageLimit = 1000;
+    const audienceAccountMismatch = new Error('素材人群所属账户不一致，请重新采集');
 
     function selectedAudienceDimensions(job) {
         return job.audienceScope === 'groups' ? [audienceGroupDimension] : audienceDimensions;
     }
 
     function audienceDisplay(value, fallback) {
-        return businessData(typeof value === 'string' ? value : String(fallback)).replace(/\u00b7/g, ' ');
+        return businessData(typeof value === 'string' && value.trim() ? value : String(fallback)).replace(/\u00b7/g, ' ');
     }
 
     function audienceValue(metric) {
@@ -3888,20 +3958,38 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
         return { value: metric.Value, displayValue: audienceDisplay(metric.ValueStr, metric.Value) };
     }
 
-    function audienceReport(stats, dimension, metric) {
-        const totalCount = parseCount(stats?.TotalCount, '人群分类总数');
-        const rows = stats.Rows ?? (totalCount === 0 ? [] : null);
-        if (!Array.isArray(rows) || rows.length !== totalCount) throw new Error('素材人群分类不完整');
-        return {
-            dimension, metric, totalCount,
-            rows: rows.map((row) => {
-                const category = row.Dimensions?.[dimension];
-                const value = audienceValue(row.Metrics?.[metric]);
-                if (typeof category?.Value !== 'string' || !value) throw new Error('素材人群数据不完整');
-                return { key: businessData(category.Value), label: audienceDisplay(category.ValueStr, category.Value), ...value };
-            }),
-            total: audienceValue(statSummary(stats)[metric])
-        };
+    function appendAudiencePage(data, report, keys, expectedAccount) {
+        const { dimension, metric } = report;
+        const stats = data.StatsData;
+        const rows = stats?.Rows ?? [];
+        if (!Array.isArray(rows)) throw new Error('素材人群分类不完整');
+        for (const row of rows) {
+            const owner = row?.Dimensions?.advertiser_id?.Value;
+            if (owner != null && String(owner) !== expectedAccount) throw audienceAccountMismatch;
+        }
+        const totalCount = parseCount(stats?.TotalCount ?? report.totalCount, '人群分类总数');
+        const offset = report.rows.length;
+        if (!offset) {
+            report.totalCount = totalCount;
+            report.total = audienceValue(statSummary(stats)[metric]);
+        }
+        if (totalCount !== report.totalCount || (totalCount && !rows.length)
+            || offset + rows.length > totalCount) throw new Error('素材人群分类不完整');
+        for (const meta of [stats, stats.PageParams, stats.pagination, data.PageParams, data.pagination]) {
+            const actual = meta?.Offset ?? meta?.offset;
+            if (actual != null && parseCount(actual, '人群分页偏移量') !== offset) throw new Error('素材人群分页不一致');
+        }
+        for (const row of rows) {
+            const category = row?.Dimensions?.[dimension];
+            const value = audienceValue(row?.Metrics?.[metric]);
+            if ((typeof category?.Value !== 'string' && !Number.isFinite(category?.Value)) || !value) {
+                throw new Error('素材人群数据不完整');
+            }
+            const key = businessData(String(category.Value));
+            if (keys.has(key)) throw new Error('素材人群分类重复');
+            keys.add(key);
+            report.rows.push({ key, label: audienceDisplay(category.ValueStr, key), ...value });
+        }
     }
 
     async function collectMaterialAudience(job, shop, expectedAccount, baseRequest, rows, template, concurrency) {
@@ -3914,7 +4002,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
         const queryKey = ({ item, metric, dimension, startTime, endTime }) =>
             JSON.stringify([item.id, metric, dimension, startTime, endTime]);
 
-        async function fetchReport({ item, dimension, metric, startTime, endTime }) {
+        async function fetchReport({ item, dimension, metric, startTime, endTime }, waitForSlot) {
             const payload = {
                 StartTime: startTime,
                 EndTime: endTime,
@@ -3934,8 +4022,20 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
                 OrderBy: [{ Field: metric, Type: 2 }],
                 reqFrom: dimension
             };
-            const result = await template.replay(JSON.stringify(payload), dimension);
-            return audienceReport(successfulPlanResponse(result)?.StatsData, dimension, metric);
+            const report = { dimension, metric, rows: [] };
+            const keys = new Set();
+            for (let page = 0; page < audiencePageLimit; page++) {
+                if (page) {
+                    await waitForSlot();
+                    payload.PageParams = { Offset: report.rows.length, Limit: payload.PageParams?.Limit ?? report.rows.length };
+                }
+                const result = await template.replay(JSON.stringify(payload), dimension);
+                verifyShop(job, shop, expectedAccount);
+                const data = planResponseData(result);
+                appendAudiencePage(data, report, keys, expectedAccount);
+                if (report.rows.length === report.totalCount) return report;
+            }
+            throw new Error('素材人群分类分页超限');
         }
 
         async function collectReports(queries, { probe = false, completed = 0 } = {}) {
@@ -3968,18 +4068,23 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
             }
 
             async function collectWorker(_, lane) {
+                async function waitForSlot() {
+                    const delay = nextStart[lane] - Date.now();
+                    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+                    if (stopError) throw stopError;
+                    verifyShop(job, shop, expectedAccount);
+                    nextStart[lane] = Date.now() + pageBatchDelay;
+                }
                 try {
                     while (!stopError && !found && next < queries.length) {
-                        const delay = nextStart[lane] - Date.now();
-                        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+                        await waitForSlot();
                         if (stopError || found || next >= queries.length) return;
-                        verifyShop(job, shop, expectedAccount);
                         const query = queries[next++];
-                        nextStart[lane] = Date.now() + pageBatchDelay;
                         let report;
                         try {
-                            report = await fetchReport(query);
-                        } catch {
+                            report = await fetchReport(query, waitForSlot);
+                        } catch (error) {
+                            if (error === audienceAccountMismatch) throw error;
                             failed++;
                         }
                         if (stopError) return;
@@ -4031,11 +4136,10 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
             date,
             items: materialIds.map((id) => ({ id, reports: [] }))
         }));
-        const rangeDimensions = selectedAudienceDimensions(job);
+        const dimensions = selectedAudienceDimensions(job);
         const queries = periods.flatMap(({ date, items }) => {
             const startTime = date ? dateStart(date) : baseRequest.StartTime;
             const endTime = date ? dateEnd(date) : baseRequest.EndTime;
-            const dimensions = date ? [audienceGroupDimension] : rangeDimensions;
             return items.flatMap((item) => audienceMetrics.flatMap((metric) =>
                 dimensions.map((dimension) => ({ item, metric, dimension, startTime, endTime }))));
         });
@@ -4527,7 +4631,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
         GM_setValue(key, archive);
         if (material && archive.audience?.length) {
             const daily = archive.dailyAudience ?? [];
-            const expected = archive.audience.length * (selectedAudienceDimensions(job).length + daily.length) * audienceMetrics.length;
+            const expected = archive.audience.length * (1 + daily.length) * selectedAudienceDimensions(job).length * audienceMetrics.length;
             const collected = [archive.audience, ...daily.map(({ items }) => items)]
                 .flat().reduce((count, item) => count + item.reports.length, 0);
             if (collected < expected) job.errors.push(`${shop} 素材人群已采集 ${collected}/${expected} 项`);
@@ -4951,8 +5055,8 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
                                 <label class="field">
                                     <span class="field-label">人群范围</span>
                                     <select id="audienceScope">
-                                        <option value="groups">仅八大人群</option>
                                         <option value="full">完整人群</option>
+                                        <option value="groups">仅八大人群</option>
                                     </select>
                                 </label>
                             </div>
@@ -5129,7 +5233,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
         startDate.value = productJob ? (productJob.startDate || archiveDate.value) : defaultStart;
         endDate.value = productJob?.endDate || defaultEnd;
         concurrency.value = productJob ? (productJob.concurrency || 1) : preferredConcurrency;
-        audienceScope.value = productJob && productJob.audienceScope !== 'groups' ? 'full' : 'groups';
+        audienceScope.value = productJob?.audienceScope === 'groups' ? 'groups' : 'full';
         syncShortcutHighlight();
 
         const currentMonth = todayStr.slice(0, 7);
@@ -5464,7 +5568,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
             const busy = syncing || Boolean(active);
             const productRunning = activeView === 'products';
             if (wasProductRunning && !productRunning) {
-                audienceScope.value = 'groups';
+                audienceScope.value = 'full';
                 concurrency.value = preferredConcurrency;
             }
             wasProductRunning = productRunning;
@@ -5590,7 +5694,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
             const job = {
                 id: crypto.randomUUID(), type, cacheGeneration: cacheGeneration(),
                 startDate: fromDate, endDate: toDate, date: archiveDay,
-                ...(isLive ? { performancePeriod: toDate } : { audienceScope: audienceScope.value === 'full' ? 'full' : 'groups' }),
+                ...(isLive ? { performancePeriod: toDate } : { audienceScope: audienceScope.value === 'groups' ? 'groups' : 'full' }),
                 phaseOrder,
                 ...settings, shops: order, shopIndex: 0, prepared: '', errors: []
             };

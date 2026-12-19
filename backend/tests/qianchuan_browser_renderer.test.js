@@ -192,7 +192,7 @@ for (const electron of [false, true]) {
         const jobs = [
             ['openProductCollection', {
                 type: 'products', date: '2027-01-14', startDate: '2027-01-12', endDate: '2027-01-14',
-                concurrency: 10, audienceScope: 'groups'
+                concurrency: 10, audienceScope: 'full'
             }],
             ['openPerformanceCollection', { type: 'performance', startDate: '2027-01-01', endDate: '2027-01-14' }]
         ];
@@ -229,7 +229,8 @@ test('两页的采集选项只展开本页字段，收起后使用默认日期�
             assert.equal(get('collectionProductFields').hidden, false);
             assert.ok(get('performanceCollectionPanel').hidden);
             await change('collectionDate', '2026-12-20');
-            await change('collectionAudience', 'full');
+            assert.equal(get('collectionAudience').value, 'full');
+            await change('collectionAudience', 'groups');
             await change('collectionConcurrency', '4');
         } else {
             assert.equal(get('collectionLiveFields').hidden, false);
@@ -244,7 +245,7 @@ test('两页的采集选项只展开本页字段，收起后使用默认日期�
     await emit('openProductCollection');
     assert.deepEqual(requests.at(-1).payload, {
         type: 'products', date: '2027-01-01', startDate: '2026-12-30', endDate: '2027-01-01',
-        concurrency: 10, audienceScope: 'groups'
+        concurrency: 10, audienceScope: 'full'
     });
     await emit('openPerformanceCollection');
     assert.deepEqual(requests.at(-1).payload, {
@@ -281,15 +282,30 @@ test('products default to three Beijing days across a year boundary and send a s
     await emit('openProductCollection');
     assert.equal(requests.filter(r => r.method === 'POST').length, 0);
     await change('collectionEndDate', '2026-11-30');
-    await change('collectionAudience', 'full');
+    await change('collectionAudience', 'groups');
     await change('collectionConcurrency', '4');
     await emit('openProductCollection');
     assert.deepEqual(requests.at(-1), { method: 'POST', url: endpoint + '/start', payload: {
         type: 'products', date: '2026-12-01', startDate: '2026-11-29', endDate: '2026-11-30',
-        concurrency: 4, audienceScope: 'full'
+        concurrency: 4, audienceScope: 'groups'
     } });
     assert.ok(get('openProductCollection').disabled);
     assert.equal(get('collectionStop').hidden, false);
+});
+
+test('暂停的商品采集保留原来的仅八大人群设置', async () => {
+    const job = {
+        type: 'products', date: '2026-12-01', startDate: '2026-11-29', endDate: '2026-12-01',
+        concurrency: 4, audienceScope: 'groups'
+    };
+    const { get, emit, requests } = await dashboard(url => ({
+        ...idle, id: 'partial', job, state: url.endsWith('/resume') ? 'running' : 'paused'
+    }));
+    await emit('productCollectionOptions');
+    assert.equal(get('collectionAudience').value, 'groups');
+    await emit('collectionResume');
+    assert.deepEqual(requests.at(-1), { method: 'POST', url: endpoint + '/resume', payload: { id: 'partial' } });
+    assert.equal(get('collectionAudience').value, 'groups');
 });
 
 test('业绩汇总只保留一组切换，自动采集紧跟切换栏且位于表单外', () => {

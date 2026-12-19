@@ -207,16 +207,249 @@ test('material trends skip failed dates and probe backward to a positive recogni
     assert.deepEqual(materials.dailyMetrics, [{
         date: '2026-12-04', items: [{ id: '1', metrics: { stat_cost_for_roi2: { Value: 0 } } }]
     }]);
-    assert.deepEqual(f.main.slice(1).map(b => b.Metrics), [['stat_cost_for_roi2'], ['stat_cost_for_roi2']]);
+    assert.equal(f.main.filter(b => b.StartTime.startsWith('2026-12-03')).length, 3);
+    for (const b of f.main.slice(1)) assert.deepEqual(b.Metrics, ['stat_cost_for_roi2']);
     assert.equal(materials.audienceTrendEndDate, '2026-12-03');
     assert.equal(materials.audience[0].reports.length, 15);
     assert.deepEqual(materials.audience[0].reports[0].rows, [
         { key: 'genz', label: 'Z世代', value: 1437, displayValue: '1,437' }
     ]);
-    assert.equal(f.crowd.filter(({ request: b }) => b.StartTime.startsWith('2026-12-03') && b.Metrics[0] === exposure).length, 1);
+    assert.equal(f.crowd.filter(({ request: b }) => b.StartTime.startsWith('2026-12-03')
+        && b.reqFrom === group && b.Metrics[0] === exposure).length, 1);
     assert.deepEqual(associations.items, []);
     assert.match(f.warnings.join(' '), /关联/);
     assert.match(f.warnings.join(' '), /单日/);
+});
+
+test('daily material retries restart the day with reduced concurrency after a changed total and a short page', async t => {
+    const f = materialsFixture([material(1, 90, 0)], { startDate: '2026-12-03' });
+    const normal = f.page;
+    const failures = [];
+    const starts = [];
+    const peaks = [];
+    let active = 0;
+    f.ctx.log = (event, fields) => failures.push({ event, ...fields, time: Date.now() });
+    f.page = async body => {
+        if (!body.StartTime.startsWith(date)) return normal(body);
+        const offset = body.PageParams.Offset;
+        if (!offset) {
+            starts.push(Date.now());
+            peaks.push(0);
+        }
+        const attempt = starts.length;
+        peaks[attempt - 1] = Math.max(peaks[attempt - 1], ++active);
+        await setImmediate();
+        active--;
+        const total = attempt === 1 && offset === 100 ? 1173 : 1172;
+        const limit = attempt === 2 && offset === 200 ? 98 : 100;
+        const rows = Array.from({ length: Math.min(limit, total - offset) }, (_, i) => material(i + offset, attempt));
+        return stats(rows, total);
+    };
+    const { materials } = await run(t, () => collectMaterials(f.ctx));
+    assert.deepEqual(peaks, [10, 3, 1]);
+    assert.deepEqual(failures.map(log => [
+        log.event, log.date, log.page, log.attempt, log.concurrency, log.reason, log.expected, log.actual
+    ]), [
+        ['daily_material_failed', date, 2, 1, 10, 'total_count', 1172, 1173],
+        ['daily_material_failed', date, 3, 2, 3, 'row_count', 100, 98]
+    ]);
+    assert.ok(starts[1] - failures[0].time >= 600 && starts[2] - failures[1].time >= 1200);
+    assert.equal(f.ctx.job.concurrency, 10);
+    assert.deepEqual(materials.dailyMetrics.map(day => day.date), ['2026-12-03', '2026-12-04', date]);
+    const today = materials.dailyMetrics.at(-1).items;
+    assert.equal(today.length, 1172);
+    assert.ok(today.every((item, i) => item.id === String(i) && item.metrics.stat_cost_for_roi2.Value === 3));
+    assert.deepEqual(f.warnings, []);
+});
+
+test('persistent daily material errors log only diagnostics, warn once and preserve the other dates', async t => {
+    const f = materialsFixture([material(1, 90, 0)], { startDate: '2026-12-03', concurrency: 2 });
+    const normal = f.page;
+    const logs = [];
+    let attempt = 0;
+    f.ctx.log = (event, fields) => logs.push({ event, ...fields });
+    const page = Array.from({ length: 100 }, (_, index) => ({ ...material(index, 1), private: 'secret-response' }));
+    f.page = body => {
+        if (!body.StartTime.startsWith('2026-12-04')) return normal(body);
+        if (!body.PageParams.Offset) {
+            attempt++;
+            return stats(page, 200);
+        }
+        if (attempt === 1) return success({ StatsData: { Rows: page, TotalCount: 200, Offset: account } });
+        if (attempt === 2) return stats(page, 200);
+        return { status: 503, response: { message: 'secret-body' } };
+    };
+    const { materials } = await run(t, () => collectMaterials(f.ctx));
+    assert.equal(f.main.filter(b => b.StartTime.startsWith('2026-12-04')).length, 6);
+    assert.deepEqual(logs.map(log => [log.page, log.attempt, log.concurrency, log.reason]), [
+        [2, 1, 2, 'offset'], [2, 2, 2, 'duplicate_page'], [2, 3, 1, 'query_failed']
+    ]);
+    assert.doesNotMatch(JSON.stringify(logs), /secret-|1234567890123456|Rows|Filters/);
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], /素材 单日指标缺失 2026-12-04/);
+    assert.deepEqual(materials.dailyMetrics.map(day => day.date), ['2026-12-03', date]);
+    assert.equal(materials.audience[0].reports.length, 3);
+});
+
+test('stopping during daily material backoff cancels the retry and the remaining collection', async t => {
+    const f = materialsFixture([material(1, 90, 0)], { startDate: '2026-12-04' });
+    const normal = f.page;
+    f.page = body => body.StartTime.startsWith(date) ? stats([], 1) : normal(body);
+    f.ctx.log = () => { setTimeout(() => f.controller.abort(), 100); };
+    await assert.rejects(run(t, () => collectMaterials(f.ctx)), { name: 'AbortError' });
+    assert.equal(f.main.filter(b => b.StartTime.startsWith(date)).length, 1);
+    assert.equal(f.crowd.length, 0);
+    assert.equal(f.observing, false);
+});
+
+for (const [source, denied] of [
+    ['HTTP 401', { status: 401 }],
+    ['HTTP 403', { status: 403 }],
+    ['API 401', { status: 200, response: { status_code: '401' } }],
+    ['API 403', { status: 200, response: { status_code: 403 } }]
+]) {
+    test('daily material ' + source + ' stops before retrying or starting audience requests', async t => {
+        const f = materialsFixture([material(1, 90, 0)], { startDate: '2026-12-03' });
+        const normal = f.page;
+        f.page = body => body.EndTime.startsWith('2026-12-03') ? denied : normal(body);
+        await assert.rejects(run(t, () => collectMaterials(f.ctx)), /登录|权限/);
+        assert.equal(f.main.length, 2);
+        assert.equal(f.crowd.length, 0);
+        assert.deepEqual(f.warnings, []);
+        assert.equal(f.observing, false);
+    });
+}
+
+test('a nonempty daily page without a material ID retries while empty and mixed pages remain valid', async t => {
+    const f = materialsFixture([material(1, 90, 0)], { startDate: '2026-12-03' });
+    const normal = f.page;
+    const logs = [];
+    let first = true;
+    f.ctx.log = (event, fields) => logs.push({ event, ...fields });
+    f.page = body => {
+        if (body.EndTime.startsWith('2026-12-03')) {
+            if (!first) return stats([{}, material(1, 7)]);
+            first = false;
+            return stats([{}]);
+        }
+        if (body.EndTime.startsWith('2026-12-04')) return stats([]);
+        if (!body.StartTime.startsWith(date)) return normal(body);
+        return body.PageParams.Offset ? stats([material(' ', 7)], 101) : stats(Array(100).fill(material(1, 2)), 101);
+    };
+    const { materials } = await run(t, () => collectMaterials(f.ctx));
+    assert.deepEqual(logs.map(log => [log.date, log.page, log.attempt, log.reason, log.expected, log.actual]), [
+        ['2026-12-03', 1, 1, 'missing_material_id', 1, 0],
+        [date, 2, 1, 'missing_material_id', 1, 0],
+        [date, 2, 2, 'missing_material_id', 1, 0],
+        [date, 2, 3, 'missing_material_id', 1, 0]
+    ]);
+    assert.deepEqual(materials.dailyMetrics, [
+        { date: '2026-12-03', items: [{ id: '1', metrics: { stat_cost_for_roi2: { Value: 7 } } }] },
+        { date: '2026-12-04', items: [] }
+    ]);
+    assert.deepEqual(f.warnings, ['测试店 素材 单日指标缺失 ' + date]);
+});
+
+test('a foreign account on another daily page takes precedence over a recoverable short page', async t => {
+    const f = materialsFixture([material(1, 90, 0)], { startDate: '2026-12-04' });
+    const normal = f.page;
+    f.page = body => {
+        if (!body.StartTime.startsWith(date)) return normal(body);
+        if (!body.PageParams.Offset) return stats(Array(100).fill(material(1, 10)), 201);
+        if (body.PageParams.Offset === 100) return stats([], 201);
+        return stats([{ Dimensions: { advertiser_id: { Value: '999' } } }], 201);
+    };
+    await assert.rejects(run(t, () => collectMaterials(f.ctx)), /账户/);
+    assert.equal(f.main.filter(b => b.StartTime.startsWith(date)).length, 3);
+    assert.equal(f.crowd.length, 0);
+});
+
+test('full audience collection reuses all 15 overlapping range reports and the anchor probe', async t => {
+    const f = materialsFixture([material(1, 90, 0)], {
+        audienceScope: 'full', startDate: '2026-12-04', endDate: '2026-12-04'
+    });
+    const { materials } = await run(t, () => collectMaterials(f.ctx));
+    assert.equal(f.crowd.length, 45);
+    assert.deepEqual(materials.dailyAudience.map(day => day.date), ['2026-12-02', '2026-12-03', '2026-12-04']);
+    assert.deepEqual(materials.audience, materials.dailyAudience.at(-1).items);
+    for (const { items } of materials.dailyAudience) {
+        const reports = items[0].reports;
+        assert.equal(reports.length, 15);
+        for (const dimension of [group, 'age', 'gender', 'province_name', 'city_name']) {
+            assert.deepEqual(reports.filter(r => r.dimension === dimension).map(r => r.metric), [
+                exposure, 'total_pay_order_gmv_include_coupon_for_roi2', 'product_click_count_for_audience'
+            ]);
+        }
+    }
+});
+
+function cityExposureFixture(respond) {
+    const f = materialsFixture([material(1, 90, 0)], { audienceScope: 'full', concurrency: 1 });
+    const normal = f.audience;
+    f.audience = body => body.StartTime.startsWith(date) && body.reqFrom === 'city_name' && body.Metrics[0] === exposure
+        ? respond(body.PageParams) : normal(body);
+    return f;
+}
+
+const city = (key, label, value) => ({
+    Dimensions: { city_name: { Value: key, ValueStr: label } },
+    Metrics: { [exposure]: { Value: value, ValueStr: '' } }
+});
+
+test('full audience collection preserves all city pages, numeric categories and the original metric total', async t => {
+    const times = [];
+    const f = cityExposureFixture(page => {
+        times.push(Date.now());
+        if (!page) return success({ StatsData: {
+            TotalCount: '5', Rows: [city(11, '北京', 10), city('12', '天津', 7)],
+            Totals: [{ Metrics: { [exposure]: { Value: 30 } } }]
+        } });
+        if (page.Offset === 2) return success({ StatsData: {
+            Rows: [city(13, '石家庄', 4), city('14', '太原', 2)], PageParams: { Offset: '2' }
+        } });
+        return stats([city(0, ' ', 0)], 5);
+    });
+    const { materials } = await run(t, () => collectMaterials(f.ctx));
+    assert.deepEqual(f.crowd.filter(({ request }) => request.PageParams).map(({ request }) => request.PageParams), [
+        { Offset: 2, Limit: 2 }, { Offset: 4, Limit: 2 }
+    ]);
+    assert.ok(times[1] - times[0] >= 300 && times[2] - times[1] >= 300);
+    assert.equal(f.crowd.length, 62);
+    const reports = materials.audience[0].reports;
+    assert.equal(reports.length, 15);
+    assert.deepEqual(materials.dailyAudience.map(day => day.items[0].reports.length), [15, 15, 15]);
+    const report = reports.find(r => r.dimension === 'city_name' && r.metric === exposure);
+    assert.equal(report.totalCount, 5);
+    assert.deepEqual(report.total, { value: 30, displayValue: '30' });
+    assert.deepEqual(report.rows.map(row => [row.key, row.label, row.value, row.displayValue]), [
+        ['11', '北京', 10, '10'], ['12', '天津', 7, '7'], ['13', '石家庄', 4, '4'],
+        ['14', '太原', 2, '2'], ['0', '0', 0, '0']
+    ]);
+    assert.deepEqual(f.warnings, []);
+});
+
+for (const [problem, second] of [
+    ['a repeated category', stats([city(11, '北京', 4)], 2)],
+    ['a changed category count', stats([city('12', '天津', 4)], 3)],
+    ['an empty page', stats([], 2)],
+    ['a stale offset', success({ StatsData: { TotalCount: '2', Rows: [city('12', '天津', 4)] }, pagination: { offset: '0' } })]
+]) {
+    test('audience pagination drops only the incomplete report on ' + problem, async t => {
+        const f = cityExposureFixture(page => page ? second : stats([city('11', '北京', 9)], 2));
+        const { materials } = await run(t, () => collectMaterials(f.ctx));
+        assert.equal(f.crowd.length, 61);
+        assert.equal(materials.audience[0].reports.length, 14);
+        assert.ok(!materials.audience[0].reports.some(r => r.dimension === 'city_name' && r.metric === exposure));
+        assert.match(f.warnings.join(' '), /素材人群明细缺失 1 项/);
+    });
+}
+
+test('an audience continuation page from a different shop stops the archive', async t => {
+    const foreign = city('12', '天津', 4);
+    foreign.Dimensions.advertiser_id = { Value: '999' };
+    const f = cityExposureFixture(page => page ? stats([foreign], 3) : stats([city('11', '北京', 9)], 2));
+    await assert.rejects(run(t, () => collectMaterials(f.ctx)), /账户/);
+    assert.equal(f.observing, false);
 });
 
 test('a short material page cannot replace a prior archive', async t => {

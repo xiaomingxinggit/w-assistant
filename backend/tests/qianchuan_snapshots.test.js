@@ -4,7 +4,9 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const { Readable } = require('node:stream');
 const { CollectorServer } = require('../src/collector/server');
+const { handleQianchuanRequest, handleLivePerformanceRequest } = require('../src/collector/qianchuan');
 
 const day = '2026-12-06';
 const earlier = '2026-12-06T04:00:00.000Z';
@@ -29,6 +31,37 @@ async function post(url, snapshot, origin = 'https://qianchuan.jinritemai.com') 
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8', Origin: origin },
         body: JSON.stringify(snapshot)
+    });
+}
+
+async function uploadStatus(handler, chunks, length) {
+    const req = Readable.from(chunks);
+    req.method = 'POST';
+    req.socket = { remoteAddress: '127.0.0.1' };
+    req.headers = { host: '127.0.0.1', 'content-type': 'application/json' };
+    if (length != null) req.headers['content-length'] = String(length);
+    const res = { setHeader() {}, writeHead(status) { this.status = status; }, end() {} };
+    await handler(req, res, null, { save: () => true });
+    return res.status;
+}
+
+for (const [name, handler, limit, kind] of [
+    ['material snapshots', handleQianchuanRequest, 64, 'materials'],
+    ['live performance snapshots', handleLivePerformanceRequest, 32, undefined]
+]) {
+    test(name + ' accept uploads at the ' + limit + ' MiB boundary', async () => {
+        const data = { startDate: day, endDate: day, rows: [] };
+        if (kind === 'materials') data.dailyAudience = [{ date: day, items: [] }];
+        const json = Buffer.from(JSON.stringify({ shop, date: day, kind, collectedAt: later, data }));
+        const padding = Buffer.alloc(1024 * 1024, ' ');
+        const chunks = [...Array(limit - 1).fill(padding), padding.subarray(json.length), json];
+        assert.equal(await uploadStatus(handler, chunks, limit * padding.length), 200);
+    });
+
+    test(name + ' reject oversized declared and streamed bodies at ' + limit + ' MiB plus one byte', async () => {
+        const block = Buffer.alloc(1024 * 1024, ' ');
+        assert.equal(await uploadStatus(handler, [], limit * block.length + 1), 413);
+        assert.equal(await uploadStatus(handler, [...Array(limit).fill(block), Buffer.from('0')]), 413);
     });
 }
 

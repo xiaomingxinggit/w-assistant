@@ -1,0 +1,132 @@
+.qc-trend.qc-audience-panel {
+    --audience-min-plot-height: 115px;
+    --audience-change-height: 19px;
+    --audience-label-height: 30px;
+    --audience-share-height: 20px;
+    --audience-caption-height: calc(var(--audience-label-height) + 3 * var(--audience-share-height));
+    flex-grow: 1;
+    display: grid;
+    grid-template: auto auto minmax(calc(var(--audience-change-height) + var(--audience-min-plot-height) + var(--audience-caption-height)), 1fr) / minmax(0, 1fr);
+    padding: 14px;
+}
+.qc-trend.qc-audience-panel > .qc-trend-status {
+    display: grid;
+    place-items: center;
+    margin: 0;
+}
+.qc-audience-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 8px;
+    height: 52px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+.qc-audience-legend {
+    grid-column: 2;
+    display: flex; justify-content: center; gap: 24px;
+    padding: 0; margin: 0; list-style: none; font-size: 12px; line-height: 16px;
+}
+.qc-audience-legend li { display: inline-flex; align-items: center; gap: 5px; white-space: pre-line; text-align: center; }
+.qc-audience-legend li[data-missing] .qc-audience-swatch { background: none; border: 1px dashed var(--text-muted); }
+.qc-audience-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--audience-day-color); }
+.qc-audience-chart { display: grid; position: relative; padding-left: 33px; }
+.qc-audience-scale {
+    position: absolute; inset: var(--audience-change-height) 0 var(--audience-caption-height) 0;
+    display: flex; flex-direction: column; justify-content: space-between; pointer-events: none;
+}
+.qc-audience-scale span {
+    display: flex; align-items: center; gap: 4px; height: 0; color: var(--text-muted); font-size: 10px;
+}
+.qc-audience-scale span::before { content: attr(data-value); width: 29px; text-align: right; }
+.qc-audience-scale span::after { content: ''; flex: 1; border-top: 1px solid var(--border-color); }
+.qc-audience-groups { display: grid; grid-template-columns: repeat(var(--audience-columns), minmax(0, 1fr)); }
+.qc-audience-group {
+    position: relative; display: grid; align-items: center;
+    grid-template-rows: var(--audience-change-height) minmax(0, 1fr) var(--audience-label-height) repeat(3, var(--audience-share-height));
+    justify-items: center; text-align: center; min-width: 0; border-radius: 7px;
+}
+.qc-audience-group:is(:hover, :focus-visible) { background: var(--row-hover); }
+.qc-audience-change { align-self: start; color: var(--text-muted); font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qc-audience-change[data-direction="up"] { color: var(--ratio-color); }
+.qc-audience-change[data-direction="down"] { color: var(--audience-down); }
+.qc-audience-bars {
+    align-self: stretch;
+    display: flex; align-items: end; justify-content: center; gap: clamp(1px, .4vw, 4px); width: 100%; min-width: 0;
+}
+.qc-audience-bar {
+    width: min(22%, 32px); border-radius: 3px 3px 0 0; background: var(--audience-day-color);
+}
+.qc-audience-bar[data-zero] { min-height: 2px; background: none; border-bottom: 2px solid var(--audience-day-color); }
+.qc-audience-group-name { padding: 7px 1px; color: var(--text-main); font-size: 12px; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qc-audience-tooltip { top: 18px; max-width: calc(100% - 4px); }
+.qc-audience-tooltip dt::before { background: var(--audience-day-color); }
+.qc-audience-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.qc-audience-controls h5 { margin: 0; color: var(--text-main); font-size: 13px; font-weight: 650; }
+.qc-audience-controls .qc-trend-tabs { margin-inline: auto; }
+.qc-audience-share {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    color: var(--text-main);
+    font-size: 11px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.qc-audience-share::before { content: ''; height: 6px; width: 6px; background: var(--audience-day-color); border-radius: 2px; }
+.qc-audience-share:last-child { font-weight: 650; }
+.qc-audience-paging {
+    grid-column: 3;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}
+.qc-audience-toolbar input, .qc-audience-paging button {
+    border: 1px solid var(--btn-border);
+    border-radius: 999px;
+    height: 28px;
+    color: var(--text-main);
+    background: var(--btn-bg);
+    font: inherit;
+}
+.qc-audience-toolbar input { width: min(100%, 164px); min-width: 0; padding: 0 10px; }
+.qc-audience-paging button {
+    width: 28px;
+    font-size: 17px;
+    cursor: pointer;
+    transition: transform 180ms var(--ease-spring);
+}
+.qc-audience-paging button:enabled:hover { background: var(--row-hover); }
+.qc-audience-paging button:enabled:active { transform: scale(.95); }
+.qc-audience-paging button:disabled { opacity: .5; cursor: default; }
+@media (max-width: 675px) {
+    .qc-audience-controls .qc-trend-tabs { flex-wrap: wrap; order: 1; justify-content: center; }
+    .qc-audience-controls .qc-trend-tabs button { padding: 5px 8px; }
+    .qc-audience-controls .qc-audience-metric { margin-left: auto; }
+    .qc-audience-controls { justify-content: space-between; }
+    .qc-audience-toolbar { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 32px 28px; align-content: center; height: 80px; row-gap: 4px; }
+    .qc-audience-legend { grid-area: 1 / 1 / 2 / -1; gap: 10px; }
+    .qc-audience-toolbar input { grid-area: 2 / 1; }
+    .qc-audience-paging { grid-area: 2 / 2; }
+}
+@media (max-width: 430px) {
+    .qc-audience-controls .qc-trend-tabs button { padding: 5px; font-size: 11px; }
+    .qc-audience-paging { gap: 4px; font-size: 11px; }
+    .qc-audience-share { font-size: 10px; gap: 3px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .qc-audience-paging button { transition: none; }
+}

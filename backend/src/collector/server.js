@@ -47,6 +47,8 @@ const dashboardAssetTypes = new Map([
     ['/feishu-live.js', 'text/javascript'],
     ['/verification.js', 'text/javascript'],
     ['/collection.js', 'text/javascript'],
+    ['/audience.js', 'text/javascript'],
+    ['/audience.css', 'text/css'],
     ['/industry.css', 'text/css'],
     ['/industry.js', 'text/javascript'],
     ['/commands.js', 'text/javascript']
