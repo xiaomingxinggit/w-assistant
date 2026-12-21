@@ -744,6 +744,8 @@ test('dashboard dispatch uses the local Qianchuan tab with its own dates and ret
     await reply(live, false);
     const liveReceipt = payload().receipt;
     assert.equal(liveReceipt.status, 'succeeded');
+    assert.equal(requests.at(-1).headers['X-W-Assistant-Collecting'], '1');
+    assert.equal(Object.hasOwn(payload(), 'collecting'), false);
     assert.equal(qc.readJob().type, 'performance');
     assert.equal(qc.readJob().startDate, '2026-12-02');
     assert.equal(qc.readJob().endDate, '2026-12-03');
@@ -752,6 +754,7 @@ test('dashboard dispatch uses the local Qianchuan tab with its own dates and ret
     await settle();
     void pollCommands();
     assert.deepEqual(payload().receipt, liveReceipt);
+    assert.equal(requests.at(-1).headers['X-W-Assistant-Collecting'], undefined);
     await reply(live, true);
     void pollCommands();
     assert.deepEqual(payload().receipt, liveReceipt);
@@ -763,17 +766,21 @@ test('dashboard dispatch uses the local Qianchuan tab with its own dates and ret
     assert.equal(batch.type, 'batch');
     assert.equal(batch.startDate, '2026-12-01');
     assert.equal(payload().receipt.status, 'succeeded');
+    assert.equal(requests.at(-1).headers['X-W-Assistant-Collecting'], '1');
     qc.writeJob({ ...batch, paused: true });
     await reply({ id: 'busy', action: 'qianchuan.products.start' }, true);
     assert.equal(payload().receipt.status, 'failed');
+    assert.equal(requests.at(-1).headers['X-W-Assistant-Collecting'], undefined);
     assert.match(payload().receipt.message, /已有千川采集任务/);
     await reply({ id: 'resume', action: 'qianchuan.job.resume' }, true);
     assert.equal(payload().receipt.status, 'succeeded');
     assert.equal(qc.readJob().paused, false);
     assert.equal(qc.readJob().id, batch.id);
+    assert.equal(requests.at(-1).headers['X-W-Assistant-Collecting'], '1');
     await reply({ id: 'stop', action: 'qianchuan.job.stop' }, true);
     assert.equal(payload().receipt.status, 'succeeded');
     assert.equal(qc.readJob(), null);
+    assert.equal(requests.at(-1).headers['X-W-Assistant-Collecting'], undefined);
     assert.equal(payload().clientKey, clientKey);
     await reply(null, true);
     positions.set('backend_url', 'http://127.0.0.1:28888');
@@ -1004,7 +1011,7 @@ test('live sync can retry a paused vault upload without losing the CSV download'
     const key = JSON.stringify(['xiaozhushou:qianchuan:v1', 'performance', shop, date, '']);
     const requests = [];
     const downloads = [];
-    const { nodes, status, positions } = mountQianchuanPanel(new Map([[key, report]]), {
+    const { nodes, status, positions, pollCommands } = mountQianchuanPanel(new Map([[key, report]]), {
         ...job, type: 'performance', startDate: date, endDate: date, paused: true, shops: [shop]
     }, {
         request: (options) => requests.push(options),
@@ -1015,16 +1022,27 @@ test('live sync can retry a paused vault upload without losing the CSV download'
     });
 
     const sync = nodes.get('liveSync');
+    const collecting = async () => {
+        const pending = pollCommands();
+        const poll = requests.pop();
+        assert.ok(poll.url.endsWith('/api/sentinel/commands/poll'));
+        poll.onload({ status: 200, responseText: '{"command":null}' });
+        await pending;
+        return poll.headers['X-W-Assistant-Collecting'];
+    };
     assert.equal(sync.disabled, false);
     assert.match(mountedText(nodes.get('liveResults')), /待同步/);
+    assert.equal(await collecting(), undefined);
     const first = sync.onclick();
     await new Promise(setImmediate);
+    assert.equal(await collecting(), '1');
     assert.equal(sync.disabled, true);
     assert.equal(requests.length, 1);
     await sync.onclick();
     assert.equal(requests.length, 1);
     requests[0].onload({ status: 503 });
     await first;
+    assert.equal(await collecting(), undefined);
     assert.equal(sync.disabled, false);
     assert.match(status.textContent, /HTTP 503/);
     assert.match(mountedText(nodes.get('liveResults')), /同步失败/);

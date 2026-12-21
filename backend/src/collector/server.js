@@ -35,6 +35,9 @@ const { IndustryReports } = require('../storage/industry');
 const { CollectionTasks } = require('./qianchuan-browser/tasks');
 const { handleBrowserRequest, setupPath } = require('./qianchuan-browser/routes');
 const dashboardAssetTypes = new Map([
+    ['/logo.jpg', 'image/jpeg'],
+    ['/software-update.css', 'text/css'],
+    ['/software-update.js', 'text/javascript'],
     ['/theme.css', 'text/css'],
     ['/live-monitor.css', 'text/css'],
     ['/live-monitor.js', 'text/javascript'],
@@ -113,6 +116,7 @@ class CollectorServer {
         }
         this.feishuFetch = options.feishuFetch;
         this.scriptCommands = new ScriptCommands(Date.now, this.liveMonitor);
+        this.pendingChanges = 0;
         this.serverInstanceId = options.serverInstanceId || randomUUID();
         this.server = null;
         this.sseClients = new Map();
@@ -240,33 +244,66 @@ class CollectorServer {
         }
     }
 
-    _handleRequest(req, res) {
+    reserveUpdate() {
+        const monitoring = Array.from(this.liveMonitor?.runs.values() || []).some(run => run.state !== 'error');
+        const transcribing = Array.from(this.transcription?.entries.values() || []).some(entry => entry.task);
+        if (this.releaseUpdate || this.pendingChanges || this.browser?.operation || this.feishuSync?.operation ||
+            this.liveArchive?.operation || this.transcription?.model.pending || monitoring || transcribing ||
+            this.scriptCommands.hasActiveWork()) {
+            throw Object.assign(new Error('任务正在运行，请稍后更新'), { code: 'UPDATE_BUSY' });
+        }
+        const release = () => {
+            if (this.releaseUpdate === release) this.releaseUpdate = null;
+        };
+        this.releaseUpdate = release;
+        return release;
+    }
+
+    async _handleRequest(req, res) {
+        if (!['POST', 'PATCH', 'DELETE'].includes(req.method)) return this._routeRequest(req, res);
+        if (this.releaseUpdate) {
+            req.resume();
+            return res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' })
+                .end(JSON.stringify({ error: '正在准备更新，请稍后再试' }));
+        }
+        // 读入请求体和检查店铺绑定期间，任务还没有登记到采集器。
+        this.pendingChanges++;
+        try {
+            await this._routeRequest(req, res);
+            // 回调式接口会在请求体读完前返回，异步接口则可能在客户端断开后继续执行。
+            if (!res.writableFinished && !res.destroyed) {
+                await new Promise(resolve => {
+                    res.once('finish', resolve);
+                    res.once('close', resolve);
+                });
+            }
+        } finally {
+            this.pendingChanges--;
+        }
+    }
+
+    _routeRequest(req, res) {
         const url = new URL(req.url, 'http://127.0.0.1');
         const pathname = url.pathname;
         if (pathname === userscriptPath) return this._serveUserscript(req, res);
         if (pathname === setupPath && !this.browserSetup) return res.writeHead(404).end();
         if (pathname === setupPath || pathname.startsWith('/api/settings/playwright') || pathname.startsWith('/api/qianchuan/collection') ||
             pathname.startsWith('/api/industry/') || pathname.startsWith('/api/feishu/sync') || pathname.startsWith('/api/feishu/live')) {
-            void handleBrowserRequest(req, res, pathname, this);
-            return;
+            return handleBrowserRequest(req, res, pathname, this);
         }
         if ([controlPath, pollPath, liveControlPath, previewPath, transcriptionPath, discoveryPath].includes(pathname)) {
-            void handleCommandRequest(req, res, pathname, this.scriptCommands, this.transcription);
-            return;
+            return handleCommandRequest(req, res, pathname, this.scriptCommands, this.transcription);
         }
         if (pathname === '/api/settings/feishu' || pathname === '/api/settings/feishu/test') {
-            void handleFeishuSettings(req, res, this.settings, pathname, this.feishuFetch);
-            return;
+            return handleFeishuSettings(req, res, this.settings, pathname, this.feishuFetch);
         }
         if (pathname === '/api/qianchuan/snapshots') {
-            void handleQianchuanRequest(req, res, url, this.store.qianchuan,
+            return handleQianchuanRequest(req, res, url, this.store.qianchuan,
                 () => this.collection?.clearProducts(), date => this.pendingArchives.set('products', date));
-            return;
         }
         if (pathname === '/api/qianchuan/live-performance') {
-            void handleLivePerformanceRequest(req, res, url, this.store.livePerformance,
+            return handleLivePerformanceRequest(req, res, url, this.store.livePerformance,
                 () => this.pendingArchives.set('performance', undefined));
-            return;
         }
         if (pathname === '/performance' || pathname.startsWith('/performance/')) {
             void servePerformance(req, res, pathname);
@@ -302,8 +339,9 @@ class CollectorServer {
         } else if (req.method === 'GET' && dashboardAssetTypes.has(pathname)) {
             fs.readFile(path.join(__dirname, '../presentation/renderer', pathname.slice(1)), (err, source) => {
                 if (err) return res.writeHead(404).end();
+                const type = dashboardAssetTypes.get(pathname);
                 res.writeHead(200, {
-                    'Content-Type': dashboardAssetTypes.get(pathname) + '; charset=utf-8',
+                    'Content-Type': type.startsWith('text/') ? type + '; charset=utf-8' : type,
                     'X-Content-Type-Options': 'nosniff',
                     'Cache-Control': 'no-cache'
                 }).end(source);

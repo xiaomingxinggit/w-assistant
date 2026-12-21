@@ -1,13 +1,13 @@
 {
   "name": "w-assistant",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "抖音直播多房间实时监控本地总控客户端 (Electron + Node.js)",
   "main": "src/presentation/main.js",
   "scripts": {
     "start": "electron src/presentation/main.js",
     "server": "node src/index.js",
     "test": "node --test tests/*.test.js",
-    "prebuild:win": "node scripts/build-roster.js",
+    "prebuild:win": "node scripts/build-roster.js && node scripts/build-update.js",
     "build:win": "electron-builder --win --x64 --publish never",
     "postbuild:win": "node scripts/write-portable-manifest.js"
   },
@@ -21,11 +21,13 @@
   "license": "ISC",
   "devDependencies": {
     "electron": "^34.0.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "resedit": "1.7.2"
   },
   "build": {
     "appId": "com.livestreaming.monitoring",
     "productName": "w-小助手",
+    "afterPack": "./scripts/desktop-brand.js",
     "compression": "store",
     "files": [
       "src/**/*",
@@ -51,24 +53,33 @@
     "directories": {
       "output": "dist"
     },
+    "nsis": {
+      "artifactName": "w-assistant-Setup-${version}-win-${arch}.${ext}"
+    },
     "portable": {
+      "artifactName": "w-assistant-${version}-win-${arch}.${ext}",
       "useZip": true,
       "unpackDirName": true
     },
     "win": {
+      "icon": "src/presentation/renderer/app.ico",
       "extraResources": [
         {
           "from": "dist/native/ReadRoster.exe",
           "to": "native/ReadRoster.exe"
         },
         {
+          "from": "dist/native/UpdateInstall.exe",
+          "to": "native/UpdateInstall.exe"
+        },
+        {
           "from": "native/LICENSE-PushCenter.txt",
           "to": "native/LICENSE-PushCenter.txt"
         }
       ],
-      "artifactName": "w-assistant-${version}-win-${arch}.${ext}",
       "signAndEditExecutable": false,
       "target": [
+        "nsis",
         "portable"
       ]
     }

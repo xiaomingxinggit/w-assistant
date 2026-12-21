@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>w-小助手后台</title>
+    <link rel="icon" type="image/jpeg" href="/logo.jpg">
     <link rel="stylesheet" href="/theme.css">
     <link rel="stylesheet" href="/performance/workspace.css">
     <link rel="stylesheet" href="/settings.css">
@@ -1078,17 +1079,19 @@
     <link rel="stylesheet" href="/live-monitor.css">
     <link rel="stylesheet" href="/live-preview.css">
     <link rel="stylesheet" href="/live-transcription.css">
+    <link rel="stylesheet" href="/software-update.css">
 </head>
 <body>
 
     <header class="top-bar">
         <div class="brand-title">
+            <img class="app-logo" src="/logo.jpg" width="30" height="30" alt="">
+            <h1>w-小助手后台</h1>
+            <span class="app-version" title="当前程序版本"><!--APP_VERSION--></span>
             <span class="pulse-badge">
                 <span class="pulse-dot"></span>
                 <span>总控实时服务已就绪</span>
             </span>
-            <h1>w-小助手后台</h1>
-            <span class="app-version" title="当前程序版本"><!--APP_VERSION--></span>
         </div>
 
         <div class="top-actions">
@@ -1747,6 +1750,48 @@
             </form>
         </div>
     </dialog>
+
+    <template id="softwareUpdateTemplate">
+        <button class="refresh-now-btn settings-entry" id="openSoftwareUpdate" type="button" aria-haspopup="dialog" aria-controls="softwareUpdateDialog">
+            <svg class="refresh-now-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/>
+            </svg>
+            <span>软件更新</span>
+        </button>
+        <button class="settings-category" id="settingsSoftwareUpdate" type="button" aria-haspopup="dialog" aria-controls="softwareUpdateDialog">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/><path d="M12 16V8m-4 4 4-4 4 4"/>
+            </svg>
+            软件更新
+        </button>
+        <dialog class="app-settings" id="softwareUpdateDialog" aria-labelledby="softwareUpdateTitle">
+            <header>
+                <img class="app-logo" src="/logo.jpg" width="48" height="48" alt="">
+                <div>
+                    <h2 id="softwareUpdateTitle">软件更新</h2>
+                    <p id="updateVersion"></p>
+                </div>
+                <button class="settings-close" id="closeSoftwareUpdate" type="button" aria-label="关闭软件更新" autofocus>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+                </button>
+            </header>
+            <div class="update-summary" id="updateSummary">
+                <strong id="updateStatus" role="status"></strong>
+                <progress id="updateProgress" aria-label="下载更新进度" hidden></progress>
+                <p id="updateDetail" hidden></p>
+            </div>
+            <p role="alert" id="updateError" hidden></p>
+            <label class="update-auto" id="updateAutoRow">
+                自动检查更新
+                <input type="checkbox" id="updateAutoCheck" role="switch">
+            </label>
+            <footer>
+                <button class="settings-quiet" type="button" id="updateDismiss">关闭</button>
+                <button class="settings-quiet" type="button" id="updateSecondary" hidden>检查更新</button>
+                <button class="settings-save" type="button" id="updatePrimary">检查更新</button>
+            </footer>
+        </dialog>
+    </template>
 
     <script>
         const qianchuanViews = {
@@ -4252,6 +4297,7 @@
         <ol id="archiveSteps"></ol>
     </aside>
     <script src="/settings.js" defer></script>
+    <script src="/software-update.js" defer></script>
     <script src="/feishu-grid.js" defer></script>
     <script src="/feishu-sync.js" defer></script>
     <script src="/live-monitor.js" defer></script>

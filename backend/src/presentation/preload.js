@@ -5,11 +5,25 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+function listen(channel, listener) {
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
     platform: process.platform,
     version: process.versions.electron,
     openExternal: (url) => ipcRenderer.send('open-external', url),
     minimizeWindow: () => ipcRenderer.send('window-minimize'),
     maximizeWindow: () => ipcRenderer.send('window-maximize'),
-    closeWindow: () => ipcRenderer.send('window-close')
+    closeWindow: () => ipcRenderer.send('window-close'),
+    updates: {
+        state: () => ipcRenderer.invoke('updates:state'),
+        check: () => ipcRenderer.invoke('updates:check'),
+        download: () => ipcRenderer.invoke('updates:download'),
+        install: () => ipcRenderer.invoke('updates:install'),
+        setAutoCheck: value => ipcRenderer.invoke('updates:auto-check', value),
+        onChange: callback => listen('updates:change', (_, state) => callback(state)),
+        onOpen: callback => listen('updates:open', () => callback())
+    }
 });

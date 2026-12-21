@@ -1,24 +1,25 @@
-/**
- * Electron 主进程 (Main Process)
- * 职责：
- * 1. 启动内嵌的数据采集接收服务 (CollectorServer)
- * 2. 创建并管理 Windows 桌面大屏窗口
- * 3. 管理系统托盘与生命周期
- */
+const updateToken = process.env.W_ASSISTANT_UPDATE_ACK;
+const skipStartup = process.env.W_ASSISTANT_SKIP_UPDATE_ONCE === '1';
+delete process.env.W_ASSISTANT_UPDATE_ACK;
+delete process.env.W_ASSISTANT_SKIP_UPDATE_ONCE;
 
-const { app, BrowserWindow, Menu, shell, net, dialog } = require('electron');
+const electron = require('electron');
+const { app, BrowserWindow, Menu, shell, net, dialog } = electron;
 const path = require('path');
 const { CollectorServer } = require('../collector/server');
 const { createPortableFetch } = require('./portable-fetch');
-const { releasesPageUrl, startPortableUpdate } = require('./portable-update');
+const { registerDesktopUpdates } = require('./desktop-updates');
+const { detectInstallation, acknowledgeUpdate } = require('./update-install');
 
 let mainWindow = null;
 let collectorServer = null;
-let portableUpdates = null;
+let updates = null;
+let origin;
 let quitting = false;
 
 const PORT = parseInt(process.env.PORT || '28888', 10);
 const HOST = '127.0.0.1';
+const icon = path.join(__dirname, 'renderer/app.ico');
 
 function startBackendServer(callback) {
     collectorServer = new CollectorServer({
@@ -30,13 +31,14 @@ function startBackendServer(callback) {
     collectorServer.start(callback);
 }
 
-function createWindow() {
-    mainWindow = new BrowserWindow({
+async function createWindow() {
+    const win = new BrowserWindow({
         width: 1440,
         height: 900,
         minWidth: 1024,
         minHeight: 700,
         title: 'w-小助手后台',
+        icon,
         backgroundColor: '#0b0f19',
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
@@ -44,83 +46,36 @@ function createWindow() {
             contextIsolation: true
         }
     });
-
-    // 载入本地总控大屏页面
-    mainWindow.loadURL(`http://${HOST}:${PORT}`);
-
-    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-        shell.openExternal(url);
+    mainWindow = win;
+    win.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
         return { action: 'deny' };
     });
-
-    mainWindow.on('closed', () => {
+    win.webContents.on('will-navigate', (event, url) => {
+        if (!URL.canParse(url) || new URL(url).origin !== origin) event.preventDefault();
+    });
+    win.on('close', event => {
+        if (!quitting && updates?.installing()) event.preventDefault();
+    });
+    win.on('closed', () => {
         mainWindow = null;
     });
+    await win.loadURL(origin);
 }
 
 function stopBackendAndQuit() {
     if (quitting) return;
     quitting = true;
-    portableUpdates?.stop();
+    updates?.stop();
     if (collectorServer) collectorServer.stop(() => app.quit());
     else app.quit();
 }
 
 function startupError(error) {
+    if (quitting) return;
     console.error('[Electron Main] 启动失败:', error);
-    dialog.showErrorBox('w-assistant 启动失败', error.message);
+    dialog.showErrorBox('w-assistant 启动失败', error.message.replace(/\u00b7/g, ' '));
     app.exit(1);
-}
-
-function showUpdateMessage(options) {
-    return mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
-}
-
-async function confirmUpdateRestart(version, signal) {
-    const result = await showUpdateMessage({
-        type: 'question',
-        title: '更新已就绪',
-        message: `新版 v${version} 已下载，是否重启更新？`,
-        buttons: ['重启更新', '下次启动再提醒'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-        signal
-    });
-    return result.response === 0;
-}
-
-async function checkForUpdates(item) {
-    item.enabled = false;
-    try {
-        const result = portableUpdates ? await portableUpdates.checkForUpdates() : { status: 'unsupported' };
-        if (quitting) return;
-
-        const messages = {
-            'up-to-date': { message: '暂无可用更新', detail: `当前版本 v${result.version}。` },
-            busy: { message: '正在检测或下载更新，请稍候。' },
-            unsupported: { message: '此副本无法原地更新', detail: '请下载 Windows x64 便携版。' },
-            unavailable: { message: result.version ? `v${result.version} 暂无可验证的便携版` : '暂未找到可用的正式发布' },
-            error: { message: '更新检测失败', detail: result.error }
-        };
-        const message = messages[result.status];
-        if (!message) return;
-        const showRelease = ['unsupported', 'unavailable', 'error'].includes(result.status);
-        const { response } = await showUpdateMessage({
-            type: result.status === 'error' ? 'warning' : 'info',
-            title: '检测更新',
-            ...message,
-            buttons: showRelease ? ['确定', '查看 GitHub 发布页'] : ['确定'],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true
-        });
-        if (showRelease && response === 1) await shell.openExternal(releasesPageUrl);
-    } catch (error) {
-        console.warn('[EXE 更新菜单]', error.message);
-    } finally {
-        item.enabled = true;
-    }
 }
 
 function installApplicationMenu() {
@@ -129,10 +84,25 @@ function installApplicationMenu() {
         { role: 'editMenu' },
         { role: 'viewMenu' },
         { role: 'windowMenu' },
-        { role: 'help', submenu: [{ label: '检测更新', click: checkForUpdates }] }
+        { role: 'help', submenu: [{ label: '检测更新', click: () => updates?.open() }] }
     ];
     if (process.platform === 'darwin') template.unshift({ role: 'appMenu' });
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+async function openDesktop(address) {
+    origin = `http://${HOST}:${address.port}`;
+    const mode = app.isPackaged ? detectInstallation() : undefined;
+    if (mode) app.setAppUserModelId('com.livestreaming.monitoring');
+    updates = registerDesktopUpdates({
+        electron, origin, mode, icon, skipStartup, getWindow: () => mainWindow,
+        fetch: createPortableFetch(net), reserve: () => collectorServer.reserveUpdate(), quit: stopBackendAndQuit
+    });
+    await createWindow();
+    // 解压时包装器已经启动，只有本地服务和主窗口都就绪才允许删除旧包。
+    if (mode === 'portable' && updateToken && !quitting && mainWindow && !await acknowledgeUpdate(updateToken)) {
+        console.warn('无法确认新版已启动，旧版备份将保留。');
+    }
 }
 
 function startDesktop() {
@@ -150,33 +120,23 @@ function startDesktop() {
 
     app.whenReady().then(() => {
         installApplicationMenu();
-        startBackendServer((error) => {
-            if (error) {
-                startupError(error);
-                return;
-            }
-            createWindow();
+        startBackendServer((error, address) => {
+            if (error) return startupError(error);
+            if (!quitting) openDesktop(address).catch(startupError);
         });
-
-        const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
-        if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64' && portableExe) {
-            portableUpdates = startPortableUpdate({
-                target: portableExe,
-                getVersion: () => app.getVersion(),
-                confirmRestart: confirmUpdateRestart,
-                quit: stopBackendAndQuit,
-                fetch: createPortableFetch(net)
-            });
-            app.once('before-quit', portableUpdates.stop);
-        }
-
         app.on('activate', () => {
-            if (BrowserWindow.getAllWindows().length === 0) {
-                createWindow();
+            if (origin && !quitting && BrowserWindow.getAllWindows().length === 0) {
+                createWindow().catch(startupError);
             }
         });
     }).catch(startupError);
 }
+
+app.on('before-quit', event => {
+    if (quitting || !collectorServer) return;
+    event.preventDefault();
+    if (!updates?.installing()) stopBackendAndQuit();
+});
 
 app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') stopBackendAndQuit();

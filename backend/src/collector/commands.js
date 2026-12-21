@@ -93,6 +93,11 @@ class ScriptCommands {
         };
     }
 
+    hasActiveWork() {
+        this.expire(this.now());
+        return [...this.commands.values()].some(active) || [...this.clients.values()].some(client => client.collecting);
+    }
+
     submit(input) {
         if (!hasOnlyFields(input, ['clientId', 'action']) || typeof input.clientId !== 'string' || !targetId.test(input.clientId)
             || typeof input.action !== 'string') throw new CommandError(400, '请选择目标页面和采集指令。');
@@ -119,7 +124,7 @@ class ScriptCommands {
         return { command: publicCommand(command) };
     }
 
-    poll(input, origin) {
+    poll(input, origin, collecting = false) {
         if (!hasOnlyFields(input, ['clientId', 'clientKey', 'kind', 'label', 'actions', 'receipt', 'launch'])) {
             throw new CommandError(400, '油猴客户端信息无效。');
         }
@@ -161,7 +166,10 @@ class ScriptCommands {
             return { command: null, streamAccepted: false };
         }
         const info = { id: clientId, kind, label: displayText(label, 128), actions: [...new Set(available)] };
-        this.clients.set(clientId, { key: clientKey, lastSeen: now, info, launch: launch && { ...launch } });
+        this.clients.set(clientId, {
+            key: clientKey, lastSeen: now, info, launch: launch && { ...launch },
+            collecting: kind === 'qianchuan' && collecting
+        });
         if (receipt) {
             const entry = this.commands.get(receipt.id);
             const owned = entry && entry.clientId === clientId && entry.key === clientKey;
@@ -277,7 +285,10 @@ async function handleCommandRequest(req, res, pathname, commands, transcription)
             }
             return;
         }
-        if (pathname === pollPath) return res.end(JSON.stringify(commands.poll(body, req.headers.origin)));
+        if (pathname === pollPath) {
+            const collecting = req.headers['x-w-assistant-collecting'] === '1';
+            return res.end(JSON.stringify(commands.poll(body, req.headers.origin, collecting)));
+        }
         if (pathname === discoveryPath) {
             if (!monitor.discoveryResponse) return res.end(JSON.stringify({ accepted: false }));
             if (!hasOnlyFields(body, ['token', 'roomId', 'error', 'waiting', 'shop'])

@@ -68,7 +68,7 @@ Windows 桌面版及本机 Web 版支持[三店直播监控](../README.md#5-三�
 
 - 推荐 Node.js 22.13 或更高版本，以使用内置 SQLite 保存千川归档。缺少 `node:sqlite` 时使用本地 JSON 文件。
 - 服务模式的业绩汇总使用 `backend` 的运行依赖。桌面开发和打包还需安装开发依赖。
-- 从源码使用钉钉同步或打包时，需要 Windows x64 自带的 .NET Framework 编译器及 WinMetadata。首次同步会按需编译下载组件，也可在 `backend` 目录运行 `node scripts/build-roster.js`。便携版已包含组件。
+- 从源码使用钉钉同步或打包时，需要 Windows x64 自带的 .NET Framework 编译器及 WinMetadata。首次同步会按需编译下载组件，也可在 `backend` 目录运行 `node scripts/build-roster.js`。两种桌面版已包含组件。
 
 ### 2. 独立服务模式启动 (无需图形界面，可在终端直接运行)
 在终端中执行：
@@ -185,20 +185,37 @@ Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/R
 
 ## Windows 打包与分发说明
 
-安装依赖后，在 `backend` 目录运行以下命令。
+在 Windows x64 上准备好 .NET Framework 编译器和 WinMetadata，在 `backend` 目录运行以下命令。打包前自动编译钉钉排班组件和独立更新助手。
 
 ```powershell
+npm ci
+npm test
 npm run build:win
+node --test tests/desktop_package.e2e.js tests/software_update.e2e.js
 ```
 
-默认便携版优先缩短启动时间。EXE 以未压缩方式保存运行文件，每次启动直接释放到独立临时目录，退出时清理。若需减小下载体积，可在 `backend` 目录改用 `npm run build:win -- --config.compression=normal`，启动时会多一次解压。
+一次构建在 `backend/dist` 生成以下发布文件。
 
-桌面包包含 Playwright Core 运行文件、业绩页依赖、钉钉排班下载组件、语音识别运行库和许可文件。语音模型单独下载。新增运行时依赖时，请同步更新 `package.json` 的 `build.files` 或 `build.win.extraResources`。打包后在 `backend` 目录运行 `node --test tests/desktop_package.e2e.js`，用包内 Electron 验证 Playwright、排班读取、原生组件、简繁转换和榜单归档。设置 `WA_ASR_SAMPLES` 后还会验证包内识别进程。
+| 文件名 | 用途 |
+| --- | --- |
+| `w-assistant-Setup-<版本>-win-x64.exe` | NSIS 安装版，安装到当前用户目录 |
+| `w-assistant-<版本>-win-x64.exe` | 免安装版，运行时释放到独立临时目录，退出时清理 |
+| `portable-update.json` | 旧版便携客户端使用的免安装包文件大小和 SHA-256 |
 
-打包会在 `backend/dist` 生成 Windows x64 便携版 `w-assistant-<版本>-win-x64.exe` 和对应的校验清单 `portable-update.json`。从 v1.1.1 起，「检测更新」通过 GitHub 正式发布页查询版本。发现新版时，客户端按该版本的清单校验下载文件的大小和 SHA-256，再提示重启更新。应用也会在启动后及运行期间每小时检查更新。
+默认以未压缩方式保存运行文件。若需减小下载体积，可改用 `npm run build:win -- --config.compression=normal`，免安装版启动时会多一次解压。
+
+桌面包包含 Playwright Core、业绩页依赖、钉钉排班组件、语音识别运行库、更新助手和许可文件。语音模型单独下载。新增运行时依赖时，请同步更新 `package.json` 的 `build.files` 或 `build.win.extraResources`。上述检查涵盖两个 EXE 的产品版本和图标、兼容清单、包内 Electron 运行依赖，以及本机 Chrome 中的更新界面。设置 `WA_ASR_SAMPLES` 后还会验证包内识别进程。
+
+从 v1.8.0 起，桌面版启动 5 秒后和每小时检查一次 [GitHub 最新正式版](https://github.com/xiaomingxinggit/w-assistant/releases/latest)。可在「软件更新」里关闭自动检查。「帮助 → 检测更新」始终支持手动检查。网页、开发模式和 `win-unpacked` 不执行安装。
+
+检查优先读取 GitHub API，限流或连接失败时尝试同仓库发布页的附件列表。仅接受更高的正式版本和与当前安装方式匹配的唯一 EXE。点击「下载更新」后才下载，核对可用的文件大小和 GitHub 提供的 SHA-256，校验失败可重新下载。安装前需要用户再次确认。监控、转录、采集、模型下载或同步期间不能重启，任务结束后可重试。
+
+独立助手复核文件，等待主进程退出。安装版运行同版本的 NSIS 安装包并重启，免安装版按当前文件名原位替换。新版窗口成功打开后才删除免安装版备份，若新版提前退出则尝试恢复旧版。两种版本保留当前用户的数据目录。
+
+千川油猴从 1.26.1 起，在采集或同步期间以 `X-W-Assistant-Collecting: 1` 标记轮询请求。手动启动的任务在下次轮询时被识别，正常轮询间隔为 2 秒。收到空闲状态或页面失联满 75 秒后解除该页面的限制。旧脚本仍可连接，更新前需自行确认已完成采集。
 
 如果 v1.0.0 或 v1.1.0 提示 GitHub 限流，可从发布页下载最新 EXE，退出旧版后替换原文件。 [最新正式版](https://github.com/xiaomingxinggit/w-assistant/releases/latest)
 
 Windows 桌面版统一使用 `%APPDATA%\w-assistant\data` 读写归档。首次启动时会创建该目录。
 
-发布新版时，在 `backend` 目录递增包版本并重新打包。为构建所用提交创建 `v<版本>` 标签，将同一次打包生成的 EXE 和 `portable-update.json` 按原文件名一同上传，再将该版本发布为最新正式版。 [GitHub Releases](https://github.com/xiaomingxinggit/w-assistant/releases)
+发布新版时，在 `backend` 目录同步递增包和锁文件中的版本，重新打包。为构建所用提交创建 `v<版本>` 标签，在 [GitHub Releases](https://github.com/xiaomingxinggit/w-assistant/releases) 按原名上传同次构建的两个 EXE 和 `portable-update.json`。核对两个附件的 SHA-256 后发布为最新正式版。

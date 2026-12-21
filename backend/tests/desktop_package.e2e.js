@@ -55,9 +55,26 @@ async function checkSpeech(load) {
     }
 }
 
-if (process.versions.electron) {
+if (process.versions.electron && process.argv.includes('--updated')) {
+    const archive = path.join(process.resourcesPath, 'app.asar');
+    const { detectInstallation, acknowledgeUpdate } = require(path.join(archive, 'src/presentation/update-install'));
+    assert.equal(detectInstallation(), 'portable');
+    assert.equal(path.basename(process.env.PORTABLE_EXECUTABLE_FILE), '重命名 免安装.exe');
+    acknowledgeUpdate(process.env.W_ASSISTANT_UPDATE_ACK).then(sent => {
+        assert.ok(sent);
+    }).catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+    });
+} else if (process.versions.electron) {
     const archive = path.join(process.resourcesPath, 'app.asar');
     const load = createRequire(path.join(archive, 'src/collector/qianchuan-browser/connection.js'));
+    assert.ok(fs.statSync(path.join(process.resourcesPath, 'native/UpdateInstall.exe')).size > 0);
+    assert.equal(load('../../presentation/update-install').detectInstallation(), undefined);
+    assert.equal(typeof load('../../presentation/portable-update').UpdateManager, 'function');
+    for (const asset of ['logo.jpg', 'app.ico', 'software-update.js', 'software-update.css']) {
+        assert.ok(fs.statSync(path.join(archive, 'src/presentation/renderer', asset)).size > 0);
+    }
     const driver = load.resolve('playwright-core');
     assert.ok(driver.startsWith(archive + path.sep), 'Playwright 必须从桌面包内加载');
     assert.equal(typeof load('playwright-core').chromium.connectOverCDP, 'function');
@@ -109,6 +126,60 @@ if (process.versions.electron) {
 } else {
     const test = require('node:test');
     const { spawnSync } = require('node:child_process');
+    test('真实免安装包改名后仍能识别包装器和更新参数，在原文件旁写入回执', {
+        skip: process.platform !== 'win32'
+    }, t => {
+        const { assetName } = require('../src/presentation/github-release');
+        const { version } = require('../package.json');
+        const token = require('node:crypto').randomBytes(16).toString('hex');
+        const parent = fs.realpathSync(require('node:os').tmpdir());
+        const root = fs.mkdtempSync(path.join(parent, 'wa-wrapper-'));
+        t.after(() => {
+            assert.equal(path.dirname(root), parent);
+            fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+        });
+        const wrapper = path.join(root, '重命名 免安装.exe');
+        fs.copyFileSync(path.resolve(__dirname, '../dist', assetName('portable', version)), wrapper);
+        const result = spawnSync(wrapper, [__filename, '--updated'], {
+            cwd: root, windowsHide: true, timeout: 60000, encoding: 'utf8',
+            env: {
+                ...process.env, ELECTRON_RUN_AS_NODE: '1', W_ASSISTANT_UPDATE_ACK: token,
+                APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root
+            }
+        });
+        assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
+        assert.equal(fs.readFileSync(path.join(root, '.w-assistant-' + token + '.ready'), 'utf8'), 'ready');
+    });
+
+    test('安装包、免安装包和主程序的图标及产品版本一致，旧客户端的校验清单对应免安装包', {
+        skip: process.platform !== 'win32'
+    }, async () => {
+        const { createHash } = require('node:crypto');
+        const { Data, NtExecutable, NtExecutableResource, Resource } = require('resedit');
+        const { assetName } = require('../src/presentation/github-release');
+        const { version } = require('../package.json');
+        const dist = path.resolve(__dirname, '../dist');
+        const icon = Data.IconFile.from(fs.readFileSync(path.resolve(__dirname, '../src/presentation/renderer/app.ico')));
+        const symbol = icon.icons.find(entry => entry.data.width === 256 || entry.width === 256);
+        assert.ok(symbol, '缺少 256 像素图标');
+        const original = Buffer.from(symbol.data.isRaw() ? symbol.data.bin : symbol.data.generate());
+        const portable = assetName('portable', version);
+        for (const file of [portable, assetName('installer', version), 'win-unpacked/w-小助手.exe']) {
+            const bytes = fs.readFileSync(path.join(dist, file));
+            assert.ok(bytes.length < 512 * 1024 * 1024, file);
+            const { entries } = NtExecutableResource.from(NtExecutable.from(bytes));
+            assert.ok(entries.some(e => e.type === 3 && original.equals(Buffer.from(e.bin))), file + ' 未嵌入应用图标');
+            const [info] = Resource.VersionInfo.fromEntries(entries);
+            const strings = info.getStringValues(info.getAllLanguagesForStringValues()[0]);
+            assert.equal(strings.ProductName, 'w-小助手');
+            assert.equal(strings.ProductVersion.split('.').slice(0, 3).join('.'), version);
+        }
+        const hash = createHash('sha256');
+        const source = fs.createReadStream(path.join(dist, portable));
+        for await (const chunk of source) hash.update(chunk);
+        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dist, 'portable-update.json'), 'utf8')),
+            { version, size: source.bytesRead, sha256: hash.digest('hex') });
+    });
     test('Windows 包内置 Playwright、钉钉排班，新用户可初始化飞书，榜单重启后可读取', { skip: process.platform !== 'win32' }, () => {
         const exe = path.resolve(__dirname, '../dist/win-unpacked/w-小助手.exe');
         assert.ok(fs.existsSync(exe), '请先在 backend 目录执行 npm run build:win');

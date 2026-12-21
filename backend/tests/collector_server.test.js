@@ -48,6 +48,9 @@ test('CollectorServer serves the dashboard version, receives events and heartbea
     const versionLabel = dashboardRes.body.match(/<span class="app-version"[^>]*>([^<]+)<\/span>/);
     assert.equal(versionLabel?.[1], `v${appVersion}`);
     assert.match(dashboardRes.body, /<dialog\b[^>]*id="settingsDialog"/);
+    const logo = await fetch(`http://127.0.0.1:${testPort}/logo.jpg`);
+    assert.equal(logo.headers.get('content-type'), 'image/jpeg');
+    assert.deepEqual(Buffer.from(await logo.arrayBuffer()).subarray(0, 3), Buffer.from([0xff, 0xd8, 0xff]));
     for (const [asset, type] of [['settings.js', 'text/javascript'], ['settings.css', 'text/css']]) {
         assert.ok(dashboardRes.body.includes(`"/${asset}"`));
         const resource = await makeRequest({ hostname: '127.0.0.1', port: testPort, path: '/' + asset });

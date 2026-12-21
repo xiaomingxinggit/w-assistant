@@ -24,7 +24,7 @@ work. Its GitHub repository is `xiaomingxinggit/w-assistant`.
 - 千川悬浮入口支持拖动并记住位置。检查拖动交互时，同时验证点击可以正常展开面板。
 - 千川「直播业绩」按店铺采集小时明细，支持继续暂停的任务、导出 CSV，以及通过 `/api/qianchuan/live-performance` 自动同步或手动补传。本月采集截至北京时间当天，历史月份包含次月 1 日。自定义区间一次最多 32 天。
 - 总控「业绩汇总」的实现位于 `backend/src/presentation/renderer/performance/`，自动读取最新统计区间的店铺明细，也支持手动导入 Excel 或 CSV。「业绩计算」和「兼职计费」在本地读取排班表和小时明细，使用 `backend` 的 npm 运行依赖。
-- Windows 发布使用 x64 便携版。在 `backend` 目录运行 `npm run build:win`，发布时一起上传同次构建生成的 EXE 和 `portable-update.json`。便携版从 GitHub 正式发布页查找更新，支持定时检查和「帮助 → 检测更新」。客户端核对文件大小和 SHA-256，用户确认后替换 EXE 并重启。
+- Windows x64 同时提供 NSIS 安装版和免安装版。在 `backend` 目录运行 `npm run build:win`，发布时一起上传同次构建生成的两个 EXE 和供旧版使用的 `portable-update.json`。桌面版从 GitHub 最新正式版查找同类型更新，支持定时检查和「帮助 → 检测更新」。用户点击后下载，核对文件大小和 SHA-256，用户确认且没有运行任务时才由独立助手安装并重启。
 
 ## Build, Test, and Development Commands
 

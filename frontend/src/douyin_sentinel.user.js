@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         w-小助手
 // @namespace    https://github.com/xiaomingxinggit/LiveStreamingDataMonitoring
-// @version      1.26.0
+// @version      1.26.1
 // @description  监控抖音电商罗盘大屏，采集千川直播业绩、推商品素材、关联商品及人群数据
 // @author       LiveStreamingDataMonitoring
 // @match        https://compass.jinritemai.com/screen/live/shop*
@@ -374,9 +374,11 @@ function localCommandUrl(pathname) {
     } catch { return ''; }
 }
 
-function postLocalCommand(url, data) {
+function postLocalCommand(url, data, collecting = false) {
+    const headers = { 'Content-Type': 'application/json', 'X-W-Assistant-Client': '1' };
+    if (collecting) headers['X-W-Assistant-Collecting'] = '1';
     return new Promise((resolve, reject) => GM_xmlhttpRequest({
-        method: 'POST', url, headers: { 'Content-Type': 'application/json', 'X-W-Assistant-Client': '1' },
+        method: 'POST', url, headers,
         data: JSON.stringify(data), anonymous: true, redirect: 'error', timeout: 4500,
         onload(response) {
             if (response.status !== 200 || (response.finalUrl && response.finalUrl !== url)) return reject();
@@ -391,7 +393,7 @@ async function reportLiveDiscovery(report) {
     if (url) return postLocalCommand(url, report);
 }
 
-const startCollectionCommands = ({ kind, label, active, handlers, launch, onStream }) => {
+const startCollectionCommands = ({ kind, label, active, handlers, launch, onStream, isCollecting }) => {
     if (typeof GM_xmlhttpRequest !== 'function' || typeof crypto === 'undefined' || !crypto.randomUUID) return;
     let peer;
     let polling = false;
@@ -451,7 +453,7 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
                 clientId: channel.clientId, clientKey: channel.clientKey, kind, label: clean(label(), 120),
                 launch: launch?.status(channel.clientId),
                 actions: active() ? Object.keys(handlers) : [], ...(receipt ? { receipt } : {})
-            });
+            }, isCollecting?.());
             if (receipt && typeof reply?.receiptAccepted === 'boolean') channel.receipt = null;
         } catch {
             // Keep the receipt for the next poll if the local collector was unreachable.
@@ -5675,6 +5677,10 @@ const startCollectionCommands = ({ kind, label, active, handlers, launch, onStre
 
         startCollectionCommands({
             kind: 'qianchuan', active: () => window.location.origin === origin && window.self === window.top,
+            isCollecting: () => {
+                const job = readJob();
+                return syncing || Boolean(job && !job.paused);
+            },
             label: () => currentShop() || (account() ? `千川账户 ${account()}` : '千川采集页'),
             handlers: {
                 'qianchuan.products.start': () => dashboardJob('batch', '已启动三店商品采集'),
