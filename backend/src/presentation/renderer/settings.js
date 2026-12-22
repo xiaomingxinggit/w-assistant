@@ -21,6 +21,9 @@
     const setupReview = byId('feishuSetupReview');
     const confirmSetup = byId('feishuConfirmSetup');
     const cancelSetup = byId('feishuCancelSetup');
+    const connect = setupEnabled ? window.createFeishuConnect({
+        byId, requestJson, requestError, updateControls, load, showManual, setStatus
+    }) : null;
     const resourceKeys = ['documentUrl', 'appToken', 'tableId'];
     const rows = [];
     const pendingTests = new Set();
@@ -81,7 +84,7 @@
     }
 
     function connectionReady(row) {
-        if (!dialog.open || form.hidden || !saved || !appId.value.trim() || !hasSecret()) return false;
+        if (!dialog.open || form.hidden || fieldset.hidden || !saved || !appId.value.trim() || !hasSecret()) return false;
         const url = row.documentUrl.value.trim();
         return url ? ['base', 'wiki'].includes(parseResource(url)?.kind) : Boolean(row.appToken.value.trim());
     }
@@ -133,11 +136,11 @@
             const data = await requestJson('/api/settings/feishu/test', 'POST', payload, 30000, controller.signal);
             if (controller.signal.aborted) return;
             if (typeof data?.ok !== 'boolean' || typeof data.message !== 'string' || !data.message) throw new Error('连接测试返回的数据无效。');
-            row.status.textContent = data.message;
+            row.status.textContent = data.message.replaceAll('\u00b7', ' ');
             row.status.dataset.state = data.ok ? 'success' : 'error';
         } catch (error) {
             if (controller.signal.aborted) return;
-            row.status.textContent = requestError(error);
+            row.status.textContent = requestError(error).replaceAll('\u00b7', ' ');
             row.status.dataset.state = 'error';
         } finally {
             if (row.controller === controller) {
@@ -167,20 +170,32 @@
         byId('feishuSetupOwner').textContent = byId('feishuSetupApp').textContent = '';
     }
 
+    function showManual(open) {
+        fieldset.hidden = !open;
+        if (!open) {
+            resetSetup();
+            if (!conflict) setStatus();
+        }
+        rows.forEach(open ? scheduleTest : cancelTest);
+        updateControls();
+    }
+
     function updateControls() {
-        const busy = Boolean(loadController || saving || setupController);
+        const busy = Boolean(loadController || saving || setupController || connect?.active);
         fieldset.disabled = busy || !saved;
         fieldset.setAttribute('aria-busy', String(busy));
         const dirty = saved && Object.keys(patchValues()).length > 0;
+        saveButton.hidden = fieldset.hidden;
         saveButton.disabled = fieldset.disabled || conflict || !dirty;
         if (setupEnabled) {
             if (dirty || !saved || conflict) resetSetup();
             const bound = Boolean(saved?.bound && !dirty);
-            byId('feishuSetup').hidden = false;
-            byId('feishuSetupBound').hidden = !bound;
-            initialize.hidden = bound || Boolean(setupTicket);
-            initialize.disabled = fieldset.disabled || conflict || dirty || !saved?.appId || !saved.hasAppSecret;
+            byId('feishuSetup').hidden = bound || Boolean(saved?.pendingConnection);
+            initialize.hidden = Boolean(setupTicket);
+            initialize.disabled = fieldset.disabled || conflict || dirty || bound || saved?.syncUnavailable ||
+                !saved?.appId || !saved.hasAppSecret;
             initialize.title = initialize.disabled ? '先保存应用凭证' : '';
+            connect.render(saved, { busy, dirty, conflict, reviewing: Boolean(setupTicket) });
         }
         saveButton.textContent = saving ? '保存中…' : '保存';
         clearButton.hidden = !saved?.hasAppSecret;
@@ -278,6 +293,7 @@
         if (patch) {
             options.headers = { 'Content-Type': 'application/json' };
             options.body = JSON.stringify(patch);
+            if (patch.action === 'cancel') options.keepalive = true;
         }
         const response = await fetch(path, options);
         const data = await response.json().catch(() => {
@@ -298,9 +314,15 @@
             || !data.resources.every(row => row && typeof row.id === 'string' && resourceKeys.every(key => typeof row[key] === 'string'))) {
             throw new Error('设置服务返回的数据无效。');
         }
-        if (setupEnabled && data.appId && data.hasAppSecret && data.resources.length) {
+        if (setupEnabled) {
             const state = await requestJson('/api/feishu/sync', 'GET', null, 10000, signal).catch(() => null);
-            data.bound = Boolean(state?.url);
+            data.bound = parseResource(state?.url)?.kind === 'base' ? state.url : '';
+            data.folderUrl = state?.folderUrl;
+            data.syncRevision = typeof state?.bindingRevision === 'string' ? state.bindingRevision : '';
+            data.canDisconnect = state?.canDisconnect === true;
+            data.canRestore = state?.canRestore === true;
+            data.pendingConnection = state?.pendingConnection === true;
+            data.syncUnavailable = typeof state?.url !== 'string' || Boolean(state.url && !data.bound);
         }
         return data;
     }
@@ -310,21 +332,24 @@
             Object.keys(patchValues()).length || (ticket ? ticket !== setupTicket : initialize.disabled)) return;
         const controller = setupController = new AbortController();
         updateControls();
-        setStatus(ticket ? '正在创建并转交排班表…' : '正在核对应用所有者…');
+        setStatus(ticket ? '正在绑定同步文件夹…' : '正在核对应用所有者…');
         try {
             const result = await requestJson('/api/feishu/sync/setup', 'POST', ticket ? { ticket } : {},
                 ticket ? 180000 : 60000, controller.signal);
             if (controller.signal.aborted) return;
             if (result?.configured) {
+                showManual(false);
                 await load();
                 if (saved?.bound && !controller.signal.aborted) setStatus('排班表已绑定。', 'success');
                 return;
             }
             if (!result?.ticket || !result.ownerId || !result.appName) throw new Error('无法核对应用所有者。');
             setupTicket = result.ticket;
-            byId('feishuSetupApp').textContent = result.appName;
-            byId('feishuSetupOwner').textContent = [result.ownerName, result.ownerId].filter(Boolean).join(' ');
-            confirmSetup.textContent = result.resume ? '继续初始化' : '确认创建';
+            byId('feishuSetupApp').textContent = result.appName.replaceAll('\u00b7', ' ');
+            byId('feishuSetupOwner').textContent = [result.ownerName, result.ownerId].filter(Boolean).join(' ').replaceAll('\u00b7', ' ');
+            const summary = connect.setupSummary(result);
+            byId('feishuSetupSummary').textContent = summary.text;
+            confirmSetup.textContent = summary.action;
             setupReview.hidden = false;
             initialize.setAttribute('aria-expanded', 'true');
             setStatus();
@@ -375,6 +400,7 @@
             replaceRows(data.resources);
             rows.forEach(scheduleTest);
             setStatus();
+            return true;
         } catch (error) {
             if (controller.signal.aborted) return;
             setStatus(requestError(error), 'error');
@@ -499,6 +525,7 @@
         (browser ? browserCategory : feishuCategory).setAttribute('aria-current', 'page');
         browserSettings.resetDraft();
         if (browser) {
+            if (connect?.close()) saved = null;
             secret.value = '';
             rows.forEach(cancelTest);
             if (first) saved = null;
@@ -506,6 +533,7 @@
         } else if (saving) {
             reopenedDuringSave = true;
         } else if (first || !saved) {
+            fieldset.hidden = setupEnabled;
             void load();
         } else {
             rows.forEach(scheduleTest);
@@ -530,6 +558,7 @@
     });
     dialog.addEventListener('close', () => {
         if (dialog.open) return;
+        connect?.close();
         setupController?.abort();
         setupController = null;
         resetSetup();
@@ -581,6 +610,7 @@
         }
         const patch = patchValues();
         if (!Object.keys(patch).length) return;
+        if (typeof saved.bindingRevision === 'string') patch.expectedRevision = saved.bindingRevision;
         saving = true;
         reopenedDuringSave = false;
         updateControls();
@@ -601,7 +631,7 @@
                 conflict = true;
                 retryButton.hidden = false;
                 retryButton.textContent = '重新加载';
-                setStatus('其他窗口已更新链接。重新加载会放弃当前未保存的修改。', 'error');
+                setStatus('其他窗口已更新飞书设置。重新加载会放弃当前未保存的修改。', 'error');
             } else {
                 setStatus(requestError(error), 'error');
             }

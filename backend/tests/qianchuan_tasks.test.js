@@ -9,7 +9,7 @@ const { CollectorServer } = require('../src/collector/server');
 const { shops } = require('../src/collector/qianchuan-browser/shop');
 const { responseData } = require('../src/collector/qianchuan-browser/product-report');
 const { paths, ReportError } = require('../src/collector/qianchuan-browser/network');
-const { config: feishuConfig, fakeFeishu } = require('./feishu-fixture');
+const { config: feishuConfig, fakeFeishu, mockBoundRoster } = require('./feishu-fixture');
 
 const route = '/api/qianchuan/collection';
 const settings = '/api/settings/playwright';
@@ -52,13 +52,7 @@ async function fixture(t, overrides = {}, feishu) {
     };
     async function open() {
         server = new CollectorServer({ port: 0, dataDir: dir, settingsDir: dir, browserCollection: deps, feishuFetch: feishu?.fetchImpl });
-        if (feishu) {
-            const { appId, appSecret, ...target } = feishuConfig;
-            server.settings.read = async () => ({
-                appId, hasAppSecret: true, resources: [{ id: 'other', tableId: 'unrelated' }, { id: 'ai-data-roster', ...target }]
-            });
-            server.settings.connectionConfig = async draft => ({ appId, appSecret, ...draft });
-        }
+        if (feishu) await mockBoundRoster(server, feishu, rosterFile());
         const { port } = await new Promise((resolve, reject) => server.start((err, address) => err ? reject(err) : resolve(address)));
         origin = 'http://127.0.0.1:' + port;
     }
@@ -142,24 +136,11 @@ test('飞书独立同步只从同源启动并与采集互斥，重启保留统�
 });
 
 test('飞书双表绑定按应用与子表隔离，链接随原件恢复，所有者不会从接口泄露', async t => {
-    const { createHash } = require('node:crypto');
     const api = fakeFeishu();
     const bytes = rosterFile();
     const { call, dir, server } = await fixture(t, { downloadRoster: f => fs.promises.writeFile(f, bytes) }, api);
-    const { appId, appToken, tableId } = feishuConfig;
-    const key = createHash('sha256').update([appId, appToken, tableId].join('/')).digest('hex');
-    const binding = { key, appId, ownerId: 'ou_verified_owner', sheetToken: 'abc', url: 'https://example.feishu.cn/sheets/abc',
-        hash: createHash('sha256').update(bytes).digest('hex') };
     const file = path.join(dir, 'feishu-roster-sheet.json');
-    fs.writeFileSync(file, JSON.stringify(binding));
-    api.override = endpoint => {
-        const ok = data => Response.json({ code: 0, data });
-        if (endpoint.endsWith('/metas/batch_query')) return ok({ metas: [{ doc_token: 'abc', owner_id: binding.ownerId }] });
-        if (endpoint.endsWith('/sheets/query')) return ok({ sheets: [{ sheet_id: 'feb', title: '25年2月', index: 0 }] });
-        if (endpoint.includes('/values/')) return ok({ valueRange: { values: [
-            ['', date], ['直播号', shops[0]], ['时间安排', '主播'], ['', '小林 10:00-11:00']
-        ] } });
-    };
+    const binding = JSON.parse(fs.readFileSync(file, 'utf8'));
     await call(syncPath + '/start', {});
     const state = await waitForSync(call, 'completed');
     assert.equal(state.last.sheetUrl, binding.url);
@@ -179,13 +160,15 @@ test('飞书双表绑定按应用与子表隔离，链接随原件恢复，所�
     assert.equal((await (await call(syncPath)).json()).url, '');
 });
 
-test('旧版专用链接在原表绑定丢失或应用变化时不再自动写入，只恢复同一应用的旧单表', async t => {
+test('旧版专用链接和历史记录均不能在解除绑定后自动恢复同步', async t => {
     const api = fakeFeishu();
     const { server, dir } = await fixture(t, {}, api);
     const sync = server.feishuSync;
     const file = path.join(dir, 'feishu-roster.json');
     const original = await sync.destination();
     const settings = await server.settings.read();
+    fs.unlinkSync(sync.binding);
+    server.settings.read = async () => ({ ...settings, resources: [{ ...settings.resources[1], id: 'ai-data-roster' }] });
     const options = [
         { key: original.key, sheetUrl: 'https://example.feishu.cn/sheets/lost' },
         { key: 'another-key' }
@@ -195,7 +178,7 @@ test('旧版专用链接在原表绑定丢失或应用变化时不再自动写�
         assert.equal(await sync.destination(), null);
     }
     fs.writeFileSync(file, JSON.stringify({ key: original.key }));
-    assert.deepEqual(await sync.destination(), original);
+    assert.equal(await sync.destination(), null);
     server.settings.read = async () => ({ ...settings, appId: 'cli_another' });
     sync.fromPerformance(require('./feishu-fixture').schedule());
     await sync.operation;

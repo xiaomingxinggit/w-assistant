@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/theme.css">
     <link rel="stylesheet" href="/performance/workspace.css">
     <link rel="stylesheet" href="/settings.css">
+    <link rel="stylesheet" href="/feishu-connect.css">
     <link rel="stylesheet" href="/feishu-sync.css">
     <link rel="stylesheet" href="/feishu-live.css">
     <link rel="stylesheet" href="/industry.css">
@@ -1439,6 +1440,7 @@
                 <div class="fs-links">
                     <a id="feishuNative" target="_blank" rel="noopener noreferrer" hidden>打开电子表格</a>
                     <a id="feishuOpen" target="_blank" rel="noopener noreferrer" hidden>打开多维表格</a>
+                    <a id="feishuFolder" target="_blank" rel="noopener noreferrer" hidden>打开同步文件夹</a>
                 </div>
             </div>
             <p id="feishuPreviewStatus" role="status">正在读取原件…</p>
@@ -1641,6 +1643,34 @@
             </nav>
             <form class="settings-form" id="feishuSettingsForm" novalidate>
                 <div class="settings-content">
+                    <section class="settings-card feishu-connect" id="feishuConnect" aria-labelledby="feishuConnectTitle" hidden>
+                        <div class="feishu-connect-mark" aria-hidden="true">
+                            <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 10V7a4 4 0 0 1 4-4h3m12 0h3a4 4 0 0 1 4 4v3m0 12v3a4 4 0 0 1-4 4h-3m-12 0H7a4 4 0 0 1-4-4v-3"/>
+                                <path d="M9 9h5v5H9zM18 9h5v5h-5zM9 18h5v5H9zM18 18h.1m4.9 0v5h-5"/>
+                                <path d="m9 16 5 5 10-11"/>
+                            </svg>
+                        </div>
+                        <h3 id="feishuConnectTitle" aria-live="polite" aria-atomic="true"></h3>
+                        <img id="feishuConnectQr" alt="飞书授权二维码" width="208" height="208" draggable="false" hidden>
+                        <div class="settings-setup-review" id="feishuConnectReview" hidden>
+                            <dl>
+                                <dt>应用</dt><dd id="feishuConnectApp"></dd>
+                                <dt>所有者</dt><dd id="feishuConnectOwner"></dd>
+                            </dl>
+                            <p id="feishuConnectSummary"></p>
+                        </div>
+                        <p class="settings-status" id="feishuConnectMessage" role="status" hidden></p>
+                        <span id="feishuConnectExpiry" role="timer" hidden></span>
+                        <div class="settings-setup-actions">
+                            <a class="settings-quiet" id="feishuConnectLink" target="_blank" rel="noopener noreferrer" hidden></a>
+                            <a class="settings-quiet" id="feishuConnectFolder" target="_blank" rel="noopener noreferrer" hidden>打开同步文件夹</a>
+                            <button class="settings-quiet" id="feishuDisconnect" type="button" hidden>解除绑定</button>
+                            <button class="settings-quiet" id="feishuConnectCancel" type="button" hidden>取消</button>
+                            <button class="settings-save" id="feishuConnectAction" type="button" hidden></button>
+                        </div>
+                        <button id="feishuManual" type="button" aria-expanded="false" aria-controls="feishuSettingsFields">手动配置</button>
+                    </section>
                     <fieldset class="settings-fields" id="feishuSettingsFields" disabled>
                         <section class="settings-card" aria-labelledby="feishuCredentialsTitle">
                             <div class="settings-card-heading">
@@ -1663,14 +1693,13 @@
                                     <h3>排班与直播大屏</h3>
                                     <button class="settings-quiet settings-add-resource" id="feishuInitialize" type="button"
                                         aria-controls="feishuSetupReview" aria-expanded="false" disabled>初始化同步</button>
-                                    <span id="feishuSetupBound" hidden>已绑定</span>
                                 </div>
                                 <div class="settings-setup-review" id="feishuSetupReview" hidden>
                                     <dl>
                                         <dt>应用</dt><dd id="feishuSetupApp"></dd>
                                         <dt>所有者</dt><dd id="feishuSetupOwner"></dd>
                                     </dl>
-                                    <p>创建「直播间排班表」并转交给该所有者</p>
+                                    <p id="feishuSetupSummary"></p>
                                     <div class="settings-setup-actions">
                                         <button class="settings-quiet" id="feishuCancelSetup" type="button">取消</button>
                                         <button class="settings-save" id="feishuConfirmSetup" type="button">确认创建</button>
@@ -4296,6 +4325,7 @@
         </div>
         <ol id="archiveSteps"></ol>
     </aside>
+    <script src="/feishu-connect.js" defer></script>
     <script src="/settings.js" defer></script>
     <script src="/software-update.js" defer></script>
     <script src="/feishu-grid.js" defer></script>

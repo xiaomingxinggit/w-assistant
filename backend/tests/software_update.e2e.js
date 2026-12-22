@@ -191,6 +191,7 @@ test('系统设置保留原分类与草稿，自动检查可单独开关', async
     await page.locator('#openSettings').click();
     const settings = page.getByRole('dialog', { name: '系统设置' });
     const draft = settings.locator('#feishuAppId');
+    await settings.getByRole('button', { name: '手动配置' }).click();
     await draft.fill('cli_draft');
     const trigger = settings.getByRole('button', { name: '软件更新' });
     assert.equal(await trigger.isVisible(), true);

@@ -15,6 +15,16 @@ async function checkNewProfile(load) {
         const settings = new FeishuSettings();
         assert.equal(settings.directory, path.join(profile, '新用户', 'w-assistant', 'settings'));
         const api = setupApi();
+        const { registerFeishuApp } = load('../feishu-registration');
+        let ready = false;
+        const credentials = await registerFeishuApp({
+            fetchImpl: async (_url, options) => Response.json(options.body.get('action') === 'begin'
+                ? { verification_uri_complete: 'https://accounts.feishu.cn/confirm?user_code=sample', device_code: 'sample' }
+                : { client_id: api.appId, client_secret: api.appSecret, user_info: { open_id: api.ownerId } }),
+            onQRCodeReady: ({ qrCode }) => { ready = qrCode.startsWith('data:image/svg+xml;base64,'); }
+        });
+        assert.ok(ready);
+        assert.equal(credentials.openId, api.ownerId);
         const sync = new FeishuSync({ settings, browser: new BrowserOperations(settings.directory), fetchImpl: api.fetchImpl });
         assert.equal(await sync.destination(), null);
         assert.equal((await settings.read()).hasAppSecret, false);
@@ -22,8 +32,21 @@ async function checkNewProfile(load) {
         const { ticket } = await sync.setup.run({});
         assert.equal(api.created, 0);
         await sync.setup.run({ ticket });
-        assert.equal((await sync.destination()).tableId, api.tableId);
+        const initial = await sync.destination();
+        assert.equal(initial.tableId, api.tableId);
+        assert.equal(initial.folderUrl, api.drive.workspace.folderUrl);
         assert.equal(api.owners.get(api.appToken), api.ownerId);
+        process.env.APPDATA = path.join(profile, '重装');
+        const second = new FeishuSettings();
+        const next = new FeishuSync({ settings: second, browser: new BrowserOperations(second.directory), fetchImpl: api.fetchImpl });
+        assert.equal(await next.destination(), null);
+        await second.patch({ appId: api.appId, appSecret: api.appSecret });
+        const offer = await next.setup.run({});
+        assert.equal(offer.restore, true);
+        await next.setup.run({ ticket: offer.ticket });
+        assert.deepEqual(await next.destination(), initial);
+        assert.equal(api.created, 1);
+        assert.equal(api.drive.writes.filter(item => item === 'folder').length, 1);
     } finally {
         if (old === undefined) delete process.env.APPDATA;
         else process.env.APPDATA = old;
@@ -72,10 +95,12 @@ if (process.versions.electron && process.argv.includes('--updated')) {
     assert.ok(fs.statSync(path.join(process.resourcesPath, 'native/UpdateInstall.exe')).size > 0);
     assert.equal(load('../../presentation/update-install').detectInstallation(), undefined);
     assert.equal(typeof load('../../presentation/portable-update').UpdateManager, 'function');
-    for (const asset of ['logo.jpg', 'app.ico', 'software-update.js', 'software-update.css']) {
+    for (const asset of ['logo.jpg', 'app.ico', 'software-update.js', 'software-update.css', 'feishu-connect.js', 'feishu-connect.css']) {
         assert.ok(fs.statSync(path.join(archive, 'src/presentation/renderer', asset)).size > 0);
     }
     const driver = load.resolve('playwright-core');
+    assert.ok(load.resolve('qrcode-generator').startsWith(archive + path.sep));
+    assert.ok(fs.statSync(path.join(process.resourcesPath, 'native/ReadRoster.exe')).size > 0);
     assert.ok(driver.startsWith(archive + path.sep), 'Playwright 必须从桌面包内加载');
     assert.equal(typeof load('playwright-core').chromium.connectOverCDP, 'function');
     const { rosterSheets } = load('../../presentation/renderer/performance/calculation');
@@ -180,7 +205,7 @@ if (process.versions.electron && process.argv.includes('--updated')) {
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dist, 'portable-update.json'), 'utf8')),
             { version, size: source.bytesRead, sha256: hash.digest('hex') });
     });
-    test('Windows 包内置 Playwright、钉钉排班，新用户可初始化飞书，榜单重启后可读取', { skip: process.platform !== 'win32' }, () => {
+    test('Windows 包内置 Playwright、钉钉排班，飞书可初始化和重装恢复，榜单重启后可读取', { skip: process.platform !== 'win32' }, () => {
         const exe = path.resolve(__dirname, '../dist/win-unpacked/w-小助手.exe');
         assert.ok(fs.existsSync(exe), '请先在 backend 目录执行 npm run build:win');
         const result = spawnSync(exe, [__filename], {

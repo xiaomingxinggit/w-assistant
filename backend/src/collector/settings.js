@@ -94,6 +94,7 @@ function normalizePatch(body, testing) {
     if ('expectedResources' in body && !('resources' in body)) throw new InvalidSettings('请提供要保存的资源链接列表');
     if ('resources' in body && resourceKeys.some(key => key in body)) throw new InvalidSettings('请仅使用资源链接列表提交多条链接');
     return Object.fromEntries(Object.entries(body).map(([field, value]) => {
+        if (!testing && field === 'expectedRevision') return [field, normalizeField(field, value)];
         if (!testing && (field === 'resources' || field === 'expectedResources')) return [field, normalizeResources(value)];
         if (!fields.has(field)) throw new InvalidSettings('飞书设置包含未知字段');
         return [field, normalizeField(field, value)];
@@ -117,7 +118,7 @@ async function testDraft(res, settings, draft, fetchImpl) {
     }
 }
 
-async function handleFeishuSettings(req, res, settings, pathname, fetchImpl) {
+async function handleFeishuSettings(req, res, settings, pathname, fetchImpl, sync) {
     const testing = pathname === '/api/settings/feishu/test';
     const requireOrigin = req.method === 'PATCH' || (testing && req.method === 'POST');
     if (!hasDashboardOrigin(req, localRequestOrigin(req, pathname), requireOrigin)) {
@@ -135,8 +136,9 @@ async function handleFeishuSettings(req, res, settings, pathname, fetchImpl) {
         return;
     }
     try {
+        await sync?.prepare();
         if (req.method === 'GET') {
-            writeJson(res, 200, await settings.read());
+            writeJson(res, 200, await settings.read(Boolean(sync)));
             return;
         }
         const draft = normalizePatch(await readPatch(req, testing), testing);
@@ -144,7 +146,8 @@ async function handleFeishuSettings(req, res, settings, pathname, fetchImpl) {
             await testDraft(res, settings, draft, fetchImpl);
             return;
         }
-        writeJson(res, 200, await settings.patch(draft));
+        const { expectedRevision, ...changes } = draft;
+        writeJson(res, 200, await settings.patch(changes, { revision: expectedRevision, includeRevision: Boolean(sync) }));
     } catch (error) {
         if (res.destroyed) return;
         if (error instanceof FeishuResourcesConflict) {

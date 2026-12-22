@@ -5,20 +5,30 @@ const os = require('node:os');
 const path = require('node:path');
 const { shop, sample } = require('./live_archive_fixture');
 const { parseRoom } = require('../src/collector/live-archive/report');
-const { syncArchive } = require('../src/collector/live-archive/feishu');
+const { syncArchive, bindingPath } = require('../src/collector/live-archive/feishu');
+const { fakeDrive } = require('./feishu-drive-fixture');
 
 async function setup(t) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-test-'));
     t.after(() => fs.rm(directory, { force: true, recursive: true }));
-    const appId = 'cli_synthetic', ownerId = 'ou_syntheticTestOwner';
-    await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'), JSON.stringify({ appId, ownerId }));
-    const settings = { directory, connectionConfig: async () => ({ appId, appSecret: 'unused' }) };
+    const appId = 'cli_synthetic', ownerId = 'ou_syntheticTestOwner', appSecret = 'unused';
+    const drive = fakeDrive({ appId, ownerId, appSecret,
+        roster: { appToken: 'roster', tableId: 'rosterTable', url: 'https://example.feishu.cn/base/roster' } });
+    await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'),
+        JSON.stringify({ version: 2, appId, ownerId, workspace: drive.workspace }));
+    const settings = { directory, connectionConfig: async () => ({ appId, appSecret }) };
     const tables = new Map(), calls = [], steps = [];
     const app = { app_token: 'example', default_table_id: 'default', name: shop + '-直播大屏', url: 'https://test.feishu.cn/base/example' };
     let owner = 'ou_generatedappalias', member = false;
     const base = '/bitable/v1/apps/example';
     const flags = {};
     const fetchImpl = async (url, options) => {
+        const handled = await drive.handle(url, options);
+        if (handled && flags.loseRegistration && options.body instanceof FormData) {
+            flags.loseRegistration = false;
+            throw Error('lost registration response');
+        }
+        if (handled) return handled;
         const path = new URL(url).pathname.slice('/open-apis'.length);
         const method = options.method;
         const input = options.body ? JSON.parse(options.body) : null;
@@ -29,7 +39,8 @@ async function setup(t) {
             flags.deferOwner = false;
             return ok({ metas: [] });
         }
-        if (path.endsWith('/metas/batch_query')) return ok({ metas: [{ doc_token: 'example', owner_id: flags.foreign ? 'ou_unknown' : owner }] });
+        if (path.endsWith('/metas/batch_query')) return ok({ metas: [{ doc_token: 'example',
+            owner_id: flags.foreign ? 'ou_unknown' : flags.userOwned ? ownerId : owner }] });
         if (path.endsWith('/public')) {
             assert.equal(input.link_share_entity, 'closed');
             assert.equal(input.external_access_entity, 'closed');
@@ -49,13 +60,16 @@ async function setup(t) {
             return ok({ items: member ? [{ member_id: ownerId, perm: 'full_access' }, { member_id: appId, perm: 'edit' }] : [{ member_type: 'appid', member_id: appId, perm: 'full_access' }] });
         }
         if (path.endsWith('/transfer_owner')) {
-            assert.ok(member && url.includes('old_owner_perm=edit'));
+            assert.ok(member && url.includes('old_owner_perm=edit') && url.includes('stay_put=true'));
             owner = input.member_id;
+            if (flags.moveOnTransfer) drive.files.delete(app.app_token);
             return ok({});
         }
         if (path.endsWith('/apps')) {
             assert.equal(input.name, app.name);
             assert.equal(input.time_zone, 'Asia/Shanghai');
+            assert.equal(input.folder_token, drive.workspace.folderToken);
+            drive.add('bitable', app.app_token, app.name);
             tables.set('default', { table_id: 'default', name: '数据表', rows: [{ fields: {} }] });
             flags.abortOnCreate?.abort();
             if (flags.uncertain) throw Error('lost response');
@@ -66,6 +80,8 @@ async function setup(t) {
         if (!id && method === 'POST') {
             const table_id = 'tbl' + tables.size;
             tables.set(table_id, { ...input.table, table_id, rows: [] });
+            if (flags.moveDuringSetup) drive.files.delete(app.app_token);
+            flags.abortOnTable?.abort();
             return ok({ table_id });
         }
         const table = tables.get(id);
@@ -84,13 +100,165 @@ async function setup(t) {
             }
             return ok({ records: input.records });
         }
+        if (flags.moveDuringComparison && section === 'records' && table.name.endsWith('商品')) drive.files.delete(app.app_token);
         const items = !id ? [...tables.values()] : section === 'fields' ? table.fields : table.rows;
         return ok({ items: items.length ? items : undefined, has_more: false, total: items.length });
     };
     const items = [parseRoom(shop, sample())];
     const write = signal => syncArchive({ shop, settings, rows: items, signal, fetchImpl, progress: message => steps.push(message) });
-    return { write, items, calls, tables, flags, steps };
+    return { write, items, calls, tables, flags, steps, file: bindingPath(settings, shop), drive };
 }
+
+test('重装后从原应用专用目录恢复店铺和子表标识，只比对数据，不建表、转交或重复写入', async t => {
+    const { write, file, calls, flags, drive } = await setup(t);
+    const original = await write();
+    await fs.rm(file);
+    drive.files.get('example').name = '大屏归档';
+    drive.add('bitable', 'other', shop + '-直播大屏');
+    flags.renamed = true;
+    calls.length = 0;
+    const restored = await write();
+    assert.deepEqual(restored, { ...original, created: 0, updated: 0 });
+    assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).ready, true);
+    assert.equal(drive.writes.length, 1);
+    assert.ok(!calls.some(call => call.includes('/apps/other') || call.includes('/permissions/other')));
+    assert.ok(!calls.some(call => /^(POST|PATCH|DELETE) (?:\/bitable|\/drive\/v\d+\/permissions)/.test(call)));
+});
+
+test('登记回执丢失后沿用已登记标识，跳过重复转交和登记', async t => {
+    const { write, calls, drive, flags, file } = await setup(t);
+    flags.loseRegistration = true;
+    await assert.rejects(write, /无法连接飞书/);
+    assert.ok(!JSON.parse(await fs.readFile(file, 'utf8')).ready);
+    assert.ok(!calls.some(call => call.includes('/records/batch_')));
+    assert.equal((await write()).created, 4);
+    assert.equal(drive.writes.length, 1);
+    assert.equal(calls.filter(call => call.endsWith('/transfer_owner')).length, 1);
+    assert.equal(calls.filter(call => call.endsWith('/apps')).length, 1);
+});
+
+test('本机仍有就绪绑定但云端登记丢失，文件改名也不重建或接管', async t => {
+    const { write, calls, drive } = await setup(t);
+    await write();
+    drive.files.get('example').name = '大屏归档';
+    const registration = [...drive.files.values()].find(file => file.name === drive.writes[0]);
+    drive.files.delete(registration.token);
+    calls.length = 0;
+    await assert.rejects(write, /绑定|登记|不一致/);
+    assert.ok(!calls.some(call => call.includes('/bitable/')));
+    assert.equal(drive.writes.length, 1);
+});
+
+test('本地就绪绑定被换成其他表或调换子表时，停止在读取业务表之前', async t => {
+    const { write, file, calls } = await setup(t);
+    await write();
+    const binding = JSON.parse(await fs.readFile(file, 'utf8'));
+    for (const patch of [
+        { appToken: 'other', url: 'https://test.feishu.cn/base/other' },
+        { tables: { data: binding.tables.product, product: binding.tables.data } }
+    ]) {
+        await fs.writeFile(file, JSON.stringify({ ...binding, ...patch }));
+        calls.length = 0;
+        await assert.rejects(write, /绑定|不一致/);
+        assert.ok(!calls.some(call => call.includes('/bitable/v1/apps/other') || call.includes('/bitable/v1/apps/example')));
+    }
+});
+
+test('专用目录中有未登记的同名文件，拒绝认领和重复创建', async t => {
+    const { write, calls, drive } = await setup(t);
+    drive.add('bitable', 'other', shop + '-直播大屏');
+    await assert.rejects(write, /同名|登记|绑定|冲突/);
+    assert.ok(!calls.some(call => call.includes('/bitable/') || call.includes('/permissions/other')));
+});
+
+test('目录外的同名文档及目录里的其他表格保持原样', async t => {
+    const { write, calls, drive } = await setup(t);
+    drive.add('bitable', 'outside', shop + '-直播大屏', drive.root);
+    drive.add('bitable', 'personal', '我的记录');
+    const original = structuredClone([drive.files.get('outside'), drive.files.get('personal')]);
+    assert.equal((await write()).created, 4);
+    assert.deepEqual([drive.files.get('outside'), drive.files.get('personal')], original);
+    assert.ok(!calls.some(call => /outside|personal/.test(call)));
+    assert.equal(drive.files.get('example').parent_token, drive.workspace.folderToken);
+});
+
+test('已登记的直播大屏移出专用目录后，拒绝读写业务表或创建替代文件', async t => {
+    const { write, calls, drive } = await setup(t);
+    await write();
+    drive.files.delete('example');
+    calls.length = 0;
+    await assert.rejects(write, /目录|文件夹|文件|绑定/);
+    assert.ok(!calls.some(call => call.includes('/bitable/')));
+});
+
+test('创建首张子表后文件移出专用目录，停止后续建表、删除和转交', async t => {
+    const { write, tables, calls, flags } = await setup(t);
+    flags.moveDuringSetup = true;
+    await assert.rejects(write, /目录|文件夹|文件|绑定/);
+    assert.deepEqual([...tables.keys()], ['default', 'tbl1']);
+    assert.ok(!calls.some(call => call.endsWith('/transfer_owner')));
+});
+
+test('转交期间文件移出专用目录，不登记本地就绪状态或写入场次', async t => {
+    const { write, calls, flags, file } = await setup(t);
+    flags.moveOnTransfer = true;
+    await assert.rejects(write, /目录|文件夹|文件|绑定/);
+    assert.ok(!JSON.parse(await fs.readFile(file, 'utf8')).ready);
+    assert.ok(!calls.some(call => call.includes('/records/batch_')));
+});
+
+test('比对数据期间移出专用目录，在写入变化前重新核对文件位置', async t => {
+    const { write, calls, flags, items } = await setup(t);
+    await write();
+    items[0].products[0].累计成交金额 = 20;
+    flags.moveDuringComparison = true;
+    calls.length = 0;
+    await assert.rejects(write, /目录|文件夹|文件|绑定/);
+    assert.ok(!calls.some(call => call.includes('/records/batch_')));
+});
+
+test('中断后被替换的待建文件不能用于建子表或转交', async t => {
+    const { write, flags, file, calls } = await setup(t);
+    const stop = flags.abortOnCreate = new AbortController();
+    await assert.rejects(write(stop.signal), { name: 'AbortError' });
+    const binding = JSON.parse(await fs.readFile(file, 'utf8'));
+    await fs.writeFile(file, JSON.stringify({ ...binding, appToken: 'other', url: 'https://test.feishu.cn/base/other' }));
+    calls.length = 0;
+    await assert.rejects(write, /绑定|不一致|校验/);
+    assert.ok(!calls.some(call => call.includes('/bitable/v1/apps/other') || call.includes('/permissions/other')));
+});
+
+test('建表中断后文件已由本人接管，不在未完成核对的文件中改动子表', async t => {
+    const { write, flags, calls } = await setup(t);
+    const stop = flags.abortOnCreate = new AbortController();
+    await assert.rejects(write(stop.signal), { name: 'AbortError' });
+    flags.userOwned = true;
+    calls.length = 0;
+    await assert.rejects(write, /所有者|应用|权限/);
+    assert.ok(!calls.some(call => /^(POST|PATCH|DELETE) (?:\/bitable|\/drive\/v\d+\/permissions)/.test(call)));
+});
+
+test('创建子表期间停止仍保存准确标识，恢复时使用原表而不依赖名称', async t => {
+    const { write, flags, file, tables } = await setup(t);
+    const stop = flags.abortOnTable = new AbortController();
+    await assert.rejects(write(stop.signal), { name: 'AbortError' });
+    const pending = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.equal(pending.tables.data, 'tbl1');
+    tables.get('tbl1').name = '已改名的场次表';
+    assert.equal((await write()).created, 4);
+    assert.equal(tables.size, 2);
+    assert.equal(tables.get('tbl1').rows.length, 1);
+});
+
+test('待建文件内既有同名子表未登记时，不按名称认领或另建', async t => {
+    const { write, flags, calls, tables } = await setup(t);
+    const stop = flags.abortOnCreate = new AbortController();
+    await assert.rejects(write(stop.signal), { name: 'AbortError' });
+    tables.set('other', { table_id: 'other', name: '直播大屏-数据', fields: [], rows: [] });
+    calls.length = 0;
+    await assert.rejects(write, /同名|绑定/);
+    assert.ok(!calls.some(call => call.includes('/tables/other') || call.startsWith('POST /bitable')));
+});
 
 test('先建两张带类型的子表并转交本人，主表改名后仍可复用，数据不变时只读', async t => {
     const { write, tables, calls, items, flags } = await setup(t);

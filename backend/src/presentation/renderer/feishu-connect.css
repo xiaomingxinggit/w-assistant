@@ -1,0 +1,136 @@
+#feishuSettingsForm .settings-footer:has(#saveFeishuSettings[hidden]):has(#feishuSettingsStatus:empty):has(#retryFeishuSettings[hidden]) {
+    display: none;
+}
+
+.feishu-connect {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    min-height: 100%;
+    padding: 24px 14px;
+    border-radius: 20px;
+    background: radial-gradient(ellipse at 50% 0, var(--accent-blue-subtle), transparent 70%), var(--glass-card-bg);
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.feishu-connect h3 {
+    font-size: 18px;
+    font-weight: 660;
+    letter-spacing: -.015em;
+}
+
+.feishu-connect-mark {
+    display: grid;
+    place-items: center;
+    width: 68px;
+    height: 68px;
+    margin-bottom: 3px;
+    border-radius: 21px;
+    border: 1px solid var(--border-subtle);
+    background: var(--glass-pill-bg);
+    box-shadow: var(--pill-shadow);
+    color: var(--accent-blue);
+}
+
+.feishu-connect-mark svg { width: 38px; }
+.feishu-connect[data-phase="connected"] :is(.feishu-connect-mark, h3) { color: var(--ratio-color); }
+.feishu-connect:is([data-phase="waiting"], [data-phase="confirm"]) .feishu-connect-mark,
+.feishu-connect[data-phase="connected"] path:nth-child(2),
+.feishu-connect:not([data-phase="connected"]) path:last-child { display: none; }
+
+#feishuConnectQr {
+    width: auto;
+    max-width: min(288px, 100%);
+    height: auto;
+    aspect-ratio: 1;
+    background: white;
+    border-radius: 16px;
+    box-shadow: 0 0 0 1px var(--border-color), var(--subtable-shadow);
+}
+
+#feishuConnectExpiry {
+    color: var(--text-muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+#feishuConnectReview {
+    text-align: left;
+    width: min(100%, 360px);
+    padding: 16px;
+    gap: 14px;
+}
+
+#feishuConnectMessage {
+    flex: none;
+    font-size: 13px;
+    max-width: 360px;
+}
+
+.feishu-connect .settings-setup-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.feishu-connect .settings-setup-actions:not(:has(> :not([hidden]))) { display: none; }
+
+#feishuConnectLink, #feishuConnectFolder {
+    color: var(--accent-blue);
+    text-decoration: none;
+}
+
+.feishu-connect[data-phase="disconnect"] .settings-save { background: #b52834; }
+
+#feishuManual {
+    display: inline-flex;
+    gap: 9px;
+    align-items: center;
+    padding: 10px 14px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: 600 13px/1.3 var(--font-body);
+    cursor: pointer;
+    transition: transform 140ms var(--ease-spring);
+}
+
+#feishuManual::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin-bottom: 3px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    transition: transform 160ms var(--ease-spring);
+}
+
+#feishuManual[aria-expanded="true"]::after { transform: translateY(3px) rotate(225deg); }
+
+.feishu-connect[data-manual="true"] {
+    min-height: 0;
+    margin-bottom: 12px;
+    flex-flow: row wrap;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px;
+    border-radius: 15px;
+}
+
+.feishu-connect[data-manual="true"] :is(.feishu-connect-mark, h3) { display: none; }
+
+@media (hover: hover) and (pointer: fine) {
+    #feishuManual:hover { color: var(--text-main); background: var(--row-hover); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #feishuManual, #feishuManual::after { transition: none; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    .feishu-connect { background: var(--bg-base); }
+}

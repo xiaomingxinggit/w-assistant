@@ -1,10 +1,15 @@
 const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
+const { isDeepStrictEqual } = require('node:util');
 const { ReportError } = require('./qianchuan-browser/network');
+const { sealPending, verifyPending } = require('./feishu-workspace');
 
 const id = /^[a-zA-Z0-9_-]{1,256}$/;
 const layoutError = '飞书电子表格版式与原件不符，请检查工作表名称、顺序和合并区域。';
 const mismatch = '飞书电子表格内容核对失败，请检查原件后重试。';
+const bindingError = '飞书电子表格与云端登记不一致，请核对绑定。';
+const importTasks = '/drive/v1/import_tasks';
+const uncertain = '上次导入结果不确定，请先核对飞书同步文件夹，避免重复建表。';
 
 function validSheetUrl(url, token) {
     if (!token || !id.test(token) || !URL.canParse(url)) return false;
@@ -20,10 +25,14 @@ async function owner(request, type, token) {
     return data?.metas?.find(entry => entry.doc_token === token)?.owner_id;
 }
 
-async function transferCreatedDocument(request, type, token, { appId, ownerId }, newlyCreated = false) {
-    if (!['sheet', 'bitable'].includes(type) || !token || !id.test(token) || !/^ou_[\w-]{10,}$/.test(ownerId)) {
+async function documentAccess(request, type, token, { appId, ownerId, workspace }, newlyCreated) {
+    const appOpenId = workspace?.appOpenId;
+    if (!['sheet', 'bitable'].includes(type) || !token || !id.test(token) || !appId || !id.test(appId) ||
+        !/^ou_[\w-]{10,}$/.test(ownerId) || (appOpenId !== undefined &&
+            (appOpenId === ownerId || !/^ou_[\w-]{10,}$/.test(appOpenId)))) {
         throw new ReportError('请核对新建文档和所有者。');
     }
+    const isApp = value => value === appId || (appOpenId !== undefined && value === appOpenId);
     const members = '/drive/v1/permissions/' + token + '/members';
     const list = async () => (await request(members + '?type=' + type)).data?.items || [];
     let current, createdByApp = false;
@@ -32,17 +41,31 @@ async function transferCreatedDocument(request, type, token, { appId, ownerId },
         if (attempt) await delay(500 * attempt);
         current = await owner(request, type, token);
         if (!newlyCreated || current === ownerId) break;
-        if (current === appId) {
+        if (isApp(current)) {
             createdByApp = true;
             break;
         }
         if (!/^ou_[\w-]{10,}$/.test(current)) continue;
+        if (appOpenId) break;
         const roles = await list();
         if (!roles.length) continue;
         createdByApp = roles.some(m => m.member_type === 'appid' && m.member_id === appId && m.perm === 'full_access') &&
-            roles.every(m => m.member_id === appId || (m.member_id === ownerId && m.perm === 'edit'));
+            roles.every(m => m.member_id === appId || (m.member_id === ownerId && ['view', 'edit'].includes(m.perm)));
         if (createdByApp || roles.some(m => m.member_id !== appId && m.member_id !== ownerId)) break;
     }
+    return { members, list, current, createdByApp, isApp };
+}
+
+async function assertAppOwned(request, type, token, binding) {
+    const { createdByApp } = await documentAccess(request, type, token, binding, true);
+    if (!createdByApp) throw new ReportError('飞书文档所有者不是当前应用，已暂停建表。');
+}
+
+async function transferCreatedDocument(request, type, token, binding, newlyCreated = false) {
+    const { ownerId } = binding;
+    const access = await documentAccess(request, type, token, binding, newlyCreated);
+    const { members, list, createdByApp, isApp } = access;
+    let { current } = access;
     if (createdByApp) {
         await request('/drive/v2/permissions/' + token + '/public?type=' + type,
             { external_access_entity: 'closed', link_share_entity: 'closed' }, false, 'PATCH');
@@ -51,7 +74,7 @@ async function transferCreatedDocument(request, type, token, { appId, ownerId },
                 { member_type: 'openid', member_id: ownerId, perm: 'edit', type: 'user' });
         }
         await request(members + '/transfer_owner?type=' + type +
-            '&need_notification=false&remove_old_owner=false&old_owner_perm=edit&stay_put=false',
+            '&need_notification=false&remove_old_owner=false&old_owner_perm=edit&stay_put=true',
         { member_type: 'openid', member_id: ownerId });
     }
     for (let attempt = 0; attempt < (createdByApp ? 4 : 1); attempt++) {
@@ -59,46 +82,98 @@ async function transferCreatedDocument(request, type, token, { appId, ownerId },
         if (createdByApp) current = await owner(request, type, token);
         if (current !== ownerId) continue;
         const roles = await list();
-        if (roles.some(m => m.member_id === appId && m.perm === 'edit') &&
+        if (roles.some(m => isApp(m.member_id) && m.perm === 'edit') &&
             roles.some(m => m.member_id === ownerId && m.perm === 'full_access')) return;
     }
     if (current !== ownerId) throw new ReportError('飞书文档所有者不一致，已暂停同步。');
     throw new ReportError('飞书文档已转交，请核对本人管理权限和应用编辑权限。');
 }
 
-async function importSheet({ table, sheet, saveSheet, roster, signal, progress }) {
-    progress('正在导入原版电子表格');
-    const { request } = table;
-    let pending = sheet.pending;
-    const endpoint = '/drive/v1/import_tasks';
-    if (!pending) {
-        const file = await table.upload(roster.bytes, true);
-        const { data } = await request(endpoint, { file_extension: 'xlsx', type: 'sheet', file_name: '直播间排班表',
-            file_token: file, point: { mount_type: 1, mount_key: '' } });
-        if (!data?.ticket || !id.test(data.ticket)) throw new ReportError('未取得飞书导入任务，请重试。');
-        pending = { ticket: data.ticket, hash: roster.hash };
-        await saveSheet({ ...sheet, pending });
+async function queryTabs(request, token, book) {
+    const { data } = await request('/sheets/v3/spreadsheets/' + token + '/sheets/query');
+    const tabs = data?.sheets;
+    if (!Array.isArray(tabs) || !tabs.length || tabs.length !== book.SheetNames.length) throw new ReportError(layoutError);
+    tabs.sort((a, b) => a?.index - b?.index);
+    const seen = new Set();
+    for (const [index, tab] of tabs.entries()) {
+        if (tab?.index !== index || tab.title !== book.SheetNames[index] || typeof tab.sheet_id !== 'string' ||
+            !id.test(tab.sheet_id) || seen.has(tab.sheet_id)) throw new ReportError(layoutError);
+        seen.add(tab.sheet_id);
     }
+    return tabs;
+}
+
+async function registeredTabs(request, { sheetToken, tabIds }, book) {
+    const tabs = await queryTabs(request, sheetToken, book);
+    if (!isDeepStrictEqual(tabs.map(tab => tab.sheet_id), tabIds)) throw new ReportError(bindingError);
+    return tabs;
+}
+
+async function resolveImport({ table, space, sheet, saveSheet, roster, signal }, pending, book) {
+    const { request, sign } = table;
+    if (!verifyPending(sign, pending) || pending.key !== sheet.key || pending.ownerId !== sheet.ownerId ||
+        pending.folderToken !== sheet.workspace.folderToken || pending.previousToken !== sheet.sheetToken ||
+        pending.previousUrl !== sheet.url || pending.hash !== roster.hash) {
+        throw new ReportError('飞书导入记录与排班绑定或原件不符，请核对后重试。');
+    }
+    if (pending.creating) throw new ReportError(uncertain);
     if (!pending.ticket || !id.test(pending.ticket)) throw new ReportError('飞书导入记录无效。');
     for (let i = 0; !pending.sheetToken && i < 35; i++) {
         if (i) await delay(1200, undefined, { signal });
-        const task = (await request(endpoint + '/' + pending.ticket)).data?.result;
+        const task = (await request(importTasks + '/' + pending.ticket)).data?.result;
         if ([1, 2].includes(task?.job_status)) continue;
         if (task?.job_status !== 0 || !validSheetUrl(task.url, task.token)) {
             if (task?.job_status > 2) await saveSheet({ ...sheet, pending: undefined });
             throw new ReportError('飞书导入失败，请检查排班原件后重试。');
         }
-        pending = { ...pending, sheetToken: task.token, url: task.url };
+        await space.assertFile('sheet', task.token);
+        await assertAppOwned(request, 'sheet', task.token, sheet);
+        const tabIds = (await queryTabs(request, task.token, book)).map(tab => tab.sheet_id);
+        pending = sealPending(sign, { ...pending, sheetToken: task.token, url: task.url, tabIds });
         await saveSheet({ ...sheet, pending });
     }
     if (!validSheetUrl(pending.url, pending.sheetToken)) throw new ReportError('飞书仍在导入，请稍后重试。');
-    progress('正在转交电子表格');
-    await transferCreatedDocument(request, 'sheet', pending.sheetToken, sheet, true);
-    if (pending.hash !== roster.hash) {
-        await saveSheet({ ...sheet, pending: undefined });
-        throw new ReportError('上次导入的电子表格已转交，排班有更新，请重试。');
+    return pending;
+}
+
+async function importSheet(options, pending, book) {
+    const { table, space, sheet, saveSheet, roster, progress } = options;
+    const { request, sign } = table;
+    if (!pending) {
+        progress('正在导入原版电子表格');
+        await space.beforeImport(sheet.sheetToken);
+        const file = await table.upload(roster.bytes, true);
+        const folderToken = sheet.workspace.folderToken;
+        const context = { hash: roster.hash, key: sheet.key, folderToken, ownerId: sheet.ownerId,
+            previousToken: sheet.sheetToken, previousUrl: sheet.url };
+        // 导入接口没有幂等键，失去响应时要保留提交记录，不能按新任务重试。
+        await saveSheet({ ...sheet, pending: sealPending(sign, { ...context, creating: true }) });
+        if (options.signal.aborted) {
+            await saveSheet({ ...sheet, pending: undefined });
+            options.signal.throwIfAborted();
+        }
+        let ticket;
+        try {
+            const { data } = await request(importTasks, { file_extension: 'xlsx', type: 'sheet', file_name: '直播间排班表',
+                file_token: file, point: { mount_type: 1, mount_key: folderToken } }, false, 'POST', true);
+            ticket = data?.ticket;
+        } catch (error) {
+            if (!error.rejectedByService) throw new ReportError(uncertain);
+            await saveSheet({ ...sheet, pending: undefined });
+            throw error;
+        }
+        if (typeof ticket !== 'string' || !id.test(ticket)) throw new ReportError(uncertain);
+        pending = sealPending(sign, { ...context, ticket });
+        await saveSheet({ ...sheet, pending });
+        pending = await resolveImport(options, pending, book);
     }
-    return { ...sheet, pending: undefined, sheetToken: pending.sheetToken, url: pending.url };
+    progress('正在转交电子表格');
+    await space.assertFile('sheet', pending.sheetToken);
+    if (sheet.pending?.sheetToken) await registeredTabs(request, pending, book);
+    await transferCreatedDocument(request, 'sheet', pending.sheetToken, sheet, true);
+    const { sheetToken, url, hash, tabIds } = pending;
+    await space.saveSheet({ sheetToken, url, hash, tabIds });
+    return { ...sheet, pending: undefined, sheetToken, url, hash, tabIds };
 }
 
 // 同一版式的人员、时间等变化可直接更新。飞书无法通过写值接口重建 Excel 字体、合并和冻结。
@@ -132,16 +207,14 @@ function sameValue(cell, value) {
     return normalize(source) === normalize(value);
 }
 
-async function verifyLayout(request, token, book, repair) {
+async function verifyLayout(request, target, book, beforeRepair) {
     const { utils } = require('xlsx-js-style/dist/xlsx.bundle.js');
-    const api = '/sheets/v2/spreadsheets/' + token;
-    const tabs = (await request('/sheets/v3/spreadsheets/' + token + '/sheets/query')).data?.sheets;
-    if (!tabs || tabs.length !== book.SheetNames.length) throw new ReportError(layoutError);
+    const api = '/sheets/v2/spreadsheets/' + target.sheetToken;
+    const tabs = await registeredTabs(request, target, book);
     let changed = false;
     const ids = new Map();
     for (const [index, name] of book.SheetNames.entries()) {
-        const tab = tabs.find(t => t.title === name);
-        if (!tab?.sheet_id || !id.test(tab.sheet_id) || tab.index !== index) throw new ReportError(layoutError);
+        const tab = tabs[index];
         const sheetId = tab.sheet_id;
         ids.set(name, sheetId);
         const sheet = book.Sheets[name];
@@ -152,23 +225,27 @@ async function verifyLayout(request, token, book, repair) {
             if (!expected.delete(range)) throw new ReportError(layoutError);
         }
         if (!expected.size) continue;
-        if (!repair) throw new ReportError(layoutError);
+        if (!beforeRepair) throw new ReportError(layoutError);
         // 导入时可能裁掉超出有效数据区的空白合并列，只在新表上补齐空白区域。
         const columns = tab.grid_properties.column_count;
         const end = utils.decode_range(sheet['!ref']).e;
         const ranges = [...expected].map(value => utils.decode_range(value));
         if (ranges.some(range => range.e.c <= end.c || range.e.r > end.r)) throw new ReportError(layoutError);
         const length = Math.max(...ranges.map(range => range.e.c + 1)) - columns;
-        if (length > 0) await request(api + '/dimension_range', { dimension: { sheetId, majorDimension: 'COLUMNS', length } });
+        if (length > 0) {
+            await beforeRepair();
+            await request(api + '/dimension_range', { dimension: { sheetId, majorDimension: 'COLUMNS', length } });
+        }
         for (const range of expected) {
             const where = sheetId + '!' + range;
             const cells = (await request(api + '/values/' + where + '?valueRenderOption=UnformattedValue')).data?.valueRange?.values;
             if (!cells || cells.flat().slice(1).some(v => v != null && v !== '')) throw new ReportError(layoutError);
+            await beforeRepair();
             await request(api + '/merge_cells', { range: where, mergeType: 'MERGE_ALL' });
         }
         changed = true;
     }
-    return changed ? verifyLayout(request, token, book, false) : Object.fromEntries(ids);
+    return changed ? verifyLayout(request, target, book, false) : Object.fromEntries(ids);
 }
 
 function cellValue(cell, runs) {
@@ -182,7 +259,7 @@ function cellValue(cell, runs) {
     });
 }
 
-async function updateValues({ request, api, sheetId, source, previous, canUpdate, stageSheet, name, richCells }) {
+async function updateValues({ request, api, sheetId, source, previous, canUpdate, beforeWrite, name, richCells }) {
     const { utils } = require('xlsx-js-style/dist/xlsx.bundle.js');
     if (!source['!ref']) return;
     const bounds = utils.decode_range(source['!ref']);
@@ -214,46 +291,67 @@ async function updateValues({ request, api, sheetId, source, previous, canUpdate
         return changes;
     };
     const changes = scan(await read(), canUpdate);
-    if (changes.length) await stageSheet?.();
     for (let i = 0; i < changes.length; i += 100) {
+        await beforeWrite();
         await request(api + '/values_batch_update', { valueRanges: changes.slice(i, i + 100) });
     }
     if (changes.length) scan(await read(), false);
 }
 
 async function syncSheet(options) {
-    const { table, roster, previous, saveSheet, appId, progress } = options;
+    const { table, space, roster, previous, previousHash, previousUrl, progress } = options;
     let { sheet } = options;
-    if (!appId || appId !== sheet.appId || !/^ou_[\w-]{10,}$/.test(sheet.ownerId) ||
-        (sheet.sheetToken && !validSheetUrl(sheet.url, sheet.sheetToken))) {
-        throw new ReportError('请检查飞书电子表格绑定信息。');
-    }
     const { request } = table;
-    const different = sheet.hash !== roster.hash;
-    if (sheet.sheetToken && await owner(request, 'sheet', sheet.sheetToken) !== sheet.ownerId) {
-        throw new ReportError('飞书电子表格所有者已变更，请核对绑定。');
-    }
-    if (sheet.sheetToken && different && !sheet.pending && !previous) throw new ReportError('缺少上次同步的原件，请核对电子表格绑定。');
-    const richCells = new Map();
-    const create = sheet.pending || !sheet.sheetToken || (different && await layout(previous) !== await layout(roster.bytes, richCells));
-    if (create) {
-        await options.stageSheet?.();
-        sheet = await importSheet(options);
-    }
     const read = bytes => require('xlsx-js-style/dist/xlsx.bundle.js').read(bytes, {
         type: 'buffer', cellHTML: false, cellFormula: true, cellText: false
     });
     const book = read(roster.bytes);
+    const pending = sheet.pending && await resolveImport(options, sheet.pending, book);
+    const saved = await space.getSheet(pending?.sheetToken);
+    const registered = pending && saved?.sheetToken === pending.sheetToken;
+    if (registered) {
+        if (saved.url !== pending.url || saved.hash !== pending.hash ||
+            !isDeepStrictEqual(saved.tabIds, pending.tabIds)) throw new ReportError(bindingError);
+    } else if (sheet.sheetToken || sheet.url || sheet.hash || pending) {
+        if (saved?.sheetToken !== sheet.sheetToken || saved?.url !== sheet.url) throw new ReportError(bindingError);
+    }
+    // 原件行只用于核对已登记表的最新版本，不能单凭其中的链接选择写入目标。
+    const expectedUrl = pending ? sheet.url : saved?.url;
+    const interrupted = !pending && !sheet.sheetToken && saved?.hash === roster.hash && previous &&
+        previousUrl !== expectedUrl && await space.isPreviousSheet(previousUrl);
+    if (previous && !interrupted && (!previousUrl || (previousUrl !== expectedUrl &&
+        !(registered && previousUrl === pending.url && previousHash === pending.hash)))) {
+        throw new ReportError('排班原件链接与登记的电子表格不一致，已暂停同步。');
+    }
+    if (!pending && saved) {
+        if (!validSheetUrl(saved.url, saved.sheetToken)) throw new ReportError(bindingError);
+        await transferCreatedDocument(request, 'sheet', saved.sheetToken, sheet);
+        sheet = { ...sheet, ...saved, hash: interrupted ? saved.hash : previousHash || saved.hash };
+    }
+    const different = sheet.hash !== roster.hash;
+    if (sheet.sheetToken && different && !sheet.pending && !previous) throw new ReportError('缺少上次同步的原件，请核对电子表格绑定。');
+    const richCells = new Map();
+    const create = pending || !sheet.sheetToken || (different && await layout(previous) !== await layout(roster.bytes, richCells));
+    if (create) {
+        if (!pending && saved) await registeredTabs(request, saved, read(previous));
+        await options.stageSheet?.();
+        sheet = await importSheet({ ...options, sheet }, pending, book);
+    }
     const before = !create && different && read(previous);
-    const sheetIds = await verifyLayout(request, sheet.sheetToken, book, Boolean(create));
+    const beforeWrite = async () => {
+        await options.stageSheet?.();
+        await space.beforeWrite('sheet', sheet.sheetToken);
+    };
+    const sheetIds = await verifyLayout(request, sheet, book, create && beforeWrite);
     const api = '/sheets/v2/spreadsheets/' + sheet.sheetToken;
     for (const [index, name] of book.SheetNames.entries()) {
         progress('正在核对原版电子表格 ' + (index + 1) + '/' + book.SheetNames.length);
         await updateValues({ request, api, name, richCells, sheetId: sheetIds[name], source: book.Sheets[name],
-            previous: before?.Sheets?.[name], canUpdate: Boolean(before), stageSheet: options.stageSheet });
+            previous: before?.Sheets?.[name], canUpdate: Boolean(before), beforeWrite });
     }
-    if (create || different) await saveSheet({ ...sheet, hash: roster.hash });
-    return { sheetUrl: sheet.url, sheetIds, sheets: book.SheetNames.length };
+    const native = { sheetUrl: sheet.url, sheetIds, sheets: book.SheetNames.length };
+    const binding = create || !options.sheet.sheetToken || options.sheet.hash !== roster.hash ? { ...sheet, hash: roster.hash } : null;
+    return { native, binding };
 }
 
-module.exports = { syncSheet, transferCreatedDocument, validSheetUrl };
+module.exports = { syncSheet, assertAppOwned, transferCreatedDocument, validSheetUrl };

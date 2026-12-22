@@ -4,7 +4,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { ReportError } = require('../qianchuan-browser/network');
 const { shops } = require('../qianchuan-browser/shop');
 const { connectFeishu, writeRecords } = require('../feishu-base');
-const { transferCreatedDocument } = require('../feishu-sheet');
+const { assertAppOwned, transferCreatedDocument } = require('../feishu-sheet');
+const { openWorkspace, validWorkspace, sealPending, verifyPending } = require('../feishu-workspace');
 const { sessionMetrics, productMetrics } = require('./report');
 const { root, read, save, locked } = require('./store');
 
@@ -41,49 +42,90 @@ function baseUrl(url, token) {
 
 function links(binding) {
     const url = baseUrl(binding?.url, binding?.appToken);
-    if (!url || !id(binding?.tables?.data) || !id(binding.tables.product)) return null;
+    if (!url || !id(binding?.tables?.data) || !id(binding.tables.product) || binding.tables.data === binding.tables.product) return null;
     return { url, dataUrl: url + '?table=' + binding.tables.data, productUrl: url + '?table=' + binding.tables.product };
 }
 
-async function receiver(settings, appId) {
+async function receiver(settings, appId, required = true) {
     const sheet = await read(path.join(settings.directory, 'feishu-roster-sheet.json'));
-    if (!appId || sheet?.appId !== appId || !/^ou_[\w-]{10,}$/.test(sheet.ownerId)) {
-        throw new ReportError('请先核对飞书应用和排班表的个人接收账号。');
+    if (!appId || sheet?.version !== 2 || sheet.appId !== appId || !/^ou_[\w-]{10,}$/.test(sheet.ownerId) ||
+        !validWorkspace(sheet.workspace)) {
+        if (!required) return null;
+        throw new ReportError('请先核对飞书应用、个人接收账号和小助手同步文件夹。');
     }
-    return { appId, ownerId: sheet.ownerId };
+    return { appId, ownerId: sheet.ownerId, workspace: sheet.workspace };
 }
 
-async function openBase({ settings, shop, config, request, list, progress, signal }) {
+function belongsTo(binding, owner, shop) {
+    return owner && binding?.appId === owner.appId && binding.ownerId === owner.ownerId && binding.shop === shop &&
+        binding.workspace?.folderToken === owner.workspace.folderToken && binding.workspace.folderUrl === owner.workspace.folderUrl;
+}
+
+function sameDestination(local, remote) {
+    return local.appToken === remote.appToken && local.url === remote.url &&
+        local.tables?.data === remote.tables.data && local.tables?.product === remote.tables.product;
+}
+
+async function createBase(file, owner, shop, { request, sign }, signal) {
+    signal.throwIfAborted();
+    // 建表接口没有幂等键，发出后要先保存返回的标识，避免中途停止后重复建表。
+    await save(file, { ...owner, shop, creating: true });
+    let app;
+    try {
+        if (signal.aborted) {
+            await fs.rm(file, { force: true });
+            signal.throwIfAborted();
+        }
+        const body = { name: shop + '-直播大屏', time_zone: 'Asia/Shanghai', folder_token: owner.workspace.folderToken };
+        app = (await request('/bitable/v1/apps', body, false, 'POST', true)).data?.app;
+    } catch (error) {
+        if (error.rejectedByService) await fs.rm(file, { force: true });
+        throw error;
+    }
+    if (!id(app?.app_token)) throw new ReportError('飞书没有返回直播大屏表格标识。');
+    const binding = { ...owner, shop, appToken: app.app_token, url: baseUrl(app.url, app.app_token),
+        defaultTableId: app.default_table_id, tables: {} };
+    await save(file, sealPending(sign, binding));
+    return binding;
+}
+
+async function openBase({ settings, shop, config, api, progress, signal }) {
+    const { request, list, sign } = api;
     const owner = await receiver(settings, config.appId);
     const file = bindingPath(settings, shop);
-    const name = shop + '-直播大屏';
-    let binding = await read(file);
-    if (binding?.creating) throw new ReportError('上次飞书建表结果不确定，请先核对应用云盘和本机绑定，避免重复创建。');
+    const local = await read(file);
+    if (local?.creating) throw new ReportError('上次飞书建表结果不确定，请先核对应用云盘和本机绑定，避免重复创建。');
+    if (local !== null && (!belongsTo(local, owner, shop) || (!local.ready && !verifyPending(sign, local)))) {
+        throw new ReportError('请核对直播大屏飞书绑定和接收人。');
+    }
+    const space = await openWorkspace(api, owner);
+    const remote = await space.getShop(shop, local?.ready ? undefined : local?.appToken);
+    if (local && (remote ? !sameDestination(local, remote) : local.ready)) {
+        throw new ReportError('直播大屏本机绑定与专用文件夹登记不一致，已暂停同步。');
+    }
+    let binding = remote ? { ...owner, shop, ...remote, ready: true } : local;
     if (!binding) {
         progress('正在创建飞书多维表格');
-        signal.throwIfAborted();
-        // 建表接口没有幂等键，发出后要先保存返回的标识，避免中途停止后重复建表。
-        await save(file, { ...owner, shop, creating: true });
-        let app;
-        try {
-            if (signal.aborted) {
-                await fs.rm(file, { force: true });
-                signal.throwIfAborted();
-            }
-            app = (await request('/bitable/v1/apps', { name, time_zone: 'Asia/Shanghai' }, false, 'POST', true)).data?.app;
-        } catch (error) {
-            if (error.rejectedByService) await fs.rm(file, { force: true });
-            throw error;
-        }
-        if (!id(app?.app_token)) throw new ReportError('飞书没有返回直播大屏表格标识。');
-        binding = { ...owner, shop, appToken: app.app_token, url: app.url, defaultTableId: app.default_table_id, tables: {} };
-        await save(file, binding);
+        binding = await createBase(file, owner, shop, api, signal);
     }
-    if (binding.appId !== owner.appId || binding.ownerId !== owner.ownerId || binding.shop !== shop ||
-        !baseUrl(binding.url, binding.appToken) || !binding.tables) throw new ReportError('请核对直播大屏飞书绑定和接收人。');
-    const base = '/bitable/v1/apps/' + binding.appToken;
+    const { appToken, url } = binding;
+    const setup = !binding.ready && !binding.setupComplete;
+    if (!baseUrl(url, appToken) || !binding.tables || (!setup && !links(binding))) {
+        throw new ReportError('请核对直播大屏飞书绑定和接收人。');
+    }
+    const initialize = async (...args) => {
+        await space.assertFile('bitable', appToken, false);
+        return request(...args);
+    };
+    if (!binding.ready) await space.assertFile('bitable', appToken);
+    if (setup) await assertAppOwned(request, 'bitable', appToken, owner);
+    if (binding.ready) {
+        progress('正在核对个人所有权和应用编辑权限');
+        await transferCreatedDocument(request, 'bitable', appToken, owner, false);
+    }
+    const base = '/bitable/v1/apps/' + appToken;
     const meta = (await request(base)).data?.app;
-    if (meta?.app_token !== binding.appToken) {
+    if (meta?.app_token !== appToken) {
         throw new ReportError('飞书直播大屏文件与原绑定不一致。');
     }
     const tables = await list(base + '/tables');
@@ -95,12 +137,13 @@ async function openBase({ settings, shop, config, request, list, progress, signa
             throw new ReportError('飞书子表「' + table.name + '」不存在，请检查。');
         }
         if (!tableId) {
-            const existing = tables.filter(t => t.name === table.name);
-            if (existing.length > 1 || binding.ready) throw new ReportError('飞书子表绑定异常，请检查。');
-            tableId = existing[0]?.table_id || (await request(base + '/tables', { table })).data?.table_id;
-            if (!id(tableId)) throw new ReportError('飞书没有返回子表标识。');
+            if (!setup || tables.some(t => t.name === table.name)) throw new ReportError('存在未绑定的同名飞书子表，请检查。');
+            tableId = (await initialize(base + '/tables', { table }, false, 'POST', true)).data?.table_id;
+            if (!id(tableId) || tables.some(t => t.table_id === tableId) || Object.values(binding.tables).includes(tableId)) {
+                throw new ReportError('飞书没有返回有效的新子表标识。');
+            }
             binding.tables[key] = tableId;
-            await save(file, binding);
+            await save(file, sealPending(sign, binding));
         }
         if (!id(tableId)) throw new ReportError('飞书子表标识异常。');
         paths[key] = base + '/tables/' + tableId;
@@ -112,18 +155,30 @@ async function openBase({ settings, shop, config, request, list, progress, signa
         }
     }
     const placeholder = binding.defaultTableId;
-    if (!binding.ready && id(placeholder) && !Object.values(binding.tables).includes(placeholder) &&
+    if (setup && id(placeholder) && !Object.values(binding.tables).includes(placeholder) &&
         tables.some(t => t.table_id === placeholder)) {
         const target = base + '/tables/' + placeholder;
         const blank = await list(target + '/records');
         if (blank.every(row => row.fields && Object.values(row.fields).every(v => v == null || v === ''))) {
-            await request(target, undefined, false, 'DELETE');
+            await initialize(target, undefined, false, 'DELETE');
         }
     }
-    progress('正在核对个人所有权和应用编辑权限');
-    await transferCreatedDocument(request, 'bitable', binding.appToken, owner, !binding.ready);
-    if (!binding.ready) await save(file, { ...binding, ready: true });
-    return { paths, ...links(binding) };
+    const destination = { appToken, url, tables: binding.tables };
+    if (!binding.ready) {
+        // 转交成功后可能来不及登记，恢复时只能核对这两张子表，不能再改动结构。
+        if (setup) await save(file, sealPending(sign, { ...binding, setupComplete: true }));
+        progress('正在核对个人所有权和应用编辑权限');
+        await space.assertFile('bitable', appToken, false);
+        await transferCreatedDocument(request, 'bitable', appToken, owner, true);
+        await space.assertFile('bitable', appToken);
+        await space.saveShop(shop, destination);
+    }
+    if (!local?.ready) await save(file, { ...owner, shop, ...destination, ready: true });
+    const write = async (...args) => {
+        await space.beforeWrite('bitable', appToken);
+        return request(...args);
+    };
+    return { paths, write, ...links(binding) };
 }
 
 function equivalent(expected, actual) {
@@ -186,8 +241,9 @@ async function syncArchive({ settings, shop, rows, fetchImpl, signal = new Abort
     return locked(bindingPath(settings, shop) + '.lock', async () => {
         signal.throwIfAborted();
         const config = await settings.connectionConfig({}, signal);
-        const { request, list } = await connectFeishu(config, fetchImpl, signal);
-        const { paths, ...urls } = await openBase({ settings, shop, config, request, list, progress, signal });
+        const api = await connectFeishu(config, fetchImpl, signal);
+        const { list } = api;
+        const { paths, write, ...urls } = await openBase({ settings, shop, config, api, progress, signal });
         const counts = { sessions: records.data.size, products: records.product.size, created: 0, updated: 0 };
         const changes = {};
         for (const [key, table] of Object.entries(paths)) {
@@ -201,7 +257,7 @@ async function syncArchive({ settings, shop, rows, fetchImpl, signal = new Abort
                 if (!batch.length) continue;
                 const display = done => progress('飞书写入' + label + ' ' + done + '/' + batch.length);
                 display(0);
-                await writeRecords(request, table, action, batch, display);
+                await writeRecords(write, table, action, batch, display);
             }
             counts.created += create.length;
             counts.updated += update.length;
@@ -219,4 +275,4 @@ async function syncArchive({ settings, shop, rows, fetchImpl, signal = new Abort
     });
 }
 
-module.exports = { syncArchive, receiver, bindingPath, links };
+module.exports = { syncArchive, receiver, bindingPath, belongsTo, links };

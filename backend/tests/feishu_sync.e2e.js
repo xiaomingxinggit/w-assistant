@@ -5,7 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { chromium } = require('playwright-core');
 const { CollectorServer } = require('../src/collector/server');
-const { config, schedule, fakeFeishu } = require('./feishu-fixture');
+const { config, schedule, fakeFeishu, mockBoundRoster } = require('./feishu-fixture');
 
 test('飞书同步页支持键盘切换、独立下载、失败重传、刷新和窄屏显示', async t => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-feishu-web-'));
@@ -28,9 +28,7 @@ test('飞书同步页支持键盘切换、独立下载、失败重传、刷新�
         await fs.rm(directory, { recursive: true, force: true });
     });
     const { port } = await new Promise((resolve, reject) => server.start((err, info) => err ? reject(err) : resolve(info)));
-    const { appId, appSecret, ...dest } = config;
-    server.settings.read = async () => ({ appId, hasAppSecret: true, resources: [{ id: 'ai-data-roster', ...dest }] });
-    server.settings.connectionConfig = async draft => ({ appId, appSecret, ...draft });
+    await mockBoundRoster(server, api, roster.bytes);
     browser = await chromium.launch({ channel: 'chrome', headless: true,
         args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-background-networking'] });
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });

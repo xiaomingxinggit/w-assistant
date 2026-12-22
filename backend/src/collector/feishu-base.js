@@ -1,10 +1,11 @@
-const { randomUUID, createHash } = require('node:crypto');
+const { randomUUID, createHash, createHmac } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 const { ReportError } = require('./qianchuan-browser/network');
-const { filename } = require('./dingtalk-roster');
+const { filename, inspectWorkbook } = require('./dingtalk-roster');
 const { rosterRecords, shiftPrefix } = require('./feishu-roster');
 const { syncSheet, transferCreatedDocument } = require('./feishu-sheet');
+const { openWorkspace } = require('./feishu-workspace');
 
 const apiRoot = 'https://open.feishu.cn/open-apis';
 const fields = { 人员: 1, 岗位: 3, 日期: 5, 附件: 17, 店铺: 1, 时段: 1, 工时: 2, 工作表: 1, 单元格: 1, 原始排班: 1, 同步标识: 1 };
@@ -64,6 +65,7 @@ async function connectFeishu({ appId, appSecret }, fetchImpl = globalThis.fetch,
                     continue;
                 }
                 const error = new ReportError(serviceError(response.status, result?.code));
+                error.permissionDenied = response.status === 403 || permissionErrors.includes(result?.code);
                 error.rejectedByService = response.status < 500 &&
                     ([401, 403, 429].includes(response.status) || rejectedCodes.has(result?.code));
                 throw error;
@@ -99,7 +101,8 @@ async function connectFeishu({ appId, appSecret }, fetchImpl = globalThis.fetch,
     const auth = await request('/auth/v3/tenant_access_token/internal', { app_id: appId, app_secret: appSecret });
     token = auth.tenant_access_token;
     if (typeof token !== 'string' || !token) throw new ReportError('飞书认证失败，请检查应用凭证。');
-    return { request, list };
+    const sign = text => createHmac('sha256', appSecret).update(text).digest('hex');
+    return { request, list, sign };
 }
 
 async function writeRecords(request, table, action, records, progress) {
@@ -121,23 +124,37 @@ function verifyRosterFields(columns) {
     }
 }
 
-async function openTable(config, fetchImpl, signal) {
+async function openTable(config, fetchImpl, signal, binding) {
     const { appId, appSecret, appToken, tableId } = config;
     if (!appId || !appSecret || !appToken || !tableId || !identifier.test(appToken) || !identifier.test(tableId)) {
         throw new ReportError('请在飞书设置中配置应用和排班多维表格。');
     }
     const base = '/bitable/v1/apps/' + appToken;
     const table = base + '/tables/' + tableId;
-    const { request, list } = await connectFeishu(config, fetchImpl, signal);
+    const key = createHash('sha256').update([appId, appToken, tableId].join('/')).digest('hex');
+    if (binding?.version !== 2 || binding.appId !== appId || binding.baseToken !== appToken || binding.key !== key ||
+        !binding.workspace?.folderToken) throw new ReportError('排班多维表格绑定已变化。');
+    const api = await connectFeishu(config, fetchImpl, signal);
+    const { request, list, sign } = api;
+    const space = await openWorkspace(api, binding);
+    const registered = await space.getRoster();
+    if (registered?.appToken !== appToken || registered.tableId !== tableId) {
+        throw new ReportError('排班多维表格或子表与云端登记不一致，已暂停同步。');
+    }
+    await transferCreatedDocument(request, 'bitable', appToken, binding);
     const meta = await request(base);
     if (meta.data?.app?.app_token !== appToken || !(await list(base + '/tables')).some(t => t.table_id === tableId)) {
         throw new ReportError('找不到已绑定的排班多维表格或子表，请检查飞书设置。');
     }
     verifyRosterFields(await list(table + '/fields'));
+    async function post(path, body) {
+        await space.beforeWrite('bitable', appToken);
+        return request(path, body);
+    }
     return {
-        request,
+        request, sign, space,
         records: progress => list(table + '/records', progress),
-        write: (action, records, progress) => writeRecords(request, table, action, records, progress),
+        write: (action, records, progress) => writeRecords(post, table, action, records, progress),
         async upload(bytes, importSheet = false) {
             const form = new FormData();
             form.set('file_name', filename);
@@ -146,7 +163,7 @@ async function openTable(config, fetchImpl, signal) {
             else form.set('parent_node', appToken);
             form.set('size', String(bytes.length));
             form.set('file', new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
-            const { data } = await request('/drive/v1/medias/upload_all', form);
+            const { data } = await post('/drive/v1/medias/upload_all', form);
             if (!data?.file_token || !identifier.test(data.file_token)) throw new ReportError('飞书未返回附件标识。');
             return data.file_token;
         },
@@ -188,7 +205,7 @@ function matches(row, expected) {
     });
 }
 
-async function syncFeishuRoster({ config, roster, sheet, saveSheet, stageSheet, signal = new AbortController().signal,
+async function syncFeishuRoster({ config, roster, binding, sheet, saveSheet, stageSheet, signal = new AbortController().signal,
     fetchImpl = globalThis.fetch, progress = () => {} }) {
     signal.throwIfAborted();
     if (!roster || createHash('sha256').update(roster.bytes).digest('hex') !== roster.hash) throw new ReportError('本地排班表校验失败，请重新下载。');
@@ -200,11 +217,7 @@ async function syncFeishuRoster({ config, roster, sheet, saveSheet, stageSheet, 
     const keys = new Set(rows.map(row => row.同步标识));
     const meter = label => (done, total) => progress(label + ' ' + done + (total ? '/' + total : ''));
     progress('正在连接飞书');
-    const table = await openTable(config, fetchImpl, signal);
-    if (sheet?.baseToken) {
-        if (sheet.baseToken !== config.appToken || sheet.appId !== config.appId) throw new ReportError('排班多维表格绑定已变化。');
-        await transferCreatedDocument(table.request, 'bitable', sheet.baseToken, sheet, false);
-    }
+    const table = await openTable(config, fetchImpl, signal, sheet ?? binding);
     const { file, shifts } = indexRecords(await table.records(meter('正在读取班次')));
     const add = [], update = [], remove = [];
     for (const [key, record] of shifts) {
@@ -223,13 +236,27 @@ async function syncFeishuRoster({ config, roster, sheet, saveSheet, stageSheet, 
     const fileKey = filePrefix + roster.hash;
     const existing = file?.fields.附件;
     if (existing?.length > 1) throw new ReportError('原件记录有多份附件，请检查后重试。');
+    if (sheet && file && (!matches(file, { 人员: filename, 岗位: '原件' }) || !existing?.[0]?.file_token)) {
+        throw new ReportError('排班原件行或附件缺失，请核对多维表格。');
+    }
     const replaceFile = file?.fields.同步标识 !== fileKey || !existing?.length;
+    const previousHash = file?.fields.同步标识.slice(filePrefix.length);
     let previous;
     if (existing?.length && (sheet || !replaceFile)) {
         progress('正在核对 Excel 原件');
-        previous = await table.download(existing[0].file_token, file.fields.同步标识.slice(filePrefix.length));
+        previous = await table.download(existing[0].file_token, previousHash);
+        if (sheet && previousHash !== roster.hash) {
+            const cloud = inspectWorkbook(previous);
+            const local = roster.latest ? roster : inspectWorkbook(roster.bytes);
+            if (local.latest < cloud.latest || (local.latest === cloud.latest && Number.isFinite(cloud.modifiedAt) &&
+                Number.isFinite(local.modifiedAt) && local.modifiedAt < cloud.modifiedAt)) {
+                throw new ReportError('本地排班早于飞书原件，已保留飞书数据。');
+            }
+        }
     }
-    const native = sheet && await syncSheet({ table, roster, previous, sheet, saveSheet, stageSheet, appId: config.appId, signal, progress });
+    const result = sheet && await syncSheet({ table, space: table.space, roster, previous, previousHash,
+        previousUrl: file?.fields.原始排班, sheet, saveSheet, stageSheet, signal, progress });
+    const native = result?.native;
     await table.write('create', add, meter('正在新增班次'));
     await table.write('update', update, meter('正在更新班次'));
     const verifyShifts = saved => {
@@ -264,6 +291,7 @@ async function syncFeishuRoster({ config, roster, sheet, saveSheet, stageSheet, 
         }
     }
     await table.write('delete', remove.map(row => row.record_id), meter('正在移除旧班次'));
+    if (result?.binding) await saveSheet(result.binding);
     return { sheets: sheets.size, shifts: rows.length, created: add.length, updated: update.length, removed: remove.length, ...native };
 }
 

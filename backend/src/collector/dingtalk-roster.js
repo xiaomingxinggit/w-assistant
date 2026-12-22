@@ -95,4 +95,4 @@ async function syncRoster({ dataDir, download, signal, progress, job, attempts =
     }
 }
 
-module.exports = { filename, readSavedRoster, syncRoster };
+module.exports = { filename, inspectWorkbook, readSavedRoster, syncRoster };

@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { config, fakeFeishu } = require('./feishu-fixture');
+const { fakeDrive } = require('./feishu-drive-fixture');
 
 function setupApi(suffix = '') {
     const api = fakeFeishu();
@@ -8,6 +9,7 @@ function setupApi(suffix = '') {
     const tableId = config.tableId + suffix;
     const appSecret = config.appSecret + suffix;
     const ownerId = 'ou_example_personal_owner' + suffix;
+    const drive = fakeDrive({ appId, ownerId, appSecret });
     const base = '/bitable/v1/apps/' + appToken;
     const ok = data => Response.json({ code: 0, data });
     const forbidden = () => Response.json({ code: 99991672 });
@@ -18,7 +20,7 @@ function setupApi(suffix = '') {
     const original = api.fetchImpl;
     const values = [['日期', '2026-12-05'], ['直播号', 'chikoku鞋类旗舰店'], ['时间', '主播', '中控'], ['', '小东\n9:00-12:30']];
     return Object.assign(api, {
-        appId, appSecret, appToken, tableId, ownerId, owners, tables, values, restricted,
+        appId, appSecret, appToken, tableId, ownerId, owners, tables, values, restricted, drive,
         created: 0, imported: 0, fields: [], defaultRows: [], requests: [],
         async fetchImpl(url, options) {
             const { method, body, headers } = options;
@@ -31,19 +33,23 @@ function setupApi(suffix = '') {
                 return Response.json({ code: 0, tenant_access_token: 'test-token' });
             }
             assert.equal(headers.Authorization, 'Bearer test-token');
+            const item = await drive.handle(url, options);
+            if (item) return item;
             if (route === '/application/v6/applications/' + appId) {
                 assert.equal(method, 'GET');
                 assert.equal(u.searchParams.get('user_id_type'), 'open_id');
                 assert.equal(u.searchParams.get('lang'), 'zh_cn');
                 if (api.noPermission) return forbidden();
-                return ok({ app: { app_id: appId, app_name: '排班助手' + suffix, creator_id: 'ou_wrong_creator',
+                return ok({ app: { app_id: appId, app_name: '排班助手' + suffix, creator_id: 'ou_wrong_creator', scopes: api.scopes,
                     owner: { owner_id: api.ownerId, type: 2, name: '', email: 'private@example.com', phone: '123456789' } } });
             }
             if (route === '/bitable/v1/apps') {
-                assert.deepEqual(JSON.parse(body), { name: '直播间排班表', time_zone: 'Asia/Shanghai' });
+                assert.deepEqual(JSON.parse(body), { name: '直播间排班表', time_zone: 'Asia/Shanghai',
+                    folder_token: drive.workspace.folderToken });
                 api.created++;
                 if (api.uncertain) throw new Error('response lost');
                 if (api.createError) return Response.json({ code: api.createError });
+                drive.add('bitable', appToken, '直播间排班表');
                 return ok({ app: { app_token: appToken, default_table_id: 'defaultTable',
                     url: 'https://example.feishu.cn/base/' + appToken } });
             }
@@ -89,6 +95,7 @@ function setupApi(suffix = '') {
                 if (route.endsWith('/transfer_owner')) {
                     assert.ok(editors.has(token) && restricted.has(token));
                     assert.equal(u.searchParams.get('old_owner_perm'), 'edit');
+                    assert.equal(u.searchParams.get('stay_put'), 'true');
                     assert.equal(JSON.parse(body).member_id, ownerId);
                     if (api.failTransfer) return forbidden();
                     owners.set(token, ownerId);
@@ -99,10 +106,12 @@ function setupApi(suffix = '') {
                 return ok({ file_token: 'importedFile' });
             }
             if (route.endsWith('/import_tasks')) {
+                assert.deepEqual(JSON.parse(body).point, { mount_type: 1, mount_key: drive.workspace.folderToken });
                 api.imported++;
                 return ok({ ticket: 'sheetImport' });
             }
             if (route.endsWith('/import_tasks/sheetImport')) {
+                drive.add('sheet', 'native1', '直播间排班表');
                 return ok({ result: { job_status: 0, token: 'native1', url: 'https://example.feishu.cn/sheets/native1' } });
             }
             if (route.endsWith('/sheets/query')) return ok({ sheets: [{

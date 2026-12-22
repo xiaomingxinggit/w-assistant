@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const fs = require('node:fs/promises');
 const XLSX = require('xlsx-js-style/dist/xlsx.bundle.js');
+const { fakeDrive } = require('./feishu-drive-fixture');
 
 const config = {
     appId: 'cli_example', appSecret: 'test-secret', appToken: 'sampleBase',
@@ -17,6 +19,26 @@ function schedule(person = '小东', count = 1) {
     return { bytes, hash: createHash('sha256').update(bytes).digest('hex') };
 }
 
+async function mockBoundRoster(server, api, bytes) {
+    const { appId, appSecret, ...resource } = config;
+    const { appToken, tableId } = resource;
+    server.settings.read = async () => ({ appId, hasAppSecret: true,
+        resources: [{ id: 'other', tableId: 'unrelated' }, { id: 'current', ...resource }] });
+    server.settings.connectionConfig = async draft => ({ appId, appSecret, ...draft });
+    const book = XLSX.read(Buffer.from(bytes));
+    const title = book.SheetNames[0];
+    const ownerId = 'ou_verified_owner';
+    api.sheet = { title, ownerId, values: XLSX.utils.sheet_to_json(book.Sheets[title], { header: 1, defval: '' }) };
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    if (!api.drive.files.has('abc')) api.drive.seedSheet({ sheetToken: 'abc', url: 'https://example.feishu.cn/sheets/abc', hash });
+    const file = server.feishuSync.binding;
+    const key = createHash('sha256').update([appId, appToken, tableId].join('/')).digest('hex');
+    if (!await fs.stat(file).catch(() => false)) await fs.writeFile(file, JSON.stringify({
+        version: 2, appId, ownerId, key, workspace: api.drive.workspace, baseToken: appToken,
+        sheetToken: 'abc', url: 'https://example.feishu.cn/sheets/abc', hash
+    }));
+}
+
 function fakeFeishu() {
     const table = '/bitable/v1/apps/sampleBase/tables/sampleTable';
     const records = new Map();
@@ -24,7 +46,10 @@ function fakeFeishu() {
     const writes = [];
     let sequence = 0;
     const ok = data => Response.json({ code: 0, data });
-    const api = { records, files, writes, fetchImpl };
+    const drive = fakeDrive({ ...config, ownerId: 'ou_verified_owner', roster: {
+        appToken: config.appToken, tableId: config.tableId, url: config.documentUrl
+    } });
+    const api = { records, files, writes, fetchImpl, drive };
     async function fetchImpl(url, { method, signal, headers, body, redirect }) {
         signal.throwIfAborted();
         const { origin, pathname, searchParams } = new URL(url);
@@ -37,8 +62,28 @@ function fakeFeishu() {
         }
         assert.equal(headers.Authorization, 'Bearer test-token');
         if (api.override) {
-            const response = await api.override(endpoint, body, signal);
+            const response = await api.override(endpoint, body, signal, searchParams);
             if (response) return response;
+        }
+        const item = await api.drive.handle(url, { method, body });
+        if (item) return item;
+        if (!api.sheet && endpoint.endsWith('/metas/batch_query') &&
+            JSON.parse(body).request_docs[0].doc_token === config.appToken) {
+            return ok({ metas: [{ doc_token: config.appToken, owner_id: 'ou_verified_owner' }] });
+        }
+        if (!api.sheet && endpoint.endsWith('/' + config.appToken + '/members')) return ok({ items: [
+            { member_id: config.appId, perm: 'edit' }, { member_id: 'ou_verified_owner', perm: 'full_access' }
+        ] });
+        if (api.sheet) {
+            const { ownerId, title, values } = api.sheet;
+            if (endpoint.endsWith('/metas/batch_query')) return ok({ metas: [
+                { doc_token: JSON.parse(body).request_docs[0].doc_token, owner_id: ownerId }
+            ] });
+            if (endpoint.endsWith('/members')) return ok({ items: [
+                { member_id: config.appId, perm: 'edit' }, { member_id: ownerId, perm: 'full_access' }
+            ] });
+            if (endpoint.endsWith('/sheets/query')) return ok({ sheets: [{ sheet_id: 'feb', title, index: 0 }] });
+            if (endpoint.includes('/values/')) return ok({ valueRange: { values } });
         }
         if (endpoint === '/bitable/v1/apps/sampleBase') return ok({ app: { app_token: 'sampleBase', name: '直播间排班表' } });
         if (endpoint === '/bitable/v1/apps/sampleBase/tables') {
@@ -86,4 +131,4 @@ function fakeFeishu() {
     return api;
 }
 
-module.exports = { config, schedule, fakeFeishu };
+module.exports = { config, schedule, fakeFeishu, mockBoundRoster };

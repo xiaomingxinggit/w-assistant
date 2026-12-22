@@ -1,11 +1,13 @@
 const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { acquireLock } = require('../storage/settings');
+const { acquireLock, FeishuResourcesConflict } = require('../storage/settings');
 const { Busy } = require('./browser-operations');
 const { ReportError } = require('./qianchuan-browser/network');
 const { connectFeishu, rosterTable, verifyRosterFields } = require('./feishu-base');
-const { transferCreatedDocument } = require('./feishu-sheet');
+const { assertAppOwned, transferCreatedDocument } = require('./feishu-sheet');
+const { inspectWorkspace, createWorkspace, sealPending, verifyPending } = require('./feishu-workspace');
+const { registrationScopes } = require('./feishu-registration');
 const { save } = require('./live-archive/store');
 
 const validId = id => typeof id === 'string' && /^[\w-]{1,256}$/.test(id);
@@ -34,9 +36,9 @@ async function readState(file) {
     throw new ReportError('无法读取排班绑定，请检查飞书设置。');
 }
 
-async function identify(sync, appId, signal) {
+async function identify(sync, appId, signal, credentials) {
     let config;
-    try { config = await sync.settings.connectionConfig({}, signal); }
+    try { config = credentials ?? await sync.settings.connectionConfig({}, signal); }
     catch { throw new ReportError('无法读取本机凭证，请重新保存 App Secret。'); }
     if (config.appId !== appId || !validId(appId)) throw new ReportError(changed);
     const api = await connectFeishu(config, sync.fetchImpl, signal);
@@ -44,22 +46,37 @@ async function identify(sync, appId, signal) {
     try {
         app = (await api.request('/application/v6/applications/' + appId + '?lang=zh_cn&user_id_type=open_id')).data?.app;
     } catch (error) {
-        if (!error.rejectedByService) throw error;
-        throw new ReportError('无法核对应用所有者，请开通 application:application:self_manage 权限并发布应用。');
+        if (error.permissionDenied) error.message = '无法核对应用所有者，请开通 application:application:self_manage 权限并发布应用。';
+        throw error;
     }
     if (app?.app_id !== appId || app.owner?.type !== 2 || !/^ou_[\w-]{10,}$/.test(app.owner.owner_id)) {
         throw new ReportError('未查到应用的个人所有者，请核对飞书应用。');
     }
     const label = name => typeof name === 'string' ? name.replaceAll('\u00b7', ' ').trim().slice(0, 128) : '';
-    return { api, ownerId: app.owner.owner_id, appName: label(app.app_name) || appId, ownerName: label(app.owner.name) };
+    return { api, ownerId: app.owner.owner_id, appName: label(app.app_name) || appId, ownerName: label(app.owner.name),
+        scopes: app.scopes };
 }
 
-async function createBase(file, owner, request) {
+function checkScopes(scopes) {
+    if (!Array.isArray(scopes)) return;
+    const granted = new Set(scopes.filter(s => !s?.token_types || s.token_types.includes('tenant')).map(s => s?.scope));
+    // drive:drive 同时涵盖电子表格读写，应用信息接口成功即已具备读取自身信息的权限。
+    const missing = registrationScopes.filter(s => !granted.has(s) && s !== 'application:application:self_manage' &&
+        !(s === 'sheets:spreadsheet' && granted.has('drive:drive')));
+    if (missing.length) {
+        const error = new ReportError('请开通并发布应用权限 ' + missing.join(' '));
+        error.permissionDenied = true;
+        throw error;
+    }
+}
+
+async function createBase(file, owner, { request, sign }) {
     // 建表接口没有幂等键。只有飞书明确拒绝时才能安全地重新提交。
-    await save(file, { ...owner, creating: true });
+    await save(file, sealPending(sign, { ...owner, creating: true }));
     let app;
     try {
-        app = (await request('/bitable/v1/apps', { name: rosterTable.name, time_zone: 'Asia/Shanghai' }, false, 'POST', true)).data?.app;
+        const body = { name: rosterTable.name, time_zone: 'Asia/Shanghai', folder_token: owner.workspace.folderToken };
+        app = (await request('/bitable/v1/apps', body, false, 'POST', true)).data?.app;
     } catch (error) {
         if (!error.rejectedByService) throw new ReportError(uncertain);
         await fs.rm(file, { force: true });
@@ -67,38 +84,56 @@ async function createBase(file, owner, request) {
     }
     if (!validId(app?.app_token)) throw new ReportError(uncertain);
     const state = { ...owner, appToken: app.app_token, url: app.url, defaultTableId: app.default_table_id };
-    await save(file, state);
+    await save(file, sealPending(sign, state));
     return state;
 }
 
-async function prepareBase(file, pending, owner, { request, list }) {
-    const state = pending || await createBase(file, owner, request);
+async function prepareBase(file, owner, api, { space, pending, roster }) {
+    const { request, list, sign } = api;
+    const state = roster || (pending?.appToken ? pending : await createBase(file, owner, api));
     const { appToken, defaultTableId } = state;
     if (!validId(appToken)) throw new ReportError(uncertain);
+    if (!roster) await space.assertFile('bitable', appToken);
     const base = '/bitable/v1/apps/' + appToken;
     const app = (await request(base)).data?.app;
-    if (app?.app_token !== appToken) throw new ReportError('请核对新建的排班多维表格。');
+    if (app?.app_token !== appToken || (app.folder_token && app.folder_token !== owner.workspace.folderToken)) {
+        throw new ReportError('请核对小助手同步文件夹中的排班多维表格。');
+    }
     const documentUrl = app.url || state.url;
     const tables = await list(base + '/tables');
-    if (!state.tableId) {
-        const found = tables.filter(t => t.name === rosterTable.name && t.table_id !== defaultTableId);
-        if (found.length > 1) throw new ReportError('发现多个排班子表，请核对后重试。');
-        state.tableId = found[0]?.table_id || (await request(base + '/tables', { table: rosterTable })).data?.table_id;
+    if (state.tableId) {
+        if (!tables.some(t => t.table_id === state.tableId)) throw new ReportError('未找到原排班子表，已暂停同步。');
+    } else {
+        await assertAppOwned(request, 'bitable', appToken, owner);
+        if (tables.some(t => t.name === rosterTable.name && t.table_id !== defaultTableId)) {
+            throw new ReportError('发现未登记的排班子表，已停止创建。');
+        }
+        state.tableId = (await request(base + '/tables', { table: rosterTable })).data?.table_id;
         if (!validId(state.tableId) || state.tableId === defaultTableId) throw new ReportError('未取得新建排班子表的标识。');
-        await save(file, state);
+        await save(file, sealPending(sign, state));
     }
     const resource = { id: randomUUID(), appToken, tableId: state.tableId, documentUrl };
     const dest = target({ ...owner, hasAppSecret: true }, resource);
-    if (!dest || state.tableId === defaultTableId) throw new ReportError('请核对新建的排班表链接。');
+    if (!dest || state.tableId === defaultTableId) throw new ReportError('请核对排班表链接。');
     verifyRosterFields(await list(base + '/tables/' + state.tableId + '/fields'));
-    if (validId(defaultTableId) && tables.some(t => t.table_id === defaultTableId)) {
-        const initial = base + '/tables/' + defaultTableId;
-        const rows = await list(initial + '/records');
-        if (rows.every(row => row.fields && Object.values(row.fields).every(v => v == null || v === ''))) {
-            await request(initial, undefined, false, 'DELETE');
+    if (!roster && !state.prepared) {
+        if (validId(defaultTableId) && tables.some(t => t.table_id === defaultTableId)) {
+            await assertAppOwned(request, 'bitable', appToken, owner);
+            const initial = base + '/tables/' + defaultTableId;
+            const rows = await list(initial + '/records');
+            if (rows.every(row => row.fields && Object.values(row.fields).every(v => v == null || v === ''))) {
+                await request(initial, undefined, false, 'DELETE');
+            }
         }
+        await save(file, sealPending(sign, { ...state, prepared: true }));
     }
-    await transferCreatedDocument(request, 'bitable', appToken, owner, true);
+    await transferCreatedDocument(request, 'bitable', appToken, owner, !roster);
+    if (!roster) {
+        await space.saveRoster({ appToken, tableId: state.tableId, url: dest.url.split('?')[0] });
+    } else {
+        const sheet = await space.getSheet();
+        if (sheet) await transferCreatedDocument(request, 'sheet', sheet.sheetToken, owner, false);
+    }
     return { resource: { ...resource, documentUrl: dest.url }, key: dest.key };
 }
 
@@ -114,10 +149,31 @@ class FeishuSetup {
         if (pending?.creating) throw new ReportError(uncertain);
         if (pending && pending.appId !== settings.appId) throw new ReportError(conflict);
         const binding = await readState(this.sync.binding);
-        if (binding && (!pending || pending.ownerId !== binding.ownerId || binding.appId !== settings.appId ||
-            target(settings, { ...pending, documentUrl: pending.url })?.key !== binding.key)) throw new ReportError(conflict);
-        if (settings.resources.some(r => r.id === 'ai-data-roster') || await readState(this.sync.file)) throw new ReportError(conflict);
-        return pending;
+        if (binding && (binding.appId !== settings.appId || (pending && (pending.ownerId !== binding.ownerId ||
+            target(settings, { ...pending, documentUrl: pending.url })?.key !== binding.key)))) throw new ReportError(conflict);
+        const last = await readState(this.sync.file);
+        if (last && last.key !== binding?.key) throw new ReportError(conflict);
+        return { pending, binding };
+    }
+
+    async inspect(appId, { api, ownerId, scopes }, { pending, binding }) {
+        checkScopes(scopes);
+        if (pending && (pending.ownerId !== ownerId || !verifyPending(api.sign, pending))) throw new ReportError(changed);
+        const owner = { appId, ownerId, version: 2 };
+        const space = await inspectWorkspace(api, owner, pending);
+        if (pending && !pending.initializing && !space) throw new ReportError(conflict);
+        if (space && pending && space.workspace.folderToken !== pending.workspace?.folderToken) throw new ReportError(conflict);
+        const roster = await space?.getRoster(pending?.appToken);
+        if (binding) {
+            const dest = roster && target({ appId, hasAppSecret: true }, { ...roster, documentUrl: roster.url });
+            if (!dest || binding.key !== dest.key || binding.ownerId !== ownerId || binding.baseToken !== roster.appToken ||
+                binding.workspace?.folderToken !== space.workspace.folderToken) throw new ReportError(conflict);
+        }
+        if (roster && pending?.appToken && (pending.appToken !== roster.appToken || pending.tableId !== roster.tableId)) {
+            throw new ReportError(conflict);
+        }
+        const selection = [space?.workspace.folderToken, roster?.appToken, roster?.tableId, pending?.proof].join('/');
+        return { owner, space, roster, pending, selection, restore: Boolean(roster), resume: Boolean(pending && !roster) };
     }
 
     async run(body) {
@@ -132,40 +188,56 @@ class FeishuSetup {
         const { sync } = this;
         if (sync.closed || sync.operation) throw new Busy('请等待当前同步结束。');
         return sync.browser.run(new AbortController(), async signal => {
-            if (!confirm) {
-                if (await sync.destination()) return { configured: true };
-                const settings = await sync.settings.read();
-                const pending = await this.state(settings);
-                const { appId } = settings;
-                const { appName, ownerId, ownerName } = await identify(sync, appId, signal);
-                if (pending && pending.ownerId !== ownerId) throw new ReportError(changed);
-                const ticket = randomUUID();
-                this.offer = { appId, ownerId, ticket, expires: Date.now() + 5 * 60000 };
-                return { appName, ownerId, ownerName, ticket, resume: Boolean(pending) };
-            }
-            const lock = sync.file + '.lock';
-            try { await acquireLock(lock); }
-            catch { throw new Busy('另一窗口正在同步排班，请稍后重试。'); }
-            try {
-                await sync.settings.patch({ resources: async settings => {
-                    if (settings.appId !== offer.appId) throw new ReportError(changed);
-                    if (await sync.destination()) throw new Busy('排班表已绑定，请重新打开设置。');
-                    const pending = await this.state(settings);
-                    const { appId } = settings;
-                    const { api, ownerId } = await identify(sync, appId, signal);
-                    if (ownerId !== offer.ownerId || (pending && pending.ownerId !== ownerId)) throw new ReportError(changed);
-                    const owner = { appId, ownerId };
-                    const { resource, key } = await prepareBase(this.file, pending, owner, api);
-                    await save(sync.binding, { ...owner, key, baseToken: resource.appToken });
-                    return [...settings.resources, resource];
-                } });
-                await fs.rm(this.file, { force: true });
-                return { configured: true };
-            } finally {
-                await fs.rm(lock, { force: true });
-            }
+            if (confirm) return this.create(offer, signal);
+            if (await sync.destination()) return { configured: true };
+            const { revision, pending: registration } = await sync.settings.registration();
+            if (registration) throw new Busy('请先继续或解除扫码连接。');
+            const settings = await sync.settings.read();
+            const local = await this.state(settings);
+            const { appId } = settings;
+            const identity = await identify(sync, appId, signal);
+            const { appName, ownerId, ownerName } = identity;
+            const { selection, resume, restore } = await this.inspect(appId, identity, local);
+            const ticket = randomUUID();
+            this.offer = { appId, ownerId, ticket, revision, selection, expires: Date.now() + 5 * 60000 };
+            return { appName, ownerId, ownerName, ticket, resume, restore };
         });
+    }
+
+    async create(offer, signal, credentials) {
+        const { sync } = this;
+        const lock = sync.file + '.lock';
+        try { await acquireLock(lock); }
+        catch { throw new Busy('另一窗口正在同步排班，请稍后重试。'); }
+        try {
+            const changes = credentials ? { appId: credentials.appId } : {};
+            await sync.settings.patch({ ...changes, resources: async current => {
+                const settings = credentials ? { ...current, appId: credentials.appId, hasAppSecret: true } : current;
+                if (settings.appId !== offer.appId) throw new ReportError(changed);
+                if (await sync.destination()) throw new Busy('排班表已绑定，请重新打开设置。');
+                const local = await this.state(settings);
+                const { appId } = settings;
+                const identity = await identify(sync, appId, signal, credentials);
+                const { api, ownerId } = identity;
+                if (ownerId !== offer.ownerId) throw new ReportError(changed);
+                const plan = await this.inspect(appId, identity, local);
+                if (plan.selection !== offer.selection) throw new ReportError('飞书同步区已变化，请重新确认。');
+                plan.space ??= await createWorkspace(api, plan.owner, plan.pending, data => save(this.file, data));
+                const owner = { ...plan.owner, workspace: plan.space.workspace };
+                const { resource, key } = await prepareBase(this.file, owner, api, plan);
+                if (!local.binding) await save(sync.binding, { ...owner, key, baseToken: resource.appToken });
+                if (current.resources.some(item => target(settings, item)?.key === key)) return current.resources;
+                return [...current.resources, resource];
+            } }, { revision: offer.revision, connection: credentials ? 'activate' : undefined });
+            await fs.rm(this.file, { force: true });
+            return { configured: true };
+        } catch (error) {
+            if (error instanceof FeishuResourcesConflict) throw new ReportError(changed);
+            throw error;
+        } finally {
+            await fs.rm(lock, { force: true });
+        }
     }
 }
 
-module.exports = { FeishuSetup, target, readState };
+module.exports = { FeishuSetup, target, readState, identify };

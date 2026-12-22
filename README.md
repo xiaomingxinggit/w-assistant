@@ -73,6 +73,8 @@ node backend/src/index.js
 3. 在「乘方商品」点击「自动采集」，直接启动三店商品统计，依次采集推商品素材、关联商品和乘方计划。默认归档日为北京时间当天，采集截至当天的近 3 天，仅八大人群，并发数 10。
 4. 在「业绩汇总」选择「汇总全直播间」或「汇总分直播间」，点击「自动采集」。Windows 桌面版和本机 Web 版会先在钉钉搜索、刷新并下载《全新直播间排班表.xlsx》，校验后自动带入排班表，再采集三店从北京时间本月 1 日至今天的千川直播小时明细。「兼职计费」可沿用排班表，也可单独上传。
 
+自动下载会调整钉钉窗口大小，在「文档」分类中优先通过 Windows 辅助功能接口（MSAA）定位文件，必要时使用简体中文 OCR。遇到多份同名排班、窗口切换或控件被遮挡，助手会停止。下载完成后，只有确认是本次新打开的排班标签才会关闭，原来的文档保留。若提示「请点击钉钉主窗口」，点击主窗口后松开鼠标即可。
+
 如果钉钉同步失败，任务会暂停并保留上次的本地副本。可在「排班表」处选择或拖入 Excel，选择含采集区间内主播班次的工作表，再点「继续」直接采集千川。手动文件仅用于当前窗口，不覆盖本地副本。未上传新表时，点「继续」重试钉钉。千川采集中途暂停后，继续时会沿用已完成的排班步骤。
 
 点击「自动采集」右侧的箭头可在当前页面展开选项。商品统计可调整归档日、采集区间、人群范围和并发数，或导出归档 JSON。直播业绩可按月或自选 1 至 32 天，历史月份包含次月 1 日，可按店铺导出 CSV。保持选项展开时点击「自动采集」使用当前参数，收起后恢复默认值。
@@ -152,20 +154,34 @@ npm start
 
 ### 7. 飞书同步与设置
 
-#### 新电脑首次使用
+#### 扫码连接
 
-从 [Windows x64 正式版](https://github.com/xiaomingxinggit/w-assistant/releases/latest) 选择安装版或免安装版发给同事。每个人用自己的 Windows 用户、钉钉账号和飞书自建应用，不要复制他人的设置目录、排班副本或 Chrome 登录资料。已显示「已绑定」的用户可直接继续同步。
+安装版和免安装版共用当前 Windows 用户的设置。每人使用自己的 Windows 用户、钉钉账号和飞书应用，不要复制他人的设置目录、排班副本或 Chrome 登录资料。
 
 1. 登录电脑版钉钉，确认能搜索并下载《全新直播间排班表.xlsx》。Windows 需要简体中文 OCR。自动下载期间保持桌面解锁，暂时不要操作鼠标键盘。
-2. 在[飞书开放平台](https://open.feishu.cn/app)准备本人为所有者的企业自建应用，开通下表所需的应用身份权限并发布生效。如需审批，请联系本企业管理员。不要把 App Secret 发给其他人。
-3. 打开「系统设置 → 飞书」，输入自己的 App ID 和 App Secret，点「保存」，再点「初始化同步」。核对应用名和所有者 Open ID。确认是自己的应用后点「确认创建」。软件会创建「直播间排班表」多维表格并转交给该所有者，应用保留编辑权限。无需手动建列或粘贴链接。
-4. 打开「飞书同步 → 排班表」，点「立即同步」。首次成功同步会生成同名的原版电子表格。当天改班后再点一次即可获取新版。首次同步某店的直播大屏时才会为该店建表，需要在本机专用 Chrome 登录对应店铺。
+2. 打开「系统设置 → 飞书」，点「扫码连接飞书」。用中国大陆版飞书扫码。首次使用时新建应用，重装或换电脑时选原来的小助手应用。二维码在本机生成，请勿转发。
+3. 核对应用和所有者。首次连接点「确认创建」，助手会在[应用云空间](https://open.feishu.cn/document/server-docs/docs/docs-overview)根目录创建「小助手同步」文件夹，向本人共享阅读权限。文件夹里的多维表格和电子表格转交给本人，应用保留编辑权限。点「打开同步文件夹」可直接访问。Windows 使用当前用户的 DPAPI 保护凭证。
+4. 打开「飞书同步 → 排班表」，点「立即同步」。首次同步会生成「直播间排班表」原版电子表格。当天改班后再点一次即可获取新版。首次同步某店的直播大屏时需要在本机专用 Chrome 登录对应店铺。
+
+**重装后恢复**。选择原应用，核对所有者，点「确认恢复」。已有排班多维表格和原版电子表格将继续使用，各店直播大屏在下次同步该店时恢复。只丢了本机凭证时可直接点「扫码恢复」。如果预期恢复却看到「确认创建」，请取消并核对所选应用。新应用拥有独立的云空间，无法找回其他应用的文件。
+
+助手仅同步已登记的文件、子表和工作表。同名文件、快捷方式和手动粘贴的链接不会成为同步目标。请保留专用文件夹和云端登记文件。移动原表、转交给其他人、替换工作表或重置 App Secret 都可能导致校验失败，此时助手停止写入。
+
+扫码按[飞书一键创建应用流程](https://github.com/larksuite/node-sdk/blob/main/README.zh.md#一键创建应用)申请应用身份权限，不申请收发消息。权限预填可能受平台开放范围和组织政策影响。出现「等待管理员审批」时可点「查看权限」，按下表补齐并发布，审批通过后点「已审批，继续」。关闭窗口后点「继续连接」可复用本机暂存的应用。扫码后暂存的凭证在确认建表前不会替换手动配置。
+
+**从未使用专用文件夹的旧版升级**时，首次使用飞书功能会清除本机旧排班、各店直播大屏的同步绑定和对应的任务续传记录。飞书云端文档、下载的排班原件、手动保存的应用凭证和其他链接保留。请重新扫码或使用手动配置初始化。旧版未登记的表格原地保留，助手不会接管或搬动这些表格。
+
+要更换账号或放弃暂存的应用，请在「系统设置 → 飞书」点「解除绑定」，再点「确认解除」。这只移除本机关联和扫码保存的凭证，不删除飞书应用或云端文件。
+
+#### 手动配置
+
+在[飞书开放平台](https://open.feishu.cn/app)准备本人为所有者的企业自建应用。授予下表所需的应用身份权限并发布生效。打开「系统设置 → 飞书 → 手动配置」，填写 App ID 和 App Secret，点「保存 → 初始化同步」。核对个人所有者后确认创建或恢复。不要把 App Secret 发给其他人。
 
 | 用途 | 可用权限组合 |
 | --- | --- |
 | [核对应用所有者](https://open.feishu.cn/document/server-docs/application-v6/application/get) | `application:application:self_manage` |
 | [创建多维表格](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app/create)和[配置子表](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table/create) | `bitable:app` |
-| [导入 Excel](https://open.feishu.cn/document/server-docs/docs/drive-v1/import_task/create)、[读取文件元数据](https://open.feishu.cn/document/server-docs/docs/drive-v1/file/batch_query)、[更新电子表格](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/write-data-to-a-single-range)和[转交文档](https://open.feishu.cn/document/server-docs/docs/permission/permission-member/transfer_owner) | `drive:drive` 可覆盖这些操作。使用细分授权时需覆盖导入、元数据、电子表格读写、素材和文档权限管理 |
+| [创建同步文件夹](https://open.feishu.cn/document/server-docs/docs/drive-v1/folder/create_folder)、[核对目录](https://open.feishu.cn/document/server-docs/docs/drive-v1/folder/list)、[导入 Excel](https://open.feishu.cn/document/server-docs/docs/drive-v1/import_task/create)、读写登记、电子表格和[转交文档](https://open.feishu.cn/document/server-docs/docs/permission/permission-member/transfer_owner) | `drive:drive`，扫码也申请 `sheets:spreadsheet` |
 
 同一 Windows 账号的桌面版和 Web 版共用飞书绑定。用 `Win + R` 打开下列 Windows 路径，系统会自动替换当前用户目录。无需设置发送者的盘符。
 
@@ -184,11 +200,11 @@ npm start
 
 普通改班沿用电子表格链接。遇到新增月份或版式变化需要重新导入时，保留旧文档，核对新表后更新入口。新文档转交给已绑定的个人账号，应用保留编辑权限。飞书中的修改不会回写钉钉。原表和飞书转换效果有差异时以 Excel 附件为准。
 
-如需管理其他文档，点击总控右上角的「系统设置」或按 `Ctrl+,`，在「飞书 → 文档与多维表格」点击「添加链接」并粘贴资源链接。每个链接都有独立的 App Token 和 Table ID，粘贴多维表格直链时会自动带入，也可在该项的高级设置中修改。
+如需管理其他文档，点击总控右上角的「系统设置」或按 `Ctrl+,`，在「飞书 → 手动配置 → 文档与多维表格」点击「添加链接」并粘贴资源链接。每个链接都有独立的 App Token 和 Table ID，粘贴多维表格直链时会自动带入，也可在该项的高级设置中修改。
 
-填齐应用凭证和多维表格链接后，总控会自动测试该表的读取权限。点击相应链接的「测试连接」可立即重试。添加、修改或移除链接后点击「保存」，下次打开时会按原顺序显示。升级前保存的链接会出现在第一项，已有密钥可继续使用。
+填齐应用凭证和多维表格链接后，总控会自动测试该表的读取权限。点击相应链接的「测试连接」可立即重试。添加、修改或移除链接后点击「保存」，下次打开时会按原顺序显示。
 
-普通链接不会自动接收排班。排班多维表格和电子表格可以同名，修改多维表格标题不影响原绑定。已绑定的链接被移除后，可用原应用重新添加同一个子表的直链恢复。
+普通链接不会自动接收排班。排班多维表格和电子表格可以同名，修改多维表格标题不影响绑定。仅移除手动配置里的链接时，可用原应用重新添加同一个子表的直链恢复。解除绑定后，重新粘贴旧链接不会恢复自动同步。
 
 App ID 和 App Secret 可在飞书开放平台的「凭证与基础信息」中找到。已保存的密钥支持更换或清除。[飞书应用凭证说明](https://open.feishu.cn/document/server-docs/api-call-guide/calling-process/get-access-token?lang=zh-CN)
 
@@ -214,7 +230,7 @@ node --test frontend/tests/*.test.js backend/tests/*.test.js
 node --test backend/tests/collection_status.e2e.js backend/tests/qianchuan_script_sync.e2e.js backend/tests/qianchuan_log.e2e.js backend/tests/industry_flow.e2e.js backend/tests/notice_overlays.e2e.js
 node --test backend/tests/automation_pointer.e2e.js
 node --test backend/tests/dingtalk_roster.e2e.js
-node --test backend/tests/feishu_sync.e2e.js backend/tests/live_archive.e2e.js
+node --test backend/tests/feishu_connect.e2e.js backend/tests/feishu_setup.e2e.js backend/tests/feishu_sync.e2e.js backend/tests/live_archive.e2e.js
 node --test backend/tests/browser_setup.e2e.js backend/tests/live_shop_settings.e2e.js backend/tests/live_compass.e2e.js backend/tests/managed_chrome.e2e.js backend/tests/live_chrome.e2e.js backend/tests/live_preview.e2e.js
 node --test backend/tests/transcription_audio.e2e.js backend/tests/transcription.e2e.js backend/tests/transcription_asr.e2e.js
 ```

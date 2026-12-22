@@ -82,9 +82,10 @@ function storedResources(settings) {
     return resources;
 }
 
-function view(settings) {
+function view(settings, includeRevision = false) {
     const resources = storedResources(settings);
     return {
+        ...(includeRevision ? { bindingRevision: settings.revision ?? '' } : {}),
         appId: typeof settings.appId === 'string' ? settings.appId : '',
         hasAppSecret: typeof settings.secret?.value === 'string' && Boolean(settings.secret.value),
         ...resourceFields(resources[0]),
@@ -164,8 +165,16 @@ class FeishuSettings {
         return settings;
     }
 
-    async read() {
-        return view(await this.#read());
+    async read(includeRevision = false) {
+        return view(await this.#read(), includeRevision);
+    }
+
+    async registration(signal) {
+        const { revision = '', registration } = await this.#read();
+        if (!registration) return { revision };
+        const { appId, openId, secret } = registration;
+        const appSecret = signal ? await readSecret(secret, signal) : undefined;
+        return { revision, pending: { appId, openId, appSecret } };
     }
 
     async connectionConfig(draft, signal) {
@@ -173,12 +182,20 @@ class FeishuSettings {
         const { appId, resources } = view(stored);
         const first = resourceFields(resources[0]);
         const differentTarget = ['documentUrl', 'appToken'].some(key => key in draft && draft[key] !== first[key]);
-        const appSecret = draft.appSecret ?? await readSecret(stored.secret, signal);
+        const differentApp = stored.secret?.registeredFor && (draft.appId ?? appId) !== stored.secret.registeredFor;
+        const appSecret = draft.appSecret ?? (differentApp ? '' : await readSecret(stored.secret, signal));
         return { appId, ...(differentTarget ? {} : first), ...draft, appSecret };
     }
 
-    async patch(changes) {
-        if (!Object.keys(changes).length) return this.read();
+    async stageRegistration(credentials, revision) {
+        const { appId, openId, appSecret } = credentials;
+        const staged = { appId, openId, secret: await protectSecret(appSecret) };
+        const next = await this.patch({}, { revision, staged, includeRevision: true });
+        return next.bindingRevision;
+    }
+
+    async patch(changes, { revision, staged, connection, includeRevision = false } = {}) {
+        if (!Object.keys(changes).length && !staged && !connection) return this.read(includeRevision);
         const { appSecret, resources, expectedResources, ...metadata } = changes;
         const secret = appSecret ? await protectSecret(appSecret) : null;
         await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -191,6 +208,10 @@ class FeishuSettings {
         const temporary = path.join(this.directory, `.feishu-${randomUUID()}.tmp`);
         try {
             const stored = await this.#read();
+            if ((revision !== undefined && revision !== (stored.revision ?? '')) ||
+                (connection === 'activate' && (!stored.registration?.secret?.value || stored.registration.appId !== metadata.appId))) {
+                throw new FeishuResourcesConflict('飞书设置已变更，请重新连接。');
+            }
             const current = storedResources(stored);
             if (expectedResources && !isDeepStrictEqual(current, expectedResources)) {
                 throw new FeishuResourcesConflict('链接已在其他窗口更新，请重新打开设置后再保存。');
@@ -202,12 +223,22 @@ class FeishuSettings {
                 next = current.slice(1);
                 if (Object.values(first).some(Boolean)) next.unshift({ id: current[0]?.id ?? 'legacy', ...first });
             }
-            const settings = { ...stored, ...metadata, resources: next, ...resourceFields(next[0]) };
-            if (secret) settings.secret = secret;
-            else if (appSecret === '') delete settings.secret;
+            const settings = { ...stored, ...metadata, revision: randomUUID(), resources: next, ...resourceFields(next[0]) };
+            if (staged) settings.registration = staged;
+            else if (connection) delete settings.registration;
+            if (connection === 'activate') {
+                settings.secret = { ...stored.registration.secret, registeredFor: settings.appId };
+            } else if (secret) {
+                settings.secret = secret;
+            } else if (connection === 'disconnect' && settings.secret?.registeredFor) {
+                if (settings.secret.registeredFor === settings.appId) settings.appId = '';
+                delete settings.secret;
+            } else if (appSecret === '' || (settings.secret?.registeredFor && settings.secret.registeredFor !== settings.appId)) {
+                delete settings.secret;
+            }
             await fs.writeFile(temporary, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
             await fs.rename(temporary, this.file);
-            return view(settings);
+            return view(settings, includeRevision);
         } finally {
             try { await fs.rm(temporary, { force: true }); }
             finally { await fs.rm(this.lock, { force: true }); }

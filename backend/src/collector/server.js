@@ -47,6 +47,8 @@ const dashboardAssetTypes = new Map([
     ['/live-transcription.js', 'text/javascript'],
     ['/settings.css', 'text/css'],
     ['/settings.js', 'text/javascript'],
+    ['/feishu-connect.css', 'text/css'],
+    ['/feishu-connect.js', 'text/javascript'],
     ['/feishu-sync.css', 'text/css'],
     ['/feishu-grid.js', 'text/javascript'],
     ['/feishu-sync.js', 'text/javascript'],
@@ -107,7 +109,7 @@ class CollectorServer {
                 ? { downloadRoster: require('./dingtalk-download').downloadRoster } : drivers;
             this.feishuSync = new FeishuSync({
                 settings: this.settings, browser: this.browser, dataDir: this.store.dataDir,
-                download: collectors.downloadRoster, fetchImpl: options.feishuFetch
+                download: collectors.downloadRoster, fetchImpl: options.feishuFetch, registerFeishuApp: options.registerFeishuApp
             });
             this.collection = new CollectionTasks(this.store, this.browser, {
                 ...collectors, onRoster: roster => this.feishuSync.fromPerformance(roster)
@@ -247,7 +249,7 @@ class CollectorServer {
     reserveUpdate() {
         const monitoring = Array.from(this.liveMonitor?.runs.values() || []).some(run => run.state !== 'error');
         const transcribing = Array.from(this.transcription?.entries.values() || []).some(entry => entry.task);
-        if (this.releaseUpdate || this.pendingChanges || this.browser?.operation || this.feishuSync?.operation ||
+        if (this.releaseUpdate || this.pendingChanges || this.browser?.operation || this.feishuSync?.operation || this.feishuSync?.connect.busy ||
             this.liveArchive?.operation || this.transcription?.model.pending || monitoring || transcribing ||
             this.scriptCommands.hasActiveWork()) {
             throw Object.assign(new Error('任务正在运行，请稍后更新'), { code: 'UPDATE_BUSY' });
@@ -295,7 +297,7 @@ class CollectorServer {
             return handleCommandRequest(req, res, pathname, this.scriptCommands, this.transcription);
         }
         if (pathname === '/api/settings/feishu' || pathname === '/api/settings/feishu/test') {
-            return handleFeishuSettings(req, res, this.settings, pathname, this.feishuFetch);
+            return handleFeishuSettings(req, res, this.settings, pathname, this.feishuFetch, this.feishuSync);
         }
         if (pathname === '/api/qianchuan/snapshots') {
             return handleQianchuanRequest(req, res, url, this.store.qianchuan,

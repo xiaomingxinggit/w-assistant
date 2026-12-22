@@ -1,11 +1,54 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { config, schedule, fakeFeishu } = require('./feishu-fixture');
 const { syncFeishuRoster } = require('../src/collector/feishu-base');
 
-function sync(api, roster, options = {}) {
-    return syncFeishuRoster({ config, roster, fetchImpl: api.fetchImpl, ...options });
+function bindingFor(api, { appId, appToken, tableId } = config) {
+    const key = createHash('sha256').update([appId, appToken, tableId].join('/')).digest('hex');
+    return { version: 2, appId, ownerId: 'ou_verified_owner', key, baseToken: appToken, workspace: api.drive.workspace };
 }
+
+function sync(api, roster) {
+    return syncFeishuRoster({ config, roster, binding: bindingFor(api), fetchImpl: api.fetchImpl });
+}
+
+test('只有应用凭据和表格地址不能同步排班', async () => {
+    const api = fakeFeishu();
+    await assert.rejects(syncFeishuRoster({ config, roster: schedule(), fetchImpl: api.fetchImpl }), /绑定/);
+    assert.deepEqual(api.writes, []);
+    assert.equal(api.files.size, 0);
+});
+
+test('排班同步先核对已登记的应用、目录和子表，再访问多维表格', async () => {
+    const roster = schedule();
+    for (const changes of [{ appToken: 'otherBase' }, { tableId: 'otherTable' }, { key: 'foreign' },
+        { workspace: null }, { moved: true }]) {
+        const api = fakeFeishu();
+        const target = { ...config, ...changes };
+        if (changes.moved) api.drive.files.delete(config.appToken);
+        const sheet = { ...bindingFor(api, target), ...changes };
+        const reads = [];
+        api.override = endpoint => {
+            if (endpoint.startsWith('/bitable/') || endpoint.endsWith('/metas/batch_query')) reads.push(endpoint);
+        };
+        await assert.rejects(syncFeishuRoster({ config: target, roster, fetchImpl: api.fetchImpl, sheet, saveSheet: assert.fail }),
+            /绑定|目录|文件夹|移|核对|排班/);
+        assert.deepEqual(reads, []);
+        assert.deepEqual(api.writes, []);
+        assert.deepEqual(api.drive.writes, []);
+    }
+});
+
+test('多维表格移出目录时停止下一批写入，不上传原件', async () => {
+    const api = fakeFeishu();
+    api.override = path => {
+        if (path.endsWith('/batch_create')) api.drive.files.get(config.appToken).parent_token = api.drive.root;
+    };
+    await assert.rejects(sync(api, schedule('小东', 501)), /文件夹|目录|移动/);
+    assert.deepEqual(api.writes, [['create', 500]]);
+    assert.equal(api.files.size, 0);
+});
 
 test('分批写入并逐页校验，重复同步不再上传或写入，更新保留人工记录和备注', async () => {
     const api = fakeFeishu();
@@ -58,7 +101,7 @@ test('批次中断后重新对账，无重复班次，原件读取不一致时�
     api.override = path => path.endsWith('batch_create') && ++batch === 2 && Response.json({ code: 1254103 });
     await assert.rejects(sync(api, roster), /上限/);
     assert.ok(api.records.size > 0);
-    api.override = path => path.endsWith('/download') && new Response('damaged');
+    api.override = path => path.startsWith('/drive/v1/medias/') && path.endsWith('/download') && new Response('damaged');
     await assert.rejects(sync(api, roster), /原件|附件/);
     api.override = null;
     await sync(api, roster);

@@ -37,10 +37,12 @@ test('直播大屏选择日期与三店，显示验证和跨页悬浮进度，�
     });
     server.settings.read = async () => ({ appId, hasAppSecret: true, resources: [] });
     const { port } = await new Promise((resolve, reject) => server.start((err, info) => err ? reject(err) : resolve(info)));
-    await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'), JSON.stringify({ appId, ownerId: 'ou_fakeuser123456' }));
+    const owner = { appId, ownerId: 'ou_fakeuser123456',
+        workspace: { folderToken: 'archive', folderUrl: 'https://demo.feishu.cn/drive/folder/archive' } };
+    await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'), JSON.stringify({ version: 2, ...owner }));
     await fs.mkdir(path.join(directory, 'live-archive'), { recursive: true });
     for (const name of shops) await fs.writeFile(path.join(directory, 'live-archive', name + '.json'), JSON.stringify({
-        shop: name, ready: true, appId, appToken: 'fake', url: 'https://demo.feishu.cn/base/fake', tables: { data: 'dat', product: 'pro' }
+        shop: name, ready: true, ...owner, appToken: 'fake', url: 'https://demo.feishu.cn/base/fake', tables: { data: 'dat', product: 'pro' }
     }));
     browser = await chromium.launch({ channel: 'chrome', headless: true,
         args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-background-networking'] });

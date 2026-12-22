@@ -117,6 +117,8 @@ node --test backend/tests/*.test.js
 
 Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/ReadRoster.cs) 编译的下载组件，再连接千川。组件改编自 PushCenter，见[许可文件](native/LICENSE-PushCenter.txt)。它只操作电脑版钉钉的搜索、文档预览和另存为。需要简体中文 OCR，文档下载应弹出「另存为」。前台窗口切换、同名文档不唯一或文件名不符时停止操作。
 
+「飞书同步 → 排班表」也使用同一组件。助手按屏幕缩放调整布局，以 Windows 事件唤醒窗口检查。文档定位优先使用 MSAA，辅助功能接口不足时在受限的搜索区域使用 OCR。点击前复核窗口、指针和目标，下载后校验工作簿并尝试关闭本次新增的排班标签。取消时先通知原生助手恢复窗口。
+
 本次下载在 `%TEMP%\w-assistant\roster` 使用唯一文件名。工作簿不超过 24 MB，且能识别目标店铺在采集区间内的主播班次，才会替换数据目录下的 `全新直播间排班表.xlsx`。补采历史月份时使用本次区间的小时明细，次月首日只用于匹配跨夜班。排班月份倒退，或同月新旧工作簿均有修改时间且新文件时间更早时，保留旧表。缺少修改时间时无法据此判断同月版本先后。
 
 同源总控通过 `GET /api/qianchuan/collection/schedule` 读取原件。同步暂停时，在业绩汇总区导入有效的 `.xlsx` 或 `.xls` 后点击「继续」，只向本机提交任务编号和 `manualRoster: true`。手选文件在当前窗口解析，刷新后需重新选择。直接继续则重试钉钉。非 Windows 环境保留原来的千川采集和手动导入。
@@ -161,17 +163,21 @@ Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/R
 
 ### 飞书排班
 
-独立同步和千川业绩采集共用 [FeishuSync](src/collector/feishu-sync.js)。按[新电脑首次使用](../README.md#新电脑首次使用)配置独立账号。只有专门绑定的排班子表接收排班。旧部署的 `ai-data-roster` 资源继续兼容。当前用户设置目录下的 `feishu-roster-sheet.json` 保存应用、目标摘要、已确认的接收人 Open ID 和电子表格绑定。目标摘要为 `SHA-256([appId, appToken, tableId].join('/'))`。表格改名不影响原绑定。应用和子表相同时可恢复重新添加的直链。禁止在源码、安装包或日志中写入真实绑定和凭证。
+独立同步和千川业绩采集共用 [FeishuSync](src/collector/feishu-sync.js)。按[扫码连接](../README.md#扫码连接)或[手动配置](../README.md#手动配置)设置个人账号。当前用户设置目录下的 `feishu-roster-sheet.json` 保存应用、目标摘要、已确认的接收人 Open ID 和电子表格绑定。目标摘要为 `SHA-256([appId, appToken, tableId].join('/'))`。禁止在源码、安装包或日志中写入真实绑定和凭证。
 
-本机同源接口 `POST /api/feishu/sync/setup` 收到空对象时只核对已保存的应用和所有者。确认时只接受核对后返回的单次 `ticket`，五分钟内有效。后台重新核对所有者并持有排班与设置锁，在 `feishu-roster-setup.json` 暂存建表进度。完成字段、转交和权限检查后才保存专用链接。转交失败可在修复权限后重新核对并继续。若建表结果不确定，先核查飞书应用云盘，避免重复创建。初始化不触发钉钉、千川或三店采集。
+同源接口 `POST /api/feishu/sync/connect` 接受 `start`、`status`、`cancel`、`retry`、`confirm` 和 `disconnect` 操作。注册请求只发往飞书账号服务，由本机生成二维码、轮询授权并核对所有者。扫码可选择原应用，仅缺少凭证时通过 `clientID` 预选已有绑定的应用。授权后暂存的应用可跨重启继续审批。确认时再次校验所有者、权限和候选绑定，完成绑定后才启用凭证。手动修改设置和解除连接均校验本机设置版本。
 
-新建绑定保留多维表格标识，后续同步在上传前只读核对所有者和应用权限。发现所有者改变时停止，不主动夺回所有权。旧单表部署仅在没有冲突历史、也没有丢失应有的原版表绑定时继续工作。
+本机同源接口 `POST /api/feishu/sync/setup` 收到空对象时只读核对已保存的应用、所有者、权限和同步区。扫码和手动配置预览均返回 `restore`、`resume`。手动确认只接受核对后返回的单次 `ticket`，五分钟内有效。后台重新核对并持有排班与设置锁，在 `feishu-roster-setup.json` 暂存建表进度。转交失败可在修复权限后重新核对并继续。若建表或导入结果不确定，停止重复提交。初始化不触发钉钉、千川或三店采集。
+
+[FeishuWorkspace](src/collector/feishu-workspace.js) 使用应用身份在云空间根目录创建「小助手同步」，仅向已核对的本人共享文件夹阅读权限。多维表格指定 `folder_token`，Excel 导入指定 `point.mount_key`，转交文档时设置 `stay_put=true` 并复查实际目录。应用在未共享的根目录为同步区、排班、每家店及各版电子表格分别上传小型 JSON 登记。登记包含应用、所有者、根目录、文件夹、目标文件和子表或工作表 ID 等校验信息。每次新建文件才写登记，使用 App Secret 计算 HMAC-SHA256。登记中没有应用密钥、工作簿或班次数据。更换密钥会使已有签名失效。
+
+本机第 2 版绑定需包含 `workspace`。恢复和后续同步只认已验签的登记文件及其指向的文件标识。每批写入前重查目录、登记文件和文档所有者。首次访问时移除没有专用目录的旧版排班和直播大屏本机关联、续传记录及旧专用资源 `ai-data-roster`。普通链接、手动凭证、本地原件和飞书云端文档保留。解除绑定后仅粘贴链接不会重新启用同步。
 
 在有接收人绑定、尚无电子表格的情况下，应用以 Excel 原字节发起导入，保存导入任务以便重试，关闭链接分享和外部访问，将新文档所有权转给绑定的接收人并核对应用的编辑权限。普通改班按原件差异写入原电子表格并回读。布局发生变化时导入新表并保留旧文档。多维表格中的原件行以 `wa:file:` 开头，班次以 `wa:shift:` 开头，未受管的记录和用户新增列予以保留。遇到历史工作表缺失、归属冲突或原件不一致时停止并提示。
 
 同源总控通过 `GET /api/feishu/sync` 查询状态，`/workbook` 和 `/records` 读取上次成功同步的缓存原件和对应班次。向同一路径下的 `/start`、`/stop`、`/retry` 发送 POST 请求可下载并同步、取消或用本地副本重试。不同窗口通过设置目录中的文件锁串行写入。预览缓存与 Windows 本机设置共用目录，请保护当前用户的文件访问权限。
 
-在 `backend` 目录执行 `node --test tests/feishu*.test.js tests/qianchuan_tasks.test.js`。本机有 Chrome 时可运行 `node --test tests/dingtalk_roster.e2e.js tests/feishu_sync.e2e.js`，测试使用合成排班、模拟下载和隔离的飞书接口。
+在 `backend` 目录执行 `node --test tests/feishu*.test.js tests/dingtalk*.test.js tests/qianchuan_tasks.test.js`。本机有 Chrome 时可运行 `node --test tests/dingtalk_roster.e2e.js tests/feishu*.e2e.js`，测试使用合成排班、模拟下载和隔离的飞书接口。
 
 ### 飞书离线直播大屏
 
@@ -179,7 +185,7 @@ Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/R
 
 [直播大屏采集](src/collector/live-archive/collect.js) 在专用 Chrome 的罗盘页用同源查询读取自营账号、自然日列表和已结束场次。按大屏配置的分组上限读取 31 个场次指标、两项固定成交金额及 21 个商品指标。以场次 ID 和商品 ID 校验分页和各组记录集合。只将确认完整的数据交给[飞书写入](src/collector/live-archive/feishu.js)。如返回新指标、字段类型变化或已有同场托管商品与来源冲突，保留已有数据并提示核对。
 
-本机用户设置目录下的 `live-archive` 保存任务状态、按店的多维表格绑定和已校验场次，复用排班的应用身份与个人接收人。新表转交前关闭链接分享和外部访问。写后按字段回读验证。若创建请求遇到网络中断且未取得表格标识，先核对飞书应用云盘和本机绑定，避免重复建表。
+本机用户设置目录下的 `live-archive` 保存任务状态、按店的多维表格绑定和已校验场次，复用排班的应用身份、个人接收人和专用文件夹。每店首次同步优先恢复已登记的表格与两个子表。新表转交前关闭链接分享和外部访问。写后按字段回读验证。若创建请求遇到网络中断且未取得表格标识，先核对飞书应用云盘和本机绑定，避免重复建表。
 
 在 `backend` 目录运行 `node --test tests/live_archive*.test.js`。安装 Chrome 后运行 `node --test tests/live_archive.e2e.js tests/collection_status.e2e.js` 验证进度、恢复与验证码交互。测试使用合成数据和本机隔离目录。
 

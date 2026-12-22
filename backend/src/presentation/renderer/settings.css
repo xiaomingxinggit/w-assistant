@@ -225,12 +225,6 @@
     border-top: 1px solid var(--border-subtle);
 }
 
-#feishuSetupBound {
-    color: var(--accent-blue);
-    font-size: 13px;
-    font-weight: 600;
-}
-
 .settings-setup-review {
     display: grid;
     gap: 10px;

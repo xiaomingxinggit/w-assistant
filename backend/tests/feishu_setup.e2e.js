@@ -8,7 +8,7 @@ const { CollectorServer } = require('../src/collector/server');
 const { setupApi } = require('./feishu-setup-fixture');
 const { schedule } = require('./feishu-fixture');
 
-test('空白电脑保存自己的应用并确认建表，同日重新采集使用钉钉新排班，重开仍绑定', async t => {
+test('手动配置后新建同步文件夹、更新排班，重开和重新绑定原应用都能找回原表', async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-setup-ui-'));
     const api = setupApi();
     const books = [schedule('小东'), schedule('小林')];
@@ -40,6 +40,7 @@ test('空白电脑保存自己的应用并确认建表，同日重新采集使�
     const dialog = page.locator('#settingsDialog');
     const init = dialog.getByRole('button', { name: '初始化同步' });
     const confirm = dialog.getByRole('button', { name: '确认创建' });
+    await dialog.getByRole('button', { name: '手动配置' }).click();
     await page.locator('#feishuAppId').fill(api.appId);
     await page.locator('#feishuAppSecret').fill(api.appSecret);
     assert.equal(await init.count(), 1);
@@ -50,6 +51,7 @@ test('空白电脑保存自己的应用并确认建表，同日重新采集使�
     assert.equal(api.created, 0);
     assert.equal(downloads, 0);
     assert.match(await dialog.innerText(), /排班助手/);
+    assert.match(await dialog.innerText(), /小助手同步/);
     assert.ok((await dialog.innerText()).includes(api.ownerId));
     assert.doesNotMatch(await dialog.innerText(), /test-secret|private@example|\u00b7/);
     for (const width of [390, 1280]) {
@@ -67,6 +69,9 @@ test('空白电脑保存自己的应用并确认建表，同日重新采集使�
     await init.click();
     await confirm.click();
     await dialog.getByText('已绑定', { exact: true }).waitFor();
+    const folder = dialog.getByRole('link', { name: '打开同步文件夹' });
+    const folderUrl = 'https://example.feishu.cn/drive/folder/fldAssistant';
+    assert.equal(await folder.getAttribute('href'), folderUrl);
     assert.equal(api.created, 1);
     assert.equal(downloads, 0);
     assert.equal(await page.locator('#feishuAppSecret').inputValue(), '');
@@ -89,5 +94,24 @@ test('空白电脑保存自己的应用并确认建表，同日重新采集使�
     await dialog.getByText('已绑定', { exact: true }).waitFor();
     assert.equal(await init.isVisible(), false);
     assert.equal(api.created, 1);
+    await dialog.getByRole('button', { name: '解除绑定', exact: true }).click();
+    await dialog.getByRole('button', { name: '确认解除' }).click();
+    await dialog.getByRole('button', { name: '扫码连接飞书' }).waitFor();
+    await dialog.getByRole('button', { name: '手动配置' }).click();
+    await page.locator('#feishuAppId').fill(api.appId);
+    await page.locator('#feishuAppSecret').fill(api.appSecret);
+    await page.locator('#saveFeishuSettings').click();
+    await init.click();
+    const restore = dialog.getByRole('button', { name: '确认恢复' });
+    await restore.waitFor();
+    assert.match(await dialog.innerText(), /小助手同步/);
+    assert.doesNotMatch(await dialog.innerText(), /创建|转交/);
+    await restore.click();
+    assert.equal(await folder.getAttribute('href'), folderUrl);
+    assert.equal(await dialog.getByRole('link', { name: '打开多维表格' }).getAttribute('href'), url);
+    assert.equal(api.created, 1);
+    assert.equal(api.imported, 1);
+    assert.equal(downloads, 2);
+    assert.equal([...api.records.values()].find(row => row.岗位 === '主播').人员, '小林');
     assert.deepEqual(errors, []);
 });

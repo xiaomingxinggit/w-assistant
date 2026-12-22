@@ -33,6 +33,7 @@
         link.hidden = !url;
         if (url) link.href = url;
         else link.removeAttribute('href');
+        window.setFeishuFolderLink(get('feishuFolder'), url && data.folderUrl);
         configure.hidden = Boolean(url);
         get('feishuSyncedAt').textContent = last ? date.format(new Date(last.syncedAt)) : '';
         void window.previewFeishuRoster(last, loadScript);
@@ -42,7 +43,7 @@
         stop.disabled = posting || state === 'stopping';
         retry.hidden = active || !url || !data.canRetry;
         retry.disabled = posting;
-        if (!url) message('请在飞书设置中保存应用凭证，再点「初始化同步」。');
+        if (!url) message('请在飞书设置中扫码连接或手动配置。');
         else if (!canDownload) message('从钉钉下载排班需要 Windows 本机总控。');
         else message(active || state === 'failed' ? data.message : '');
     }

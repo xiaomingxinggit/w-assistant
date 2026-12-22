@@ -83,6 +83,7 @@ async function handleBrowserRequest(req, res, pathname, { browser, browserSetup,
     if (!hasDashboardOrigin(req, origin, req.method !== 'GET')) return send(403, { error: '仅允许从本机总控访问' });
     if (req.url !== pathname) return send(400, { error: '此操作不支持网址参数' });
     try {
+        if (pathname.startsWith('/api/feishu/')) await feishuSync.prepare();
         if (req.method === 'GET') {
             if (pathname === feishu) return send(200, await feishuSync.view());
             if (pathname === archive) return send(200, await liveArchive.view());
@@ -124,6 +125,7 @@ async function handleBrowserRequest(req, res, pathname, { browser, browserSetup,
             return send(415, { error: '请使用 JSON' });
         }
         const body = await read(req);
+        if (pathname === feishu + '/connect') return send(200, await feishuSync.connect.run(body));
         if (pathname === feishu + '/setup') return send(200, await feishuSync.setup.run(body));
         if (pathname === archive + '/start') return send(200, await liveArchive.start(body));
         if (pathname === archive + '/stop' || pathname === archive + '/resume') {

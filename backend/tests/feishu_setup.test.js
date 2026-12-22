@@ -103,6 +103,18 @@ test('仅同源可初始化，禁止直接指定接收人，凭证缺权限、�
     assert.equal(api.created, 0);
 });
 
+test('手动配置在预览和确认时都核对应用身份权限，缺少云盘权限不创建同步区', async t => {
+    const { api, post, preview } = await fixture(t);
+    api.scopes = [{ scope: 'bitable:app', token_types: ['tenant'] }];
+    assert.match((await post()).error, /drive:drive/);
+    api.scopes.push({ scope: 'drive:drive', token_types: ['tenant'] });
+    const proof = await preview();
+    api.scopes[0].token_types = ['user'];
+    assert.match((await post(proof)).error, /bitable:app/);
+    assert.equal(api.created, 0);
+    assert.deepEqual(api.drive.writes, []);
+});
+
 test('转交失败重开只补未完成的步骤，不清理有数据的默认子表，不提前启用同步', async t => {
     const { api, post, preview, server, open } = await fixture(t);
     api.defaultRows.push({ fields: { 备注: '保留' } });

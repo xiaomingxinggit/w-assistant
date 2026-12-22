@@ -13,12 +13,14 @@ const { shop, sample } = require('./live_archive_fixture');
 const { parseRoom } = require('../src/collector/live-archive/report');
 
 const input = { from: '2026-11-02', to: '2026-11-03', shops };
+const owner = { appId: 'cli_demo', ownerId: 'ou_test_owner_1234567',
+    workspace: { folderToken: 'archive', folderUrl: 'https://demo.feishu.cn/drive/folder/archive' } };
 async function harness(t) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'wa-archive-task-'));
     t.after(() => fs.rm(directory, { recursive: true, force: true }));
-    const appId = 'cli_demo';
+    const { appId } = owner;
     const settings = { directory, read: async () => ({ appId, hasAppSecret: true }) };
-    await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'), JSON.stringify({ appId, ownerId: 'ou_test_owner_1234567' }));
+    await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'), JSON.stringify({ version: 2, ...owner }));
     const browser = new BrowserOperations(directory);
     const liveMonitor = { root: directory, view: () => ({ sessions: {} }) };
     const open = [], close = [], stored = [];
@@ -42,6 +44,26 @@ async function harness(t) {
     const create = () => new LiveArchive({ browser, settings, liveMonitor, drivers });
     return { create, settings, browser, liveMonitor, drivers, open, close, stored };
 }
+
+test('未绑定专用目录或目录链接不符时不启动采集，也不显示其他目录的店铺链接', async t => {
+    const h = await harness(t);
+    const task = h.create();
+    const file = path.join(h.settings.directory, 'feishu-roster-sheet.json');
+    const binding = { ...owner, shop, ready: true, appToken: 'fake', url: 'https://demo.feishu.cn/base/fake',
+        tables: { data: 'dat', product: 'pro' } };
+    await fs.mkdir(path.dirname(task.file));
+    await fs.writeFile(path.join(path.dirname(task.file), shop + '.json'), JSON.stringify(binding));
+    assert.equal((await task.view()).destinations[shop].dataUrl, binding.url + '?table=dat');
+    for (const workspace of [undefined, { ...owner.workspace, folderToken: 'other' }]) {
+        await fs.writeFile(file, JSON.stringify({ version: 2, ...owner, workspace }));
+        await assert.rejects(task.start(input), /接收|目录|文件夹/);
+        assert.deepEqual((await task.view()).destinations, {});
+    }
+    await fs.writeFile(file, JSON.stringify({ version: 2, ...owner,
+        workspace: { folderToken: 'other', folderUrl: 'https://demo.feishu.cn/drive/folder/other' } }));
+    assert.deepEqual((await task.view()).destinations, {});
+    assert.deepEqual(h.open, []);
+});
 
 test('三店同时运行，店铺独立释放窗口，失败后跨进程恢复只补未完成的店', async t => {
     const h = await harness(t);
@@ -77,6 +99,8 @@ test('三店同时运行，店铺独立释放窗口，失败后跨进程恢复�
     assert.equal(final.state, 'completed');
     assert.doesNotMatch(JSON.stringify(final), /ou_test|cli_demo|wa:item|直播标题/);
     await assert.rejects(resume.resume(first.id));
+    await fs.rm(resume.file);
+    assert.equal((await resume.view()).state, 'idle');
 });
 
 test('验证码期间可以停止，关闭自己的窗口，拒绝过期请求和占用中的直播间', async t => {

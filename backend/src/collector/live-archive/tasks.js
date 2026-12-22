@@ -10,7 +10,7 @@ const { ReportError } = require('../qianchuan-browser/network');
 const { shops } = require('../qianchuan-browser/shop');
 const { reader, collectReports } = require('./collect');
 const { dates, plan, origin } = require('./report');
-const { bindingPath, links, receiver, syncArchive } = require('./feishu');
+const { bindingPath, belongsTo, links, receiver, syncArchive } = require('./feishu');
 const { root, read, save, locked } = require('./store');
 
 const clean = message => String(message || '').replaceAll('\u00b7', ' ').slice(0, 240);
@@ -73,7 +73,7 @@ class LiveArchive {
     async saved() {
         if (this.operation) return this.status;
         const job = await read(this.file);
-        if (!job) return this.status;
+        if (!job) return idle();
         if (!/^[a-f\d-]{36}$/.test(job.id) || !Array.isArray(job.items)) throw new ReportError('请检查本机直播大屏任务记录。');
         if (active(job.state)) {
             const lock = await fs.readFile(this.lock, 'utf8').catch(() => '');
@@ -96,10 +96,11 @@ class LiveArchive {
     async view() {
         const current = structuredClone(await this.saved());
         const { appId } = await this.settings.read();
+        const owner = await receiver(this.settings, appId, false);
         const destinations = {};
-        for (const shop of shops) {
+        for (const shop of owner ? shops : []) {
             const binding = await read(bindingPath(this.settings, shop));
-            if (binding?.ready && binding.shop === shop && binding.appId === appId) destinations[shop] = links(binding);
+            if (binding?.ready && belongsTo(binding, owner, shop)) destinations[shop] = links(binding);
         }
         return { ...current, destinations, shops,
             waitingForVerification: current.state === 'running' && current.items.some(i => i.waitingForVerification) };
