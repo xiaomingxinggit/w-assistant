@@ -1,3 +1,6 @@
+const { connectFeishu } = require('./feishu-base');
+const { ReportError } = require('./qianchuan-browser/network');
+
 const tokenUrl = 'https://accounts.feishu.cn/oauth/v3/token';
 const apiRoot = 'https://open.feishu.cn/open-apis';
 const identifier = /^[a-zA-Z0-9_-]{1,256}$/;
@@ -50,7 +53,7 @@ function pageItems(data) {
     throw new ConnectionError(invalidReply);
 }
 
-async function testFeishuConnection(config, { fetchImpl = globalThis.fetch, signal } = {}) {
+async function testFeishuConnection(config, { fetchImpl = globalThis.fetch, signal, sync } = {}) {
     const deadline = AbortSignal.timeout(12000);
     const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
 
@@ -69,6 +72,17 @@ async function testFeishuConnection(config, { fetchImpl = globalThis.fetch, sign
     try {
         if (!config.appId || !config.appSecret) throw new ConnectionError('请填写 App ID 和 App Secret。');
         let { appToken, wikiToken, tableId } = targetFromSettings(config);
+        const dest = sync && appToken && tableId && await sync.destination();
+        if (dest && dest.appToken === appToken && dest.tableId === tableId) {
+            const binding = await sync.sheetBinding(dest.key);
+            if (binding.appId === config.appId && binding.workspace?.personalRoot) {
+                const drive = await connectFeishu(config, fetchImpl, requestSignal, sync.settings, binding);
+                if (drive.personalRoot !== binding.workspace.personalRoot) throw new ConnectionError('请核对绑定的飞书个人云盘。');
+                const records = await drive.request(`/bitable/v1/apps/${appToken}/tables/${tableId}/records/search?page_size=1`, {});
+                const items = pageItems(records.data);
+                return { ok: true, message: items.length ? '连接成功，已读取表格记录。' : '连接成功，当前表格未读到记录。' };
+            }
+        }
         const auth = await request('auth', tokenUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -98,7 +112,7 @@ async function testFeishuConnection(config, { fetchImpl = globalThis.fetch, sign
         const items = pageItems(records.data);
         return { ok: true, message: items.length ? '连接成功，已读取表格记录。' : '连接成功，当前应用未读到记录。' };
     } catch (error) {
-        if (error instanceof ConnectionError) return { ok: false, message: error.message };
+        if (error instanceof ConnectionError || error instanceof ReportError) return { ok: false, message: error.message };
         if (requestSignal.aborted) {
             return { ok: false, message: requestSignal.reason?.name === 'TimeoutError' ? '连接飞书超时，请检查网络后重试。' : '连接测试已取消。' };
         }

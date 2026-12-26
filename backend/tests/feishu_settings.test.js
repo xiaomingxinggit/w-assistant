@@ -194,6 +194,89 @@ test('defaults to the Windows current-user settings directory independently of t
     assert.equal(new FeishuSettings().directory, path.join(appData, 'w-assistant', 'settings'));
 });
 
+const personal = { appId: 'cli_drive', ownerId: 'ou_private_owner' };
+const registration = { appId: personal.appId, openId: personal.ownerId, appSecret: 'test-app-credential' };
+
+async function activateDrive(t, expiresAt = Date.now() + 3600000) {
+    const files = await fixture(t);
+    const settings = new FeishuSettings(files.settingsDir);
+    const revision = await settings.stageRegistration(registration, '');
+    const drive = { ownerId: personal.ownerId, accessToken: 'private-access', refreshToken: 'private-refresh', expiresAt };
+    const result = await settings.patch({ appId: personal.appId }, { revision, connection: 'activate', drive });
+    return { ...files, settings, result };
+}
+
+test('个人云盘凭证仅供相同应用及所有者使用，设置和连接测试均不回显', async t => {
+    const { settings, settingsDir, settingsFile, result } = await activateDrive(t);
+    const raw = await fs.readFile(settingsFile, 'utf8');
+    if (process.platform === 'win32') assert.doesNotMatch(raw, /private-access|private-refresh/);
+    else assert.equal((await fs.stat(settingsFile)).mode & 0o777, 0o600);
+    const saved = await settings.patch({ tableId: 'otherTable' });
+    const reopened = new FeishuSettings(settingsDir);
+    const exposed = [result, saved, await reopened.read(true), await reopened.connectionConfig({}), await reopened.registration()];
+    assert.doesNotMatch(JSON.stringify(exposed), /private-access|private-refresh|accessToken|refreshToken|drive":/);
+    assert.equal(await reopened.driveAccess({ ...personal, appId: 'cli_other' }), '');
+    assert.equal(await reopened.driveAccess({ ...personal, ownerId: 'ou_other_owner' }), '');
+    assert.equal(await reopened.driveAccess(personal), 'private-access');
+});
+
+test('个人云盘凭证暂时无法解密时保留错误，不按未授权处理', async t => {
+    const { settings, settingsFile } = await activateDrive(t);
+    const saved = JSON.parse(await fs.readFile(settingsFile, 'utf8'));
+    saved.drive.scheme = 'unreadable';
+    await fs.writeFile(settingsFile, JSON.stringify(saved));
+    await assert.rejects(settings.driveAccess(personal), /无法读取/);
+    assert.deepEqual(JSON.parse(await fs.readFile(settingsFile, 'utf8')), saved);
+});
+
+test('扫码所有者与个人授权不一致时拒绝激活并保留暂存的应用', async t => {
+    const { settingsDir } = await fixture(t);
+    const settings = new FeishuSettings(settingsDir);
+    const revision = await settings.stageRegistration(registration, '');
+    const drive = { ownerId: 'ou_other_owner', accessToken: 'private-access', refreshToken: 'private-refresh',
+        expiresAt: Date.now() + 3600000 };
+    await assert.rejects(settings.patch({ appId: personal.appId }, { revision, connection: 'activate', drive }), /所有者/);
+    assert.equal((await settings.registration()).revision, revision);
+    assert.equal(await settings.driveAccess({ appId: personal.appId, ownerId: drive.ownerId }), '');
+});
+
+test('临近到期时跨实例只刷新一次，失败保留原凭证，成功不改变绑定版本', async t => {
+    const { settings, settingsDir, settingsFile } = await activateDrive(t, Date.now() + 240000);
+    const original = await fs.readFile(settingsFile, 'utf8');
+    const revision = (await settings.read(true)).bindingRevision;
+    const denied = new Error('需要重新授权');
+    await assert.rejects(settings.driveAccess({ ...personal, refresh: async () => { throw denied; } }), e => e === denied);
+    assert.equal(await fs.readFile(settingsFile, 'utf8'), original);
+    const calls = [];
+    const refresh = async token => {
+        calls.push(token);
+        return { accessToken: 'private-new-access', refreshToken: 'private-new-refresh', expiresAt: Date.now() + 3600000 };
+    };
+    const second = new FeishuSettings(settingsDir);
+    const values = await Promise.all([settings, second].map(s => s.driveAccess({ ...personal, refresh })));
+    assert.deepEqual(values, ['private-new-access', 'private-new-access']);
+    assert.deepEqual(calls, ['private-refresh']);
+    assert.equal((await second.read(true)).bindingRevision, revision);
+    assert.equal(await second.driveAccess(personal), 'private-new-access');
+    if (process.platform === 'win32') assert.doesNotMatch(await fs.readFile(settingsFile, 'utf8'), /private-new/);
+    assert.deepEqual(await fs.readdir(settingsDir), ['feishu.json']);
+});
+
+test('手动改密钥、换应用、解绑和重新激活未授权的应用都清除个人云盘凭证', async t => {
+    const { settings, settingsFile } = await activateDrive(t);
+    const initial = await fs.readFile(settingsFile, 'utf8');
+    for (const change of [{ appSecret: '' }, { appSecret: 'new-secret' }, { appId: 'cli_other' }, 'disconnect', 'activate']) {
+        await fs.writeFile(settingsFile, initial);
+        if (change === 'activate') {
+            await settings.stageRegistration(registration, (await settings.read(true)).bindingRevision);
+            await settings.patch({ appId: personal.appId }, { connection: change });
+        } else if (change === 'disconnect') await settings.patch({}, { connection: change });
+        else await settings.patch(change);
+        assert.equal(await settings.driveAccess(personal), '');
+        assert.ok(!Object.hasOwn(JSON.parse(await fs.readFile(settingsFile, 'utf8')), 'drive'));
+    }
+});
+
 test('migrates a legacy resource and preserves ordered links across old and new clients', async (t) => {
     const { settingsDir, settingsFile, open } = await fixture(t);
     const legacy = { documentUrl: 'https://old.feishu.cn/wiki/node', appToken: 'appOld', tableId: 'tblOld' };

@@ -22,14 +22,14 @@ function errorText(error) {
     if (/^请关闭该店旧的 Chrome 窗口|^指定店铺|^切换店铺|^未找到当前店铺|^当前店铺|^罗盘页面已关闭/.test(error?.message)) {
         return clean(error.message);
     }
-    return '同步中断，请检查专用 Chrome、店铺登录和本机存储后继续。';
+    return '同步中断，请检查罗盘登录和本机存储后继续。';
 }
 
-async function openShop({ shop, profile, index, signal, progress, overlay }) {
+async function openShop({ shop, profile, index, signal, progress, overlay, embedded }) {
     const args = ['--window-size=1360,890', '--window-position=' + (index * 54) + ',' + (index * 40)];
-    const session = await launchChrome(profile, { args, signal });
+    const session = embedded ? await embedded.open(shop, signal, { collection: true }) : await launchChrome(profile, { args, signal });
     const cancel = () => { void session.close().catch(() => {}); };
-    signal.addEventListener('abort', cancel, { once: true });
+    if (!embedded) signal.addEventListener('abort', cancel, { once: true });
     async function close() {
         signal.removeEventListener('abort', cancel);
         await session.close();
@@ -37,17 +37,27 @@ async function openShop({ shop, profile, index, signal, progress, overlay }) {
     try {
         signal.throwIfAborted();
         const { context } = session;
-        const page = context.pages().find(p => p.url() === 'about:blank') || await context.newPage();
+        const page = session.page || context.pages().find(p => p.url() === 'about:blank') || await context.newPage();
+        let waiting = false;
+        const verification = needed => {
+            if (waiting === needed || signal.aborted) return;
+            waiting = needed;
+            if (embedded) {
+                if (needed) session.show(page);
+                else session.resume();
+            } else if (needed) void page.bringToFront().catch(() => {});
+        };
         overlay.attach(page);
         await page.addInitScript(watchNoticeOverlays);
         await page.goto(origin + '/shop/live-overview', { waitUntil: 'domcontentloaded', timeout: 45000 });
         const selected = await selectShop(page, shop, { signal, onState: (state, message) => {
             progress(message, { waitingForVerification: state === 'login' });
-            if (state === 'login') void page.bringToFront().catch(() => {});
+            verification(state === 'login');
         } });
         if (selected !== shop) throw new ReportError('罗盘当前店铺不一致。');
+        verification(false);
         progress('已核对罗盘店铺', { waitingForVerification: false });
-        return { page, close };
+        return { page, close, verification };
     } catch (error) {
         await close();
         throw error;
@@ -217,14 +227,15 @@ class LiveArchive {
         const roomPath = room => path.join(root(this.settings), 'rooms', shop, room + '.json');
         try {
             signal.throwIfAborted();
-            if (!this.liveMonitor.root) throw new ReportError('请使用支持专用 Chrome 的本机总控。');
+            const { root: profileRoot, embedded } = this.liveMonitor;
+            if (!embedded && !profileRoot) throw new ReportError('请使用支持专用 Chrome 的本机总控。');
             progress('正在打开罗盘');
             session = await (this.drivers.open || openShop)({
-                shop, signal, progress, overlay, index, profile: path.join(this.liveMonitor.root, shop)
+                shop, signal, progress, overlay, index, embedded, profile: embedded ? undefined : path.join(profileRoot, shop)
             });
             signal.throwIfAborted();
             const rows = await (this.drivers.collect || collect)({
-                page: session.page, shop, days, signal, progress,
+                page: session.page, verification: session.verification, shop, days, signal, progress,
                 previous: async room => {
                     const saved = await read(roomPath(room));
                     return saved?.id === id ? saved.row : null;

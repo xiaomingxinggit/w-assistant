@@ -2,7 +2,7 @@
  * 数据采集接收服务 (Collector Server)
  * 职责：
  * 1. 监听本地 127.0.0.1:28888 端口
- * 2. 管理三店 Chrome 监控并接收实时数据
+ * 2. 管理三店直播监控并接收实时数据
  * 3. 驱动计算引擎与本地存储
  * 4. 提供 SSE (Server-Sent Events) 实时推送大屏数据
  * 5. 托管弹性大屏 Web UI 页面
@@ -39,6 +39,8 @@ const dashboardAssetTypes = new Map([
     ['/software-update.css', 'text/css'],
     ['/software-update.js', 'text/javascript'],
     ['/theme.css', 'text/css'],
+    ['/shop-browser.css', 'text/css'],
+    ['/shop-browser.js', 'text/javascript'],
     ['/live-monitor.css', 'text/css'],
     ['/live-monitor.js', 'text/javascript'],
     ['/live-preview.css', 'text/css'],
@@ -74,7 +76,7 @@ class CollectorServer {
         this.settings = new FeishuSettings(options.settingsDir);
         if (options.browserCollection && ['127.0.0.1', 'localhost', '::1'].includes(this.host)) {
             const drivers = options.browserCollection;
-            if (drivers.openLiveBrowser) {
+            if (!drivers.embedded && drivers.openLiveBrowser) {
                 const { LiveMonitor } = require('./live-monitor');
                 this.liveMonitor = new LiveMonitor(options.settingsDir, drivers.openLiveBrowser);
                 const install = drivers.openInstallPage ?? openInstallPage;
@@ -84,6 +86,7 @@ class CollectorServer {
                 };
             } else {
                 this.liveMonitor = new ManagedLive(options.settingsDir, {
+                    embedded: drivers.embedded,
                     drivers: drivers.liveChrome,
                     beforeClose: run => this.transcription.stopRun(run),
                     emit: event => {
@@ -100,13 +103,13 @@ class CollectorServer {
                 this.transcription = new TranscriptionSessions(this.liveMonitor, this.store.dataDir, drivers.transcription,
                     () => this.broadcastTranscription());
             }
-            this.browser = new BrowserOperations(options.settingsDir, drivers.connect);
+            this.browser = new BrowserOperations(options.settingsDir, drivers.connect, drivers.embedded);
             this.liveArchive = new LiveArchive({
                 settings: this.settings, browser: this.browser, liveMonitor: this.liveMonitor,
                 drivers: drivers.liveArchive, fetchImpl: options.feishuFetch
             });
-            const collectors = drivers === true && process.platform === 'win32'
-                ? { downloadRoster: require('./dingtalk-download').downloadRoster } : drivers;
+            const collectors = (drivers === true || drivers.embedded) && process.platform === 'win32'
+                ? { downloadRoster: require('./dingtalk-download').downloadRoster, ...drivers } : drivers;
             this.feishuSync = new FeishuSync({
                 settings: this.settings, browser: this.browser, dataDir: this.store.dataDir,
                 download: collectors.downloadRoster, fetchImpl: options.feishuFetch, registerFeishuApp: options.registerFeishuApp

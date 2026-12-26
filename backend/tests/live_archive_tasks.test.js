@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -8,6 +9,7 @@ const { BrowserOperations } = require('../src/collector/browser-operations');
 const { ReportError } = require('../src/collector/qianchuan-browser/network');
 const { shops } = require('../src/collector/qianchuan-browser/shop');
 const { LiveArchive } = require('../src/collector/live-archive/tasks');
+const { reader } = require('../src/collector/live-archive/collect');
 const { CollectorServer } = require('../src/collector/server');
 const { shop, sample } = require('./live_archive_fixture');
 const { parseRoom } = require('../src/collector/live-archive/report');
@@ -44,6 +46,57 @@ async function harness(t) {
     const create = () => new LiveArchive({ browser, settings, liveMonitor, drivers });
     return { create, settings, browser, liveMonitor, drivers, open, close, stored };
 }
+
+test('内置归档复用店铺登录态，登录和验证码时显示当前任务页，完成后释放任务组', async t => {
+    const h = await harness(t);
+    delete h.liveMonitor.root;
+    delete h.drivers.open;
+    const events = [];
+    let login = true, captcha = true;
+    const page = Object.assign(new EventEmitter(), {
+        async addInitScript() {},
+        async goto(url) { this.location = url; },
+        url() { return this.location; },
+        isClosed() { return false; },
+        locator: () => ({ first() { return this; }, async isVisible() { return captcha; } }),
+        async evaluate(fn) {
+            if (fn.name === 'inspectOverview') return login ? { login: true } : { shop };
+            if (fn.name === 'fetchReport') return { status: 200, st: 0, data: { done: true } };
+        }
+    });
+    h.liveMonitor.embedded = {
+        async open(profile, signal) {
+            assert.equal(profile, shop);
+            signal.throwIfAborted();
+            return {
+                page,
+                show(current) {
+                    assert.equal(current, page);
+                    events.push(login ? 'login' : 'captcha');
+                    if (login) login = false;
+                    else captcha = false;
+                },
+                resume() { events.push('resume'); },
+                async close() { events.push('close'); }
+            };
+        }
+    };
+    const { collect } = h.drivers;
+    h.drivers.collect = async ctx => {
+        assert.equal(ctx.page, page);
+        assert.equal(page.url(), 'https://compass.jinritemai.com/shop/live-overview');
+        const read = reader({ ...ctx, interval: 0 });
+        assert.deepEqual(await read('/compass_api/shop/live/live_overview/author_list_v2', {}), { done: true });
+        return collect(ctx);
+    };
+    const task = h.create();
+    await task.start({ ...input, shops: [shop] });
+    await task.operation;
+    const result = await task.view();
+    assert.equal(result.state, 'completed', result.items[0].message);
+    assert.deepEqual(events, ['login', 'resume', 'captcha', 'resume', 'close']);
+    assert.deepEqual(h.stored, [shop]);
+});
 
 test('未绑定专用目录或目录链接不符时不启动采集，也不显示其他目录的店铺链接', async t => {
     const h = await harness(t);

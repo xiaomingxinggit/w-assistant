@@ -26,26 +26,28 @@ async function fetchReport({ endpoint, params, shop }) {
     return { status: response.status, st: body?.st, data: body?.data };
 }
 
-function reader({ page, shop, signal, progress = () => {}, interval = 400 }) {
+function reader({ page, shop, signal, verification, progress = () => {}, interval = 400 }) {
     const captcha = page.locator('#captcha_container:visible, iframe[src*="captcha"]:visible').first();
     function check() {
         signal?.throwIfAborted();
         if (page.isClosed()) throw new ReportError('罗盘页面已关闭，请继续采集。');
     }
     async function waitForUser(visible) {
-        progress('请在 Chrome 中完成罗盘验证', { waitingForVerification: true });
-        await page.bringToFront().catch(() => {});
+        progress('请完成罗盘验证', { waitingForVerification: true });
+        if (verification) verification(true);
+        else await page.bringToFront().catch(() => {});
         for (let i = 0; !visible && i < 15; i++) {
             check();
             await delay(300, null, { signal });
             visible = await captcha.isVisible();
         }
-        if (!visible) throw new ReportError('罗盘需要验证，请在该店专用 Chrome 登录验证后继续。');
+        if (!visible) throw new ReportError('罗盘需要验证，请在该店页面登录验证后继续。');
         while (await captcha.isVisible()) {
             check();
             await delay(300, null, { signal });
         }
         check();
+        verification?.(false);
         progress('正在重新核对罗盘店铺', { waitingForVerification: false });
     }
     return async (endpoint, params) => {

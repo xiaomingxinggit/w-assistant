@@ -60,7 +60,7 @@ function fakeFeishu() {
             assert.deepEqual(JSON.parse(body), { app_id: config.appId, app_secret: config.appSecret });
             return Response.json({ code: 0, tenant_access_token: 'test-token' });
         }
-        assert.equal(headers.Authorization, 'Bearer test-token');
+        assert.equal(headers.Authorization, api.businessAuth || 'Bearer test-token');
         if (api.override) {
             const response = await api.override(endpoint, body, signal, searchParams);
             if (response) return response;

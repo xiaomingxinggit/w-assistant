@@ -159,7 +159,7 @@
     async function connect(card) {
         const { browser, roomId, video } = card;
         if (!window.RTCPeerConnection || !window.crypto?.randomUUID) {
-            state(card, 'unsupported', '请用 Chrome 打开总控');
+            state(card, 'unsupported', window.electronAPI?.browser ? '暂不支持直播预览' : '请用 Chrome 打开总控');
             return;
         }
         const session = card.session = {

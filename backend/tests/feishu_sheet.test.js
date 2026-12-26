@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { config, schedule, fakeFeishu } = require('./feishu-fixture');
 const { syncFeishuRoster } = require('../src/collector/feishu-base');
-const { assertAppOwned, transferCreatedDocument } = require('../src/collector/feishu-sheet');
+const { syncSheet, assertAppOwned, transferCreatedDocument } = require('../src/collector/feishu-sheet');
 const { FeishuSync } = require('../src/collector/feishu-sync');
 const { filename } = require('../src/collector/dingtalk-roster');
 const { createHash } = require('node:crypto');
@@ -14,6 +14,31 @@ const ownerId = 'ou_verified_owner';
 const url = 'https://example.feishu.cn/sheets/native1';
 const key = createHash('sha256').update([config.appId, config.appToken, config.tableId].join('/')).digest('hex');
 const binding = { version: 2, appId: config.appId, ownerId, baseToken: config.appToken, key };
+const personal = { ...binding, workspace: { folderToken: 'personalFolder', personalRoot: 'personalRoot' } };
+
+test('个人云盘只核对本人所有权，新建时关闭公开分享，不添加协作者或转交', async () => {
+    for (const type of ['sheet', 'bitable']) {
+        const writes = [];
+        let current = ownerId;
+        const request = async (path, body, binary, method) => {
+            if (path.endsWith('/metas/batch_query')) {
+                assert.deepEqual(body.request_docs, [{ doc_token: 'demo', doc_type: type }]);
+                return { data: { metas: [{ doc_token: 'demo', owner_id: current }] } };
+            }
+            writes.push({ path, body, method });
+        };
+        await assertAppOwned(request, type, 'demo', personal);
+        await transferCreatedDocument(request, type, 'demo', personal);
+        assert.deepEqual(writes, []);
+        await transferCreatedDocument(request, type, 'demo', personal, true);
+        assert.deepEqual(writes, [{ path: '/drive/v2/permissions/demo/public?type=' + type, method: 'PATCH',
+            body: { external_access_entity: 'closed', link_share_entity: 'closed' } }]);
+        current = config.appId;
+        await assert.rejects(assertAppOwned(request, type, 'demo', personal), /所有者/);
+        await assert.rejects(transferCreatedDocument(request, type, 'demo', personal, true), /所有者/);
+        assert.equal(writes.length, 1);
+    }
+});
 
 async function boundSheet(api, previous, imported = previous) {
     const base = { ...binding, workspace: api.drive.workspace };
@@ -51,6 +76,71 @@ function sheetApi(api, { current = '小东', failReadback = false, owner = owner
     };
     return updates;
 }
+
+function discoveredSheet({ previous, roster, previousUrl = previous && url, sheet = personal, alter, ...cloud }) {
+    const api = {};
+    const updates = sheetApi(api, cloud);
+    const saved = [];
+    const table = {
+        async request(path, body) {
+            assert.doesNotMatch(path, /permissions|import_tasks|upload_all/);
+            const response = api.override(path, JSON.stringify(body));
+            const result = await response.json();
+            alter?.(result.data);
+            return result;
+        },
+        upload: assert.fail
+    };
+    const space = {
+        getSheet(pending, link) {
+            assert.equal(pending, undefined);
+            assert.equal(link, previousUrl);
+            return { sheetToken: 'native1', url, discovered: true };
+        },
+        saveSheet(value) { saved.push(value); },
+        beforeWrite(type, token) {
+            assert.equal(type, 'sheet');
+            assert.equal(token, saved[0].sheetToken);
+        },
+        beforeImport: assert.fail
+    };
+    const run = () => syncSheet({ table, space, roster, sheet, previous: previous?.bytes, previousHash: previous?.hash,
+        previousUrl, progress() {}, saveSheet: assert.fail });
+    return { run, saved, updates };
+}
+
+test('个人云盘原版表匹配本次或上次原件才登记，改班复用同一份电子表格', async () => {
+    const before = schedule();
+    const roster = schedule('小北');
+    for (const [previous, current, hash, writes] of [
+        [undefined, '小北', roster.hash, 0], [before, '小北', roster.hash, 0], [before, '小东', before.hash, 1]
+    ]) {
+        const { saved, updates, run } = discoveredSheet({ previous, current, roster });
+        const result = await run();
+        assert.deepEqual(saved, [{ sheetToken: 'native1', url, hash, tabIds: ['month'] }]);
+        assert.deepEqual(result.binding, { ...personal, sheetToken: 'native1', url, hash: roster.hash, tabIds: ['month'] });
+        assert.equal(result.native.sheetUrl, url);
+        assert.equal(updates.length, writes);
+    }
+});
+
+test('未登记原版表的所有者、链接、版式或内容不符时不登记、不写入、不另行导入', async () => {
+    const previous = schedule();
+    const roster = schedule('小北');
+    for (const problem of [
+        { owner: 'ou_someone_else' }, { previousUrl: url + 'other' }, { current: '手工修改' },
+        { alter: data => { if (data.sheets) data.sheets[0].title = '手工表'; } },
+        { alter: data => { data.valueRange?.values.push(['其他数据']); } },
+        { alter: data => { if (data.sheets) data.sheets[0].merges = [{ end_row_index: 1, end_column_index: 2 }]; } },
+        { sheet: { ...personal, sheetToken: 'native1', url, hash: previous.hash, tabIds: ['replaced'] } },
+        { sheet: { ...binding, workspace: { folderToken: 'applicationFolder' } } }
+    ]) {
+        const { saved, updates, run } = discoveredSheet({ previous, roster, ...problem });
+        await assert.rejects(run(), /版式|所有者|核对|绑定|登记/);
+        assert.deepEqual(saved, []);
+        assert.deepEqual(updates, []);
+    }
+});
 
 test('普通改班沿用原电子表格，更新单元格与原件行链接，重复同步只读', async () => {
     const api = fakeFeishu();

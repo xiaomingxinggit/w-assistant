@@ -7,7 +7,7 @@ const { ReportError } = require('./qianchuan-browser/network');
 const { connectFeishu, rosterTable, verifyRosterFields } = require('./feishu-base');
 const { assertAppOwned, transferCreatedDocument } = require('./feishu-sheet');
 const { inspectWorkspace, createWorkspace, sealPending, verifyPending } = require('./feishu-workspace');
-const { registrationScopes } = require('./feishu-registration');
+const { registrationScopes, driveScopes } = require('./feishu-registration');
 const { save } = require('./live-archive/store');
 
 const validId = id => typeof id === 'string' && /^[\w-]{1,256}$/.test(id);
@@ -57,12 +57,17 @@ async function identify(sync, appId, signal, credentials) {
         scopes: app.scopes };
 }
 
-function checkScopes(scopes) {
+function checkScopes(scopes, personal = false) {
     if (!Array.isArray(scopes)) return;
     const granted = new Set(scopes.filter(s => !s?.token_types || s.token_types.includes('tenant')).map(s => s?.scope));
-    // drive:drive 同时涵盖电子表格读写，应用信息接口成功即已具备读取自身信息的权限。
+    // 应用身份的 drive:drive 涵盖电子表格读写。个人授权须与扫码请求的权限一致。
     const missing = registrationScopes.filter(s => !granted.has(s) && s !== 'application:application:self_manage' &&
         !(s === 'sheets:spreadsheet' && granted.has('drive:drive')));
+    if (personal) {
+        const user = new Set(scopes.filter(s => !s?.token_types || s.token_types.includes('user')).map(s => s?.scope));
+        const needed = driveScopes.filter(s => !user.has(s));
+        if (needed.length) missing.push('用户身份 ' + needed.join(' '));
+    }
     if (missing.length) {
         const error = new ReportError('请开通并发布应用权限 ' + missing.join(' '));
         error.permissionDenied = true;
@@ -90,10 +95,10 @@ async function createBase(file, owner, { request, sign }) {
 
 async function prepareBase(file, owner, api, { space, pending, roster }) {
     const { request, list, sign } = api;
-    const state = roster || (pending?.appToken ? pending : await createBase(file, owner, api));
+    const state = roster ? { ...owner, ...roster } : (pending?.appToken ? pending : await createBase(file, owner, api));
     const { appToken, defaultTableId } = state;
     if (!validId(appToken)) throw new ReportError(uncertain);
-    if (!roster) await space.assertFile('bitable', appToken);
+    if (!roster || roster.discovered) await space.assertFile('bitable', appToken);
     const base = '/bitable/v1/apps/' + appToken;
     const app = (await request(base)).data?.app;
     if (app?.app_token !== appToken || (app.folder_token && app.folder_token !== owner.workspace.folderToken)) {
@@ -127,10 +132,10 @@ async function prepareBase(file, owner, api, { space, pending, roster }) {
         }
         await save(file, sealPending(sign, { ...state, prepared: true }));
     }
-    await transferCreatedDocument(request, 'bitable', appToken, owner, !roster);
-    if (!roster) {
+    await transferCreatedDocument(request, 'bitable', appToken, owner, !roster && !state.discovered);
+    if (!roster || roster.discovered) {
         await space.saveRoster({ appToken, tableId: state.tableId, url: dest.url.split('?')[0] });
-    } else {
+    } else if (!owner.workspace.personalRoot) {
         const sheet = await space.getSheet();
         if (sheet) await transferCreatedDocument(request, 'sheet', sheet.sheetToken, owner, false);
     }
@@ -157,13 +162,23 @@ class FeishuSetup {
     }
 
     async inspect(appId, { api, ownerId, scopes }, { pending, binding }) {
-        checkScopes(scopes);
+        checkScopes(scopes, Boolean(api.personalRoot));
         if (pending && (pending.ownerId !== ownerId || !verifyPending(api.sign, pending))) throw new ReportError(changed);
         const owner = { appId, ownerId, version: 2 };
         const space = await inspectWorkspace(api, owner, pending);
         if (pending && !pending.initializing && !space) throw new ReportError(conflict);
         if (space && pending && space.workspace.folderToken !== pending.workspace?.folderToken) throw new ReportError(conflict);
         const roster = await space?.getRoster(pending?.appToken);
+        if (roster?.discovered) {
+            const path = '/bitable/v1/apps/' + roster.appToken + '/tables';
+            const tables = (await api.list(path)).filter(table => table.name === rosterTable.name);
+            if (tables.length > 1) throw new ReportError('有多个同名排班子表，请先核对。');
+            if (tables.length) {
+                roster.tableId = tables[0].table_id;
+                if (!validId(roster.tableId)) throw new ReportError(conflict);
+                verifyRosterFields(await api.list(path + '/' + roster.tableId + '/fields'));
+            }
+        }
         if (binding) {
             const dest = roster && target({ appId, hasAppSecret: true }, { ...roster, documentUrl: roster.url });
             if (!dest || binding.key !== dest.key || binding.ownerId !== ownerId || binding.baseToken !== roster.appToken ||
@@ -172,8 +187,9 @@ class FeishuSetup {
         if (roster && pending?.appToken && (pending.appToken !== roster.appToken || pending.tableId !== roster.tableId)) {
             throw new ReportError(conflict);
         }
-        const selection = [space?.workspace.folderToken, roster?.appToken, roster?.tableId, pending?.proof].join('/');
-        return { owner, space, roster, pending, selection, restore: Boolean(roster), resume: Boolean(pending && !roster) };
+        const selection = [api.personalRoot, space?.workspace.folderToken, space?.unregistered, roster?.discovered,
+            roster?.appToken, roster?.tableId, pending?.proof].join('/');
+        return { owner, space, roster, pending, selection, restore: Boolean(roster?.tableId), resume: Boolean(pending && !roster) };
     }
 
     async run(body) {
@@ -218,17 +234,21 @@ class FeishuSetup {
                 const local = await this.state(settings);
                 const { appId } = settings;
                 const identity = await identify(sync, appId, signal, credentials);
-                const { api, ownerId } = identity;
+                const { ownerId } = identity;
                 if (ownerId !== offer.ownerId) throw new ReportError(changed);
+                if (offer.drive) identity.api = await identity.api.personalDrive(offer.drive.accessToken, ownerId);
+                const { api } = identity;
                 const plan = await this.inspect(appId, identity, local);
                 if (plan.selection !== offer.selection) throw new ReportError('飞书同步区已变化，请重新确认。');
-                plan.space ??= await createWorkspace(api, plan.owner, plan.pending, data => save(this.file, data));
+                if (!plan.space || plan.space.unregistered) {
+                    plan.space = await createWorkspace(api, plan.owner, plan.pending, data => save(this.file, data), plan.space?.workspace);
+                }
                 const owner = { ...plan.owner, workspace: plan.space.workspace };
                 const { resource, key } = await prepareBase(this.file, owner, api, plan);
                 if (!local.binding) await save(sync.binding, { ...owner, key, baseToken: resource.appToken });
                 if (current.resources.some(item => target(settings, item)?.key === key)) return current.resources;
                 return [...current.resources, resource];
-            } }, { revision: offer.revision, connection: credentials ? 'activate' : undefined });
+            } }, { revision: offer.revision, connection: credentials ? 'activate' : undefined, drive: offer.drive });
             await fs.rm(this.file, { force: true });
             return { configured: true };
         } catch (error) {
@@ -240,4 +260,4 @@ class FeishuSetup {
     }
 }
 
-module.exports = { FeishuSetup, target, readState, identify };
+module.exports = { FeishuSetup, target, readState, identify, checkScopes };

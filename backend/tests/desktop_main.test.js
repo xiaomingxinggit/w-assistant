@@ -28,7 +28,10 @@ async function startDesktop() {
         __dirname: path.dirname(main),
         process: { platform: 'win32', arch: 'x64', env: {} },
         require(module) {
-            if (module === 'electron') return { app, Menu };
+            if (module === 'electron') return { app, Menu, ipcMain: { handle() {} } };
+            if (module === './browser') return { EmbeddedBrowser: class {
+                constructor(options) { this.options = options; }
+            } };
             if (module === '../collector/server') return { CollectorServer };
             return requireFromMain(module);
         }
@@ -48,7 +51,7 @@ test('Windows menu retains Help and update checks without a duplicate Settings e
 test('desktop enables browser collection on the local loopback server', async () => {
     const { server } = await startDesktop();
     assert.equal(server.host, '127.0.0.1');
-    assert.equal(server.browserCollection, true);
+    assert.deepEqual(server.browserCollection.embedded.options.shops, ['chikoku鞋类旗舰店', 'chikoku女鞋旗舰店', 'chikoku官方旗舰店']);
 });
 
 test('免安装更新仅在服务和主窗口就绪后确认，交接期间拦截关闭，退出时释放更新器', async () => {
@@ -82,7 +85,10 @@ test('免安装更新仅在服务和主窗口就绪后确认，交接期间拦�
     vm.runInNewContext(fs.readFileSync(main, 'utf8'), {
         __dirname: path.dirname(main), process: { platform: 'win32', arch: 'x64', env }, URL, console,
         require(id) {
-            if (id === 'electron') return { app, BrowserWindow, Menu: {
+            if (id === './browser') return { EmbeddedBrowser: class {
+                async close() { events.push('close browser'); }
+            } };
+            if (id === 'electron') return { app, BrowserWindow, ipcMain: { handle() {} }, Menu: {
                 buildFromTemplate(t) { return t; }, setApplicationMenu(t) { menu = t; }
             } };
             if (id === '../collector/server') return { CollectorServer };
@@ -117,5 +123,6 @@ test('免安装更新仅在服务和主窗口就绪后确认，交接期间拦�
     app.emit('before-quit', cancel);
     assert.deepEqual(events.slice(4), ['blocked', 'blocked']);
     integration.quit();
-    assert.deepEqual(events.slice(6), ['stop', 'close server', 'quit']);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events.slice(6), ['stop', 'close server', 'close browser', 'quit']);
 });

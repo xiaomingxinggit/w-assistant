@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { Busy } = require('../browser-operations');
 const { createCollectionStatus } = require('../collection-status');
 const { ReportError } = require('../qianchuan-browser/network');
+const { shops } = require('../qianchuan-browser/shop');
 const { rankTarget, parseRanking } = require('./report');
 
 class IndustryTasks {
@@ -42,8 +43,11 @@ class IndustryTasks {
         const overlay = createCollectionStatus();
         const { board, period } = status.job;
         const title = (board === '总榜' ? '商品总榜' : board ?? '商家榜') + ' ' + period;
-        const progress = (message, waitingForVerification) => {
+        let session;
+        const progress = (message, waitingForVerification, page) => {
             if (signal.aborted || (status.waitingForVerification && waitingForVerification === undefined)) return;
+            if (waitingForVerification) session?.show?.(page || session.page);
+            if (waitingForVerification === false) session?.resume?.();
             status.waitingForVerification = waitingForVerification === true;
             status.message = String(message).replaceAll('\u00b7', ' ').slice(0, 240);
             if (status.state === 'running') {
@@ -51,7 +55,10 @@ class IndustryTasks {
             }
         };
         try {
-            const session = await this.browser.open(signal, progress);
+            const state = this.browser.embedded?.state?.();
+            const active = state?.tabs.find(tab => tab.id === state.active)?.profile;
+            const expectedShop = this.browser.embedded ? (shops.includes(active) ? active : shops[0]) : undefined;
+            session = await this.browser.open(signal, progress, expectedShop);
             let target, data;
             try {
                 signal.throwIfAborted();
@@ -64,7 +71,8 @@ class IndustryTasks {
                     if (signal.aborted) return;
                     status.job = { ...query, from, to, requestedTo: target.to };
                 };
-                data = await this.collect({ page: session.page, target, signal, progress, onRange });
+                data = await this.collect({ page: session.page, target, signal, progress, onRange, expectedShop });
+                if (expectedShop && data.shop !== expectedShop) throw new ReportError('罗盘店铺与当前店铺不符，请核对登录账号');
             } finally {
                 overlay.dispose();
                 await session.close();

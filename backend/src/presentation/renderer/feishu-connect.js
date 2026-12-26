@@ -33,6 +33,7 @@ window.createFeishuConnect = function ({ byId, requestJson, requestError, update
         connected: ['已绑定'],
         starting: ['正在连接飞书…'],
         waiting: ['请用飞书扫码授权'],
+        personalDrive: ['授权个人云盘'],
         checking: ['正在核对应用权限…'],
         approval: ['等待管理员审批', '已审批，继续'],
         confirm: ['核对应用和所有者'],
@@ -47,9 +48,13 @@ window.createFeishuConnect = function ({ byId, requestJson, requestError, update
     let session = null;
     let saved = null;
 
-    function setupSummary({ restore, resume }) {
-        if (restore) return { action: '确认恢复', text: '重新关联「小助手同步」中的排班表。' };
-        if (resume) return { action: '继续初始化', text: '继续在「小助手同步」中初始化排班表。' };
+    function setupSummary({ restore, resume, personalDrive, existingFolder, existingBase }) {
+        const folder = personalDrive ? '个人云盘的「小助手同步」文件夹' : '「小助手同步」';
+        if (restore) return { action: '确认恢复', text: `重新关联${folder}中的排班表。` };
+        if (resume) return { action: '继续初始化', text: `继续在${folder}中初始化排班表。` };
+        if (personalDrive && existingBase) return { action: '确认创建', text: '使用已有多维表格，只补建排班子表。' };
+        if (personalDrive && existingFolder) return { action: '确认创建', text: '在云盘已有的「小助手同步」文件夹中新建排班表。' };
+        if (personalDrive) return { action: '确认创建', text: '在个人云盘创建「小助手同步」文件夹，存放排班表和直播大屏。' };
         return { action: '确认创建', text: '应用将向所有者共享「小助手同步」文件夹，并转交新建的排班表。' };
     }
 
@@ -61,7 +66,8 @@ window.createFeishuConnect = function ({ byId, requestJson, requestError, update
         const expanded = !fields.hidden;
         panel.dataset.phase = phase;
         panel.dataset.manual = String(expanded);
-        const [heading, label] = labels[phase];
+        const driveScan = phase === 'waiting' && session.personalDrive;
+        const [heading, label] = labels[driveScan ? 'personalDrive' : phase];
         const summary = phase === 'confirm' ? session.summary : null;
         if (title.textContent !== heading) title.textContent = heading;
         manual.hidden = Boolean(session);
@@ -89,6 +95,7 @@ window.createFeishuConnect = function ({ byId, requestJson, requestError, update
         else link.removeAttribute('href');
         link.textContent = phase === 'connected' ? '打开多维表格' : '查看权限';
         message.textContent = phase === 'disconnect' ? '仅解除本机绑定，不会删除飞书云端文档。'
+            : driveScan ? '请用同一飞书账号再次扫码。'
             : phase === 'waiting' ? '重装后请选择原应用，才能恢复同步。'
             : !expanded && dirty ? '请先保存手动配置。' : session?.message || '';
         message.hidden = !message.textContent;
@@ -149,7 +156,10 @@ window.createFeishuConnect = function ({ byId, requestJson, requestError, update
         }
         current.sessionId = data.sessionId;
         if (phase === 'waiting') {
-            current.qrCode = data.qrCode || current.qrCode;
+            const personalDrive = data.personalDrive === true;
+            if (personalDrive) current.registered = true;
+            current.qrCode = data.qrCode || (current.personalDrive === personalDrive && current.qrCode);
+            current.personalDrive = personalDrive;
             if (!/^data:image\/svg\+xml;base64,[a-zA-Z0-9+/]+=*$/.test(current.qrCode)) {
                 return failed('error', '无法读取二维码。');
             }

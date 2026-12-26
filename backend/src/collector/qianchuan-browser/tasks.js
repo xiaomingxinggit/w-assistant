@@ -7,6 +7,7 @@ const { syncRoster, readSavedRoster } = require('../dingtalk-roster');
 const { createCollectionStatus } = require('../collection-status');
 const { createCollectionLog, watchSession } = require('./collection-log');
 const { shops, openShops } = require('./shop');
+const { enterFromDoudian, prepareReportPage } = require('./entry');
 const { ReportError } = require('./network');
 
 const collect = {
@@ -206,10 +207,12 @@ class CollectionTasks {
         const overlay = createCollectionStatus();
         const name = job.type === 'performance' ? '直播业绩' : '千川商品';
         const log = this.log;
-        const monitor = watchSession(log, signal);
-        let session, browser;
-        const progress = (message, waitingForVerification) => {
+        const embedded = Boolean(this.browser.embedded);
+        let session, browser, page, monitor;
+        const progress = (message, waitingForVerification, target) => {
             if (signal.aborted || (this.waitingForVerification && waitingForVerification === undefined)) return;
+            if (waitingForVerification) session?.show?.(target || page || session.page);
+            if (waitingForVerification === false) session?.resume?.();
             this.waitingForVerification = waitingForVerification === true;
             this.message = display(message);
             log('progress', { message: this.message, waitingForVerification });
@@ -224,6 +227,7 @@ class CollectionTasks {
                 try { return await operation(); }
                 catch (error) {
                     ensureActive();
+                    if (embedded) throw error;
                     if (session.recover && !session.page.isClosed() && /page\.goto|Target .*closed|Execution context was destroyed/.test(error.message)) {
                         await session.page.waitForEvent('close', { timeout: 800 }).catch(() => {});
                     }
@@ -231,6 +235,7 @@ class CollectionTasks {
                     if (retry >= 2) throw new ReportError('千川标签页连接反复断开，请检查 Chrome 扩展后继续');
                     progress('正在等待 Chrome 重新连接千川标签页', false);
                     await session.recover();
+                    page = session.page;
                     monitor.watch(session.page, 'qianchuan');
                     progress('正在重新核对千川账户');
                     overlay.attach(session.page);
@@ -238,19 +243,40 @@ class CollectionTasks {
                 }
             }
         };
-        const open = async () => {
+        const open = async shop => {
             if (browser) return browser;
-            session = await this.browser.open(signal, progress);
+            session = await this.browser.open(signal, progress, shop);
+            monitor = watchSession(log, signal);
             ensureActive();
             monitor.watch(session.page, 'doudian');
             overlay.attach(session.page);
-            await session.enter(progress);
+            if (embedded) {
+                page = await enterFromDoudian(session.page, signal, progress, shop);
+                await prepareReportPage(page);
+            } else {
+                await session.enter(progress);
+                page = session.page;
+            }
             ensureActive();
-            monitor.watch(session.page, 'qianchuan');
-            overlay.attach(session.page);
-            browser = await withPage('正在核对千川账户', () => this.drivers.openShops(session.page, job.type, signal, progress));
+            monitor.watch(page, 'qianchuan');
+            overlay.attach(page);
+            browser = await withPage('正在核对千川账户', () => this.drivers.openShops(page, job.type, signal, progress, shop));
             ensureActive();
             return browser;
+        };
+        const close = async outcome => {
+            if (!session) return;
+            const keepPlan = embedded && outcome === 'completed' && browser?.needsRestore === false;
+            if (embedded && browser && !signal.aborted) {
+                try { await browser.restore(); }
+                catch { warn('未能恢复原店铺，请检查千川当前账户'); }
+            }
+            monitor.closing(signal.aborted ? 'aborted' : outcome);
+            try { await session.close(keepPlan ? { keepPlan } : undefined); }
+            finally {
+                monitor.dispose();
+                session = browser = page = null;
+            }
         };
         let outcome = 'error';
         try {
@@ -277,7 +303,7 @@ class CollectionTasks {
             }
             ensureActive();
             if (!task.order.length) {
-                const { order, plansFirst } = await open();
+                const { order, plansFirst } = embedded ? { order: [...shops], plansFirst: false } : await open();
                 task.order = order;
                 task.plansFirst = plansFirst;
                 this.checkpoint();
@@ -289,7 +315,7 @@ class CollectionTasks {
                     task.plansFirst ? ['products', 'materials'] : ['materials', 'products'];
                 const missing = stages.filter(stage => !task.pending[stage]);
                 if (missing.length) {
-                    await open();
+                    await open(embedded ? shop : undefined);
                     const identity = await withPage('正在核对 ' + shop, () => browser.select(shop));
                     ensureActive();
                     if (task.account && task.account !== identity.account) throw new ReportError('当前账户与暂存结果不匹配，请检查店铺');
@@ -298,12 +324,12 @@ class CollectionTasks {
                         const stageState = {};
                         const shopNumber = task.index + 1;
                         const result = await withPage('正在采集' + stageNames[stage], () => this.drivers[stage]({
-                            ...identity, page: session.page, job, shop, signal, progress, warn, stageState,
+                            ...identity, page, job, shop, signal, progress, warn, stageState,
                             log: (event, fields) => log(event, { ...fields, stage: stageNames[stage], shopNumber }),
                             attachPage: overlay.attach
                         }));
                         ensureActive();
-                        await identity.verify(session.page);
+                        await identity.verify(page);
                         ensureActive();
                         const collectedAt = new Date().toISOString();
                         const batch = {};
@@ -317,6 +343,7 @@ class CollectionTasks {
                         Object.assign(task.pending, batch);
                         this.checkpoint();
                     }
+                    if (embedded) await close('completed');
                 }
                 for (const snapshot of Object.values(task.pending)) {
                     ensureActive();
@@ -349,12 +376,7 @@ class CollectionTasks {
             outcome = 'completed';
         } finally {
             overlay.dispose();
-            try {
-                if (session) monitor.closing(signal.aborted ? 'aborted' : outcome);
-                await session?.close();
-            } finally {
-                monitor.dispose();
-            }
+            await close(outcome);
         }
     }
 }

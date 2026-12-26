@@ -11,6 +11,8 @@ const bindingError = '飞书电子表格与云端登记不一致，请核对绑�
 const importTasks = '/drive/v1/import_tasks';
 const uncertain = '上次导入结果不确定，请先核对飞书同步文件夹，避免重复建表。';
 
+class SheetMismatch extends ReportError {}
+
 function validSheetUrl(url, token) {
     if (!token || !id.test(token) || !URL.canParse(url)) return false;
     const parsed = new URL(url);
@@ -31,6 +33,10 @@ async function documentAccess(request, type, token, { appId, ownerId, workspace 
         !/^ou_[\w-]{10,}$/.test(ownerId) || (appOpenId !== undefined &&
             (appOpenId === ownerId || !/^ou_[\w-]{10,}$/.test(appOpenId)))) {
         throw new ReportError('请核对新建文档和所有者。');
+    }
+    if (workspace?.personalRoot) {
+        if (await owner(request, type, token) !== ownerId) throw new ReportError('飞书文档所有者不一致，已暂停同步。');
+        return { personal: true };
     }
     const isApp = value => value === appId || (appOpenId !== undefined && value === appOpenId);
     const members = '/drive/v1/permissions/' + token + '/members';
@@ -57,8 +63,8 @@ async function documentAccess(request, type, token, { appId, ownerId, workspace 
 }
 
 async function assertAppOwned(request, type, token, binding) {
-    const { createdByApp } = await documentAccess(request, type, token, binding, true);
-    if (!createdByApp) throw new ReportError('飞书文档所有者不是当前应用，已暂停建表。');
+    const { createdByApp, personal } = await documentAccess(request, type, token, binding, true);
+    if (!personal && !createdByApp) throw new ReportError('飞书文档所有者不是当前应用，已暂停建表。');
 }
 
 async function transferCreatedDocument(request, type, token, binding, newlyCreated = false) {
@@ -66,9 +72,12 @@ async function transferCreatedDocument(request, type, token, binding, newlyCreat
     const access = await documentAccess(request, type, token, binding, newlyCreated);
     const { members, list, createdByApp, isApp } = access;
     let { current } = access;
-    if (createdByApp) {
+    if (createdByApp || (access.personal && newlyCreated)) {
         await request('/drive/v2/permissions/' + token + '/public?type=' + type,
             { external_access_entity: 'closed', link_share_entity: 'closed' }, false, 'PATCH');
+    }
+    if (access.personal) return;
+    if (createdByApp) {
         if (!(await list()).some(member => member.member_id === ownerId && ['edit', 'full_access'].includes(member.perm))) {
             await request(members + '?type=' + type + '&need_notification=false',
                 { member_type: 'openid', member_id: ownerId, perm: 'edit', type: 'user' });
@@ -92,12 +101,12 @@ async function transferCreatedDocument(request, type, token, binding, newlyCreat
 async function queryTabs(request, token, book) {
     const { data } = await request('/sheets/v3/spreadsheets/' + token + '/sheets/query');
     const tabs = data?.sheets;
-    if (!Array.isArray(tabs) || !tabs.length || tabs.length !== book.SheetNames.length) throw new ReportError(layoutError);
+    if (!Array.isArray(tabs) || !tabs.length || tabs.length !== book.SheetNames.length) throw new SheetMismatch(layoutError);
     tabs.sort((a, b) => a?.index - b?.index);
     const seen = new Set();
     for (const [index, tab] of tabs.entries()) {
         if (tab?.index !== index || tab.title !== book.SheetNames[index] || typeof tab.sheet_id !== 'string' ||
-            !id.test(tab.sheet_id) || seen.has(tab.sheet_id)) throw new ReportError(layoutError);
+            !id.test(tab.sheet_id) || seen.has(tab.sheet_id)) throw new SheetMismatch(layoutError);
         seen.add(tab.sheet_id);
     }
     return tabs;
@@ -167,7 +176,7 @@ async function importSheet(options, pending, book) {
         await saveSheet({ ...sheet, pending });
         pending = await resolveImport(options, pending, book);
     }
-    progress('正在转交电子表格');
+    progress(sheet.workspace.personalRoot ? '正在核对电子表格' : '正在转交电子表格');
     await space.assertFile('sheet', pending.sheetToken);
     if (sheet.pending?.sheetToken) await registeredTabs(request, pending, book);
     await transferCreatedDocument(request, 'sheet', pending.sheetToken, sheet, true);
@@ -207,10 +216,10 @@ function sameValue(cell, value) {
     return normalize(source) === normalize(value);
 }
 
-async function verifyLayout(request, target, book, beforeRepair) {
+async function verifyLayout(request, target, book, beforeRepair, tabs) {
     const { utils } = require('xlsx-js-style/dist/xlsx.bundle.js');
     const api = '/sheets/v2/spreadsheets/' + target.sheetToken;
-    const tabs = await registeredTabs(request, target, book);
+    tabs ??= await registeredTabs(request, target, book);
     let changed = false;
     const ids = new Map();
     for (const [index, name] of book.SheetNames.entries()) {
@@ -222,10 +231,10 @@ async function verifyLayout(request, target, book, beforeRepair) {
         for (const m of tab.merges || []) {
             const range = utils.encode_range({ s: { r: m.start_row_index || 0, c: m.start_column_index || 0 },
                 e: { r: m.end_row_index, c: m.end_column_index } });
-            if (!expected.delete(range)) throw new ReportError(layoutError);
+            if (!expected.delete(range)) throw new SheetMismatch(layoutError);
         }
         if (!expected.size) continue;
-        if (!beforeRepair) throw new ReportError(layoutError);
+        if (!beforeRepair) throw new SheetMismatch(layoutError);
         // 导入时可能裁掉超出有效数据区的空白合并列，只在新表上补齐空白区域。
         const columns = tab.grid_properties.column_count;
         const end = utils.decode_range(sheet['!ref']).e;
@@ -259,10 +268,15 @@ function cellValue(cell, runs) {
     });
 }
 
-async function updateValues({ request, api, sheetId, source, previous, canUpdate, beforeWrite, name, richCells }) {
+async function updateValues({ request, api, sheetId, source, previous, canUpdate, beforeWrite, name, richCells, grid }) {
     const { utils } = require('xlsx-js-style/dist/xlsx.bundle.js');
-    if (!source['!ref']) return;
-    const bounds = utils.decode_range(source['!ref']);
+    if (!source['!ref'] && !grid) return;
+    const bounds = utils.decode_range(source['!ref'] || 'A1');
+    if (grid) {
+        // 复用前需排除原件范围以外的手工数据，包括空白工作表上的内容。
+        bounds.e.r = Math.max(bounds.e.r, (grid.row_count || 1) - 1);
+        bounds.e.c = Math.max(bounds.e.c, (grid.column_count || 1) - 1);
+    }
     if (previous?.['!ref']) {
         const old = utils.decode_range(previous['!ref']);
         bounds.e.r = Math.max(bounds.e.r, old.e.r);
@@ -283,7 +297,7 @@ async function updateValues({ request, api, sheetId, source, previous, canUpdate
                 const cell = source[address], before = previous?.[address];
                 const value = values[r]?.[c];
                 if (sameValue(cell, value) && (!allowWrite || cell?.f === before?.f)) continue;
-                if (!allowWrite || !sameValue(before, value)) throw new ReportError(mismatch);
+                if (!allowWrite || !sameValue(before, value)) throw new SheetMismatch(mismatch);
                 const next = cellValue(cell, richCells.get(name + '!' + address));
                 changes.push({ range: sheetId + '!' + address + ':' + address, values: [[next]] });
             }
@@ -298,6 +312,35 @@ async function updateValues({ request, api, sheetId, source, previous, canUpdate
     if (changes.length) scan(await read(), false);
 }
 
+async function registerDiscovered({ table, space, sheet, roster, previous, previousHash }, { sheetToken, url }, book, read) {
+    if (!sheet.workspace?.personalRoot) throw new ReportError(bindingError);
+    const { request } = table;
+    const api = '/sheets/v2/spreadsheets/' + sheetToken;
+    const check = async source => {
+        const tabs = await queryTabs(request, sheetToken, source);
+        const tabIds = tabs.map(tab => tab.sheet_id);
+        if (sheet.tabIds && !isDeepStrictEqual(sheet.tabIds, tabIds)) throw new ReportError(bindingError);
+        await verifyLayout(request, { sheetToken }, source, false, tabs);
+        for (const tab of tabs) {
+            await updateValues({ request, api, sheetId: tab.sheet_id, source: source.Sheets[tab.title],
+                grid: tab.grid_properties || {}, canUpdate: false });
+        }
+        return tabIds;
+    };
+    let hash = roster.hash, tabIds;
+    try {
+        tabIds = await check(book);
+    } catch (error) {
+        if (!(error instanceof SheetMismatch) || !previous || previousHash === roster.hash) throw error;
+        tabIds = await check(read(previous));
+        hash = previousHash;
+    }
+    await assertAppOwned(request, 'sheet', sheetToken, sheet);
+    const record = { sheetToken, url, hash, tabIds };
+    await space.saveSheet(record);
+    return record;
+}
+
 async function syncSheet(options) {
     const { table, space, roster, previous, previousHash, previousUrl, progress } = options;
     let { sheet } = options;
@@ -307,7 +350,8 @@ async function syncSheet(options) {
     });
     const book = read(roster.bytes);
     const pending = sheet.pending && await resolveImport(options, sheet.pending, book);
-    const saved = await space.getSheet(pending?.sheetToken);
+    let saved = await space.getSheet(pending?.sheetToken, previousUrl);
+    if (saved?.discovered && (!sheet.workspace?.personalRoot || pending)) throw new ReportError(bindingError);
     const registered = pending && saved?.sheetToken === pending.sheetToken;
     if (registered) {
         if (saved.url !== pending.url || saved.hash !== pending.hash ||
@@ -326,7 +370,12 @@ async function syncSheet(options) {
     if (!pending && saved) {
         if (!validSheetUrl(saved.url, saved.sheetToken)) throw new ReportError(bindingError);
         await transferCreatedDocument(request, 'sheet', saved.sheetToken, sheet);
-        sheet = { ...sheet, ...saved, hash: interrupted ? saved.hash : previousHash || saved.hash };
+        if (saved.discovered) {
+            saved = await registerDiscovered(options, saved, book, read);
+            sheet = { ...sheet, ...saved };
+        } else {
+            sheet = { ...sheet, ...saved, hash: interrupted ? saved.hash : previousHash || saved.hash };
+        }
     }
     const different = sheet.hash !== roster.hash;
     if (sheet.sheetToken && different && !sheet.pending && !previous) throw new ReportError('缺少上次同步的原件，请核对电子表格绑定。');

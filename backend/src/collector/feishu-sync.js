@@ -207,7 +207,7 @@ class FeishuSync {
                     staged = current;
                 };
                 const result = await syncFeishuRoster({ config, roster: current, signal, progress, sheet, saveSheet, stageSheet,
-                    fetchImpl: this.fetchImpl });
+                    fetchImpl: this.fetchImpl, settings: this.settings });
                 const last = {
                     key: dest.key, syncedAt: new Date().toISOString(), latest: current.latest,
                     modifiedAt: current.modifiedAt, sheets: result.sheets, shifts: result.shifts, hash: current.hash,

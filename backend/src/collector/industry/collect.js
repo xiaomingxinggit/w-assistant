@@ -23,7 +23,7 @@ const productSources = {
         filters: { rank_data_type: '1', sort_field: 'pay_amt', is_asc: 'false', top_myshop: 'false' }
     }
 };
-const messages = {
+const reportMessages = {
     login: '未能确认罗盘账户，请在 Chrome 登录抖店后重试',
     outside: '当前罗盘账户与授权店铺不符，请在 Chrome 确认登录店铺',
     route: '无法从商品卡菜单打开指定榜单，请检查店铺权限和页面入口',
@@ -88,7 +88,11 @@ async function responseResult(request) {
     return { status: 0, body: null };
 }
 
-async function collectRanking({ page, target, signal, progress = () => {}, onRange = () => {} }, shopIdHashes) {
+async function collectRanking({ page, target, signal, progress = () => {}, onRange = () => {}, expectedShop }, shopIdHashes) {
+    const messages = expectedShop ? { ...reportMessages,
+        login: '未能确认罗盘账户，请在内置浏览器中登录抖店后重试',
+        outside: '当前罗盘账户与目标店铺不符，请登录 ' + expectedShop
+    } : reportMessages;
     const product = target.kind === 'product';
     const pageSize = product ? 10 : 20;
     const path = '/shop/chance/merchandise-' + (product ? 'product' : 'shop') + '-rank';
@@ -115,7 +119,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
 
     function checkOpen() {
         signal?.throwIfAborted();
-        if (page.isClosed()) throw new ReportError('罗盘标签页已关闭或扩展连接已断开');
+        if (page.isClosed()) throw new ReportError(expectedShop ? '罗盘标签页已关闭' : '罗盘标签页已关闭或扩展连接已断开');
         if (accountFailure) throw new ReportError(accountFailure);
     }
 
@@ -136,7 +140,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
             throw new ReportError('罗盘未返回所选日期的榜单，请稍后重试');
         }
         if ([401, 403].includes(status) || [401, 403].includes(body?.st) || /登录|无权限|未授权|没有权限/.test(body?.msg)) {
-            throw new ReportError('请在 Chrome 检查罗盘登录和榜单权限');
+            throw new ReportError(expectedShop ? '请在内置浏览器检查罗盘登录和榜单权限' : '请在 Chrome 检查罗盘登录和榜单权限');
         }
         if (status && status !== 200 && status < 500 && ![408, 429].includes(status)) throw new ReportError(messages.response);
         if (!templateOnly) throw new RankLoadError(messages.response);
@@ -182,7 +186,8 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
             } catch (error) {
                 checkOpen();
                 if (error !== verification && !await captcha.isVisible()) throw error;
-                progress('遇到滑块验证码，请在 Chrome 完成罗盘验证', true);
+                if (expectedShop) progress('请在内置浏览器完成罗盘验证', true, page);
+                else progress('遇到滑块验证码，请在 Chrome 完成罗盘验证', true);
                 while (await captcha.isVisible()) {
                     checkOpen();
                     await delay(300, null, { signal });
@@ -255,7 +260,8 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         }
 
         const current = watching && !watching.url && watching.match(url) ? watching : null;
-        if (current) current.url = url;
+        const login = current && expectedShop && stage === 'login';
+        if (current && !login) current.url = url;
         // 页面可能并发刷新账户，且后发的账户响应可能先于首个登录响应返回。
         if (pendingAccounts >= 32) {
             accountFailure = messages.login;
@@ -264,13 +270,17 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         pendingAccounts++;
         const { body } = await responseResult(request);
         pendingAccounts--;
-        if (current) current.body = body;
+        if (login && body?.st !== 0) {
+            current.loginRequired = true;
+            return;
+        }
+        if (current && current.body === undefined) Object.assign(current, { url, body });
         if (body?.st !== 0) {
             if (!current) accountFailure = messages.login;
             return;
         }
         const name = body.data?.account_name;
-        if (!matchesAccount(name, body.data?.account_id, shopIdHashes)) {
+        if ((expectedShop && name !== expectedShop) || !matchesAccount(name, body.data?.account_id, shopIdHashes)) {
             accountFailure = shop ? messages.changed : messages.outside;
         } else if (shop && shop !== name) accountFailure = messages.changed;
         else shop = name;
@@ -281,15 +291,22 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
         try {
             await action();
             const start = Date.now();
+            const login = expectedShop && stage === 'login';
+            let prompted = false;
             for (;;) {
                 await ready();
                 const { url, body } = current;
                 if (body !== undefined) {
                     await confirmResponse({ body });
+                    if (prompted) progress('正在重新核对罗盘店铺', false);
                     return { url, body };
                 }
                 // 给页面自行补发的请求留出时间，成功响应必须与自己的 URL 一起使用。
                 const elapsed = Date.now() - start;
+                if (login && !prompted && (current.loginRequired || elapsed > 4000 || new URL(page.url()).origin !== origin)) {
+                    prompted = true;
+                    progress('请在内置浏览器登录 ' + expectedShop, true, page);
+                }
                 const slot = current.direct ? 'direct' : 'template';
                 const entry = current[slot];
                 if (entry) {
@@ -297,7 +314,7 @@ async function collectRanking({ page, target, signal, progress = () => {}, onRan
                 } else if (allowFallback && (elapsed >= 2600 || (elapsed >= 600 && await canRefresh()))) {
                     throw new RankLoadError(messages.response);
                 }
-                if (elapsed >= 30000) {
+                if (elapsed >= (login ? 180000 : 30000)) {
                     throw new ReportError(messages[stage]);
                 }
                 await delay(150, null, { signal });

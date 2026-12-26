@@ -45,7 +45,7 @@ async function fixture(t) {
                 headers: { Origin: from, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             const data = await response.json();
             assert.equal(response.headers.get('cache-control'), 'no-store');
-            assert.doesNotMatch(JSON.stringify(data), /test-secret|test-token|private@example|123456789|appSecret|device_code/);
+            assert.doesNotMatch(JSON.stringify(data), /test-secret|test-token|personal-token|refresh-private|personal-code|private@example|123456789|appSecret|device_code/);
             return { status: response.status, ...data };
         }
         const start = () => request({ action: 'start' });
@@ -79,13 +79,20 @@ test('换到空白本地配置后，选择同一应用只恢复已登记的排�
     const { api, dir, credentials, scans, open, ...first } = await fixture(t);
     const id = await first.scan();
     scans[0].resolve(credentials);
-    assert.equal((await first.phase(id, 'confirm')).restore, false);
+    const offer = await first.phase(id, 'confirm');
+    assert.equal(offer.restore, false);
+    assert.equal(offer.personalDrive, true);
     assert.deepEqual(api.drive.writes, []);
+    assert.deepEqual(api.personal.writes, []);
     assert.equal((await first.action(id, 'confirm')).phase, 'connected');
     const initial = await first.request(undefined, '/api/feishu/sync');
-    assert.equal(initial.folderUrl, api.drive.workspace.folderUrl);
-    api.drive.add('bitable', 'userData', '直播间排班表', api.drive.root);
-    api.drive.add('bitable', 'copy', '直播间排班表');
+    assert.equal(initial.folderUrl, api.personal.workspace.folderUrl);
+    assert.deepEqual(api.personal.writes, ['folder']);
+    assert.equal(api.personal.files.get(api.appToken).parent_token, 'fldPersonal');
+    assert.ok(!api.drive.files.has(api.appToken));
+    assert.doesNotMatch([...api.drive.uploads.values()].join(''), /personal-token|refresh-private/);
+    api.personal.add('bitable', 'userData', '直播间排班表', api.personal.root);
+    api.personal.add('bitable', 'copy', '直播间排班表');
     api.requests.length = 0;
     const writes = api.drive.writes.length;
     const next = await open(path.join(dir, 'reinstalled'));
@@ -96,10 +103,131 @@ test('换到空白本地配置后，选择同一应用只恢复已登记的排�
     const restored = await next.request(undefined, '/api/feishu/sync');
     assert.equal(restored.url, initial.url);
     assert.equal(restored.folderUrl, initial.folderUrl);
+    assert.equal(api.driveScans, 2);
     assert.equal(api.created, 1);
     assert.equal(api.drive.writes.length, writes);
     assert.ok(api.requests.every(([method, url]) => !/userData|copy/.test(url) &&
         (method === 'GET' || /\/auth\/|\/metas\/batch_query/.test(url))));
+});
+
+function seedRoster(api) {
+    api.seedFolder();
+    api.personal.add('bitable', api.appToken, '直播间排班表').url = 'https://example.feishu.cn/base/sampleBase';
+    api.owners.set(api.appToken, api.ownerId);
+    api.tables.push({ name: '直播间排班表', table_id: api.tableId });
+    const columns = { 人员: 1, 岗位: 3, 日期: 5, 附件: 17, 店铺: 1, 时段: 1, 工时: 2, 工作表: 1, 单元格: 1, 原始排班: 1, 同步标识: 1 };
+    api.fields = Object.entries(columns).map(([field_name, type]) => ({ field_name, type }));
+}
+
+test('设置页只用个人身份测试已绑定的云盘排班表，其他子表和手动凭证仍用应用身份', async t => {
+    const { api, credentials, scans, scan, phase, action, request } = await fixture(t);
+    const id = await scan();
+    scans[0].resolve(credentials);
+    await phase(id, 'confirm');
+    assert.equal((await action(id, 'confirm')).phase, 'connected');
+    const { url } = await request(undefined, '/api/feishu/sync');
+    const fetchImpl = api.fetchImpl;
+    const reads = [];
+    api.fetchImpl = (url, options) => {
+        if (options.body?.get?.('grant_type') === 'client_credentials') {
+            return Response.json({ code: 0, access_token: 'test-token' });
+        }
+        if (new URL(url).pathname.endsWith('/records/search')) {
+            reads.push(options.headers.Authorization);
+            return Response.json({ code: 0, data: { items: [{ fields: { test: 'private@example' } }] } });
+        }
+        return fetchImpl(url, options);
+    };
+    const testDraft = draft => request({ appId: api.appId, documentUrl: url, ...draft }, '/api/settings/feishu/test');
+    for (const draft of [{}, { tableId: 'manualTable' }, { appSecret: 'manual-secret' }]) {
+        const result = await testDraft(draft);
+        assert.equal(result.ok, true, result.message);
+    }
+    assert.deepEqual(reads, ['Bearer personal-token', 'Bearer test-token', 'Bearer test-token']);
+    api.driveOwner = 'ou_other_owner';
+    const changed = await testDraft({});
+    assert.equal(changed.ok, false);
+    assert.match(changed.message, /授权人|所有者/);
+    assert.equal(reads.length, 3);
+});
+
+test('首次扫码按本人云盘目录和排班字段关联已有表，保留其余子表，缺失时只补排班子表', async t => {
+    for (const existing of [true, false]) {
+        const { api, credentials, scans, scan, phase, action, server } = await fixture(t);
+        seedRoster(api);
+        if (!existing) api.tables.pop();
+        const id = await scan();
+        scans[0].resolve(credentials);
+        const offer = await phase(id, 'confirm');
+        assert.equal(offer.restore, existing);
+        assert.equal(offer.existingFolder, true);
+        assert.equal(offer.existingBase, true);
+        assert.deepEqual(api.drive.writes, []);
+        assert.equal(api.tables.length, existing ? 2 : 1);
+        const result = await action(id, 'confirm');
+        assert.equal(result.phase, 'connected', result.message);
+        assert.equal(api.created, 0);
+        assert.equal(api.tables.length, 2);
+        assert.equal(api.tables[0].table_id, 'defaultTable');
+        assert.equal(api.requests.filter(([method, route]) => method === 'POST' && route.endsWith('/tables')).length, existing ? 0 : 1);
+        assert.equal((await server.feishuSync.destination()).tableId, api.tableId);
+        assert.deepEqual(api.personal.writes, []);
+        assert.equal(api.restricted.size, 0);
+    }
+});
+
+test('已有排班多维表补建子表后核验失败，重试沿用原子表并保留共享设置', async t => {
+    const { api, credentials, scans, scan, phase, action, start, server } = await fixture(t);
+    seedRoster(api);
+    api.tables.pop();
+    const first = await scan();
+    scans[0].resolve(credentials);
+    await phase(first, 'confirm');
+    api.badFields = true;
+    assert.match((await action(first, 'confirm')).message, /字段/);
+    assert.equal(api.tables.length, 2);
+    api.badFields = false;
+    const next = (await start()).sessionId;
+    assert.equal((await phase(next, 'confirm')).resume, true);
+    const result = await action(next, 'confirm');
+    assert.equal(result.phase, 'connected', result.message);
+    assert.equal((await server.feishuSync.destination()).tableId, api.tableId);
+    assert.equal(api.created, 0);
+    assert.equal(api.requests.filter(([method, route]) => method === 'POST' && route.endsWith('/tables')).length, 1);
+    assert.equal(api.tables[0].table_id, 'defaultTable');
+    assert.equal(api.restricted.size, 0);
+});
+
+test('个人云盘授权不符、文件夹重名、表结构不符时不创建也不接管', async t => {
+    const { api, credentials, scans, scan, phase, start } = await fixture(t);
+    api.driveOwner = 'ou_someone_else';
+    const id = await scan();
+    scans[0].resolve(credentials);
+    assert.match((await phase(id, 'error')).message, /一致|所有者/);
+    api.driveOwner = api.ownerId;
+    seedRoster(api);
+    api.personal.add('folder', 'conflict', '小助手同步', api.personal.root);
+    assert.match((await phase((await start()).sessionId, 'error')).message, /重复|同名/);
+    api.personal.files.delete('conflict');
+    api.badFields = true;
+    assert.match((await phase((await start()).sessionId, 'error')).message, /字段/);
+    assert.equal(api.created, 0);
+    assert.deepEqual(api.drive.writes, []);
+    assert.deepEqual(api.personal.writes, []);
+});
+
+test('确认前已有目录新出现排班表时要求重新核对，不重复创建', async t => {
+    const { api, credentials, scans, scan, action, phase } = await fixture(t);
+    api.seedFolder();
+    const id = await scan();
+    scans[0].resolve(credentials);
+    const offer = await phase(id, 'confirm');
+    assert.equal(offer.existingFolder, true);
+    assert.equal(offer.existingBase, false);
+    seedRoster(api);
+    assert.equal((await action(id, 'confirm')).phase, 'error');
+    assert.equal(api.created, 0);
+    assert.deepEqual(api.drive.writes, []);
 });
 
 test('仅本机凭证丢失时扫码锁定原应用，不接受其他应用，恢复后保留已有同步记录', async t => {
@@ -113,6 +241,8 @@ test('仅本机凭证丢失时扫码锁定原应用，不接受其他应用，�
     await first.server.feishuSync.operation;
     const initial = await first.server.feishuSync.view();
     assert.equal(initial.state, 'completed', initial.message);
+    assert.equal(api.personal.files.get('native1').parent_token, 'fldPersonal');
+    assert.equal(api.driveScans, 1);
     const earlier = await fs.readFile(first.server.feishuSync.binding, 'utf8');
     await first.settings.patch({ appSecret: '' });
     const next = await open(dir);
@@ -143,8 +273,8 @@ test('恢复确认期间原表被移出专用文件夹，禁止重新建表或�
     const second = await next.scan();
     scans[1].resolve(credentials);
     assert.equal((await next.phase(second, 'confirm')).restore, true);
-    api.drive.files.get(api.appToken).parent_token = api.drive.root;
-    api.drive.add('bitable', 'replacement', '直播间排班表');
+    api.personal.files.get(api.appToken).parent_token = api.personal.root;
+    api.personal.add('bitable', 'replacement', '直播间排班表');
     const result = await next.action(second, 'confirm');
     assert.equal(result.phase, 'error');
     assert.match(result.message, /文件夹|同步区/);
@@ -274,7 +404,7 @@ for (const change of ['手动更换密钥', '仅更换应用']) {
     });
 }
 
-test('管理员审批可在重启后继续，权限不足只重试同一个应用，转交失败不重复建表', async t => {
+test('管理员审批可在重启后继续，权限不足只重试同一个应用，限制分享失败不重复建表', async t => {
     const { api, action, scan, phase, scans, credentials, open } = await fixture(t);
     api.noPermission = true;
     const id = await scan();
@@ -290,9 +420,9 @@ test('管理员审批可在重启后继续，权限不足只重试同一个应�
     api.noPermission = false;
     await next.action(resumed.sessionId, 'retry');
     await next.phase(resumed.sessionId, 'confirm');
-    api.failTransfer = true;
+    api.failRestrict = true;
     assert.equal((await next.action(resumed.sessionId, 'confirm')).phase, 'approval');
-    api.failTransfer = false;
+    api.failRestrict = false;
     await next.action(resumed.sessionId, 'retry');
     await next.phase(resumed.sessionId, 'confirm');
     assert.equal((await next.action(resumed.sessionId, 'confirm')).phase, 'connected');
@@ -300,13 +430,19 @@ test('管理员审批可在重启后继续，权限不足只重试同一个应�
     assert.equal(scans.length, 1);
 });
 
-test('仅用户授权不足以同步，确认前权限被撤回也不建表，重新审批仍用原应用', async t => {
+test('用户缺少电子表格权限时不发云盘二维码，确认前撤回应用权限也不建表，重试仍用原应用', async t => {
     const { api, action, scan, phase, scans, credentials } = await fixture(t);
     const id = await scan();
-    api.scopes = [{ scope: 'bitable:app', token_types: ['user'] }, { scope: 'drive:drive', token_types: ['tenant'] }];
+    api.scopes = [{ scope: 'bitable:app', token_types: ['user'] }, { scope: 'bitable:app', token_types: ['user'] },
+        { scope: 'offline_access', token_types: ['user'] }, { scope: 'drive:drive', token_types: ['user'] },
+        { scope: 'drive:drive', token_types: ['tenant'] }];
     scans[0].resolve({ ...credentials, openId: '' });
     assert.match((await phase(id, 'approval')).message, /bitable:app/);
     api.scopes[0].token_types = ['tenant'];
+    await action(id, 'retry');
+    assert.match((await phase(id, 'approval')).message, /用户身份 sheets:spreadsheet/);
+    assert.equal(api.driveScans, 0);
+    api.scopes.unshift({ scope: 'sheets:spreadsheet', token_types: ['user'] });
     await action(id, 'retry');
     await phase(id, 'confirm');
     api.scopes.pop();

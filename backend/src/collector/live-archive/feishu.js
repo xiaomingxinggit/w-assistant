@@ -58,11 +58,12 @@ async function receiver(settings, appId, required = true) {
 
 function belongsTo(binding, owner, shop) {
     return owner && binding?.appId === owner.appId && binding.ownerId === owner.ownerId && binding.shop === shop &&
+        binding.workspace?.personalRoot === owner.workspace.personalRoot &&
         binding.workspace?.folderToken === owner.workspace.folderToken && binding.workspace.folderUrl === owner.workspace.folderUrl;
 }
 
 function sameDestination(local, remote) {
-    return local.appToken === remote.appToken && local.url === remote.url &&
+    return !remote.discovered && local.appToken === remote.appToken && local.url === remote.url &&
         local.tables?.data === remote.tables.data && local.tables?.product === remote.tables.product;
 }
 
@@ -89,21 +90,23 @@ async function createBase(file, owner, shop, { request, sign }, signal) {
     return binding;
 }
 
-async function openBase({ settings, shop, config, api, progress, signal }) {
+async function openBase({ settings, shop, owner, api, progress, signal }) {
     const { request, list, sign } = api;
-    const owner = await receiver(settings, config.appId);
+    const personal = Boolean(owner.workspace.personalRoot);
+    const checking = personal ? '正在核对云盘文件所有者' : '正在核对个人所有权和应用编辑权限';
     const file = bindingPath(settings, shop);
     const local = await read(file);
-    if (local?.creating) throw new ReportError('上次飞书建表结果不确定，请先核对应用云盘和本机绑定，避免重复创建。');
+    if (local?.creating) throw new ReportError('上次飞书建表结果不确定，请先核对同步文件夹和本机绑定，避免重复创建。');
     if (local !== null && (!belongsTo(local, owner, shop) || (!local.ready && !verifyPending(sign, local)))) {
         throw new ReportError('请核对直播大屏飞书绑定和接收人。');
     }
     const space = await openWorkspace(api, owner);
     const remote = await space.getShop(shop, local?.ready ? undefined : local?.appToken);
-    if (local && (remote ? !sameDestination(local, remote) : local.ready)) {
+    if ((remote?.discovered && !personal) || (local && (remote ? !sameDestination(local, remote) : local.ready))) {
         throw new ReportError('直播大屏本机绑定与专用文件夹登记不一致，已暂停同步。');
     }
-    let binding = remote ? { ...owner, shop, ...remote, ready: true } : local;
+    let binding = remote?.discovered ? { ...owner, shop, ...remote, tables: {} }
+        : remote ? { ...owner, shop, ...remote, ready: true } : local;
     if (!binding) {
         progress('正在创建飞书多维表格');
         binding = await createBase(file, owner, shop, api, signal);
@@ -120,7 +123,7 @@ async function openBase({ settings, shop, config, api, progress, signal }) {
     if (!binding.ready) await space.assertFile('bitable', appToken);
     if (setup) await assertAppOwned(request, 'bitable', appToken, owner);
     if (binding.ready) {
-        progress('正在核对个人所有权和应用编辑权限');
+        progress(checking);
         await transferCreatedDocument(request, 'bitable', appToken, owner, false);
     }
     const base = '/bitable/v1/apps/' + appToken;
@@ -130,7 +133,22 @@ async function openBase({ settings, shop, config, api, progress, signal }) {
     }
     const tables = await list(base + '/tables');
     const paths = {};
-    for (const [key, table] of Object.entries(schemas)) {
+    const definitions = Object.entries(schemas);
+    if (personal && setup) {
+        for (const [key, table] of definitions) {
+            if (binding.tables[key]) continue;
+            const matches = tables.filter(t => t.name === table.name);
+            if (!matches.length) continue;
+            const tableId = matches[0].table_id;
+            if (matches.length !== 1 || !id(tableId) || Object.values(binding.tables).includes(tableId)) {
+                throw new ReportError('飞书子表「' + table.name + '」重名或标识异常，请检查。');
+            }
+            binding.tables[key] = tableId;
+        }
+        // 先检验所有已存在的子表，避免发现字段冲突前改动原文件。
+        definitions.sort(([a], [b]) => Number(!binding.tables[a]) - Number(!binding.tables[b]));
+    }
+    for (const [key, table] of definitions) {
         progress('正在核对' + table.name + '字段');
         let tableId = binding.tables[key];
         if (tableId && !tables.some(t => t.table_id === tableId)) {
@@ -155,7 +173,7 @@ async function openBase({ settings, shop, config, api, progress, signal }) {
         }
     }
     const placeholder = binding.defaultTableId;
-    if (setup && id(placeholder) && !Object.values(binding.tables).includes(placeholder) &&
+    if (!personal && setup && id(placeholder) && !Object.values(binding.tables).includes(placeholder) &&
         tables.some(t => t.table_id === placeholder)) {
         const target = base + '/tables/' + placeholder;
         const blank = await list(target + '/records');
@@ -167,9 +185,9 @@ async function openBase({ settings, shop, config, api, progress, signal }) {
     if (!binding.ready) {
         // 转交成功后可能来不及登记，恢复时只能核对这两张子表，不能再改动结构。
         if (setup) await save(file, sealPending(sign, { ...binding, setupComplete: true }));
-        progress('正在核对个人所有权和应用编辑权限');
+        progress(checking);
         await space.assertFile('bitable', appToken, false);
-        await transferCreatedDocument(request, 'bitable', appToken, owner, true);
+        await transferCreatedDocument(request, 'bitable', appToken, owner, !binding.discovered);
         await space.assertFile('bitable', appToken);
         await space.saveShop(shop, destination);
     }
@@ -241,9 +259,10 @@ async function syncArchive({ settings, shop, rows, fetchImpl, signal = new Abort
     return locked(bindingPath(settings, shop) + '.lock', async () => {
         signal.throwIfAborted();
         const config = await settings.connectionConfig({}, signal);
-        const api = await connectFeishu(config, fetchImpl, signal);
+        const owner = await receiver(settings, config.appId);
+        const api = await connectFeishu(config, fetchImpl, signal, settings, owner);
         const { list } = api;
-        const { paths, write, ...urls } = await openBase({ settings, shop, config, api, progress, signal });
+        const { paths, write, ...urls } = await openBase({ settings, shop, owner, api, progress, signal });
         const counts = { sessions: records.data.size, products: records.product.size, created: 0, updated: 0 };
         const changes = {};
         for (const [key, table] of Object.entries(paths)) {

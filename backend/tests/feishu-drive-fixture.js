@@ -1,8 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
 
-function fakeDrive({ appId, ownerId, appSecret, roster, sheet }) {
-    const root = 'nodAppRoot';
+function fakeDrive({ appId, ownerId, appSecret, roster, sheet, root = 'nodAppRoot' }) {
     const workspace = { folderToken: 'fldAssistant', folderUrl: 'https://example.feishu.cn/drive/folder/fldAssistant' };
     const files = new Map(), uploads = new Map(), writes = [], downloads = [];
     const ok = data => Response.json({ code: 0, data });

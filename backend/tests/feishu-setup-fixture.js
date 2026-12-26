@@ -10,6 +10,13 @@ function setupApi(suffix = '') {
     const appSecret = config.appSecret + suffix;
     const ownerId = 'ou_example_personal_owner' + suffix;
     const drive = fakeDrive({ appId, ownerId, appSecret });
+    const personal = fakeDrive({ appId: ownerId, ownerId, appSecret, root: 'nodPersonalRoot' });
+    Object.assign(personal.workspace, { folderToken: 'fldPersonal', folderUrl: 'https://example.feishu.cn/drive/folder/fldPersonal' });
+    function seedFolder() {
+        const folder = personal.add('folder', personal.workspace.folderToken, '小助手同步', personal.root);
+        folder.url = personal.workspace.folderUrl;
+        return folder;
+    }
     const base = '/bitable/v1/apps/' + appToken;
     const ok = data => Response.json({ code: 0, data });
     const forbidden = () => Response.json({ code: 99991672 });
@@ -22,9 +29,19 @@ function setupApi(suffix = '') {
     return Object.assign(api, {
         appId, appSecret, appToken, tableId, ownerId, owners, tables, values, restricted, drive,
         created: 0, imported: 0, fields: [], defaultRows: [], requests: [],
+        personal, seedFolder, driveScans: 0, driveOwner: ownerId,
         async fetchImpl(url, options) {
             const { method, body, headers } = options;
             const u = new URL(url);
+            if (url === 'https://accounts.feishu.cn/oauth/v1/device_authorization') {
+                api.driveScans++;
+                return Response.json({ device_code: 'personal-code', expires_in: 90, interval: 1,
+                    verification_uri_complete: 'https://accounts.feishu.cn/oauth/v1/device/verify?user_code=SAMPLE' });
+            }
+            if (url === 'https://accounts.feishu.cn/oauth/v3/token') {
+                await api.driveApproval;
+                return Response.json({ access_token: 'personal-token', refresh_token: 'refresh-private', expires_in: 7200 });
+            }
             assert.equal(u.origin, 'https://open.feishu.cn');
             const route = u.pathname.slice('/open-apis'.length);
             api.requests.push([method, route]);
@@ -32,10 +49,17 @@ function setupApi(suffix = '') {
                 assert.deepEqual(JSON.parse(body), { app_id: appId, app_secret: appSecret });
                 return Response.json({ code: 0, tenant_access_token: 'test-token' });
             }
-            assert.equal(headers.Authorization, 'Bearer test-token');
-            const item = await drive.handle(url, options);
+            const user = headers.Authorization === 'Bearer personal-token';
+            const files = user ? personal : drive;
+            if (!user) assert.equal(headers.Authorization, 'Bearer test-token');
+            if (route === '/authen/v1/user_info') {
+                assert.ok(user);
+                return ok({ open_id: api.driveOwner });
+            }
+            const item = await files.handle(url, options);
             if (item) return item;
             if (route === '/application/v6/applications/' + appId) {
+                assert.ok(!user);
                 assert.equal(method, 'GET');
                 assert.equal(u.searchParams.get('user_id_type'), 'open_id');
                 assert.equal(u.searchParams.get('lang'), 'zh_cn');
@@ -43,13 +67,15 @@ function setupApi(suffix = '') {
                 return ok({ app: { app_id: appId, app_name: '排班助手' + suffix, creator_id: 'ou_wrong_creator', scopes: api.scopes,
                     owner: { owner_id: api.ownerId, type: 2, name: '', email: 'private@example.com', phone: '123456789' } } });
             }
+            assert.equal(user, api.driveScans > 0);
             if (route === '/bitable/v1/apps') {
                 assert.deepEqual(JSON.parse(body), { name: '直播间排班表', time_zone: 'Asia/Shanghai',
-                    folder_token: drive.workspace.folderToken });
+                    folder_token: files.workspace.folderToken });
                 api.created++;
                 if (api.uncertain) throw new Error('response lost');
                 if (api.createError) return Response.json({ code: api.createError });
-                drive.add('bitable', appToken, '直播间排班表');
+                files.add('bitable', appToken, '直播间排班表').url = 'https://example.feishu.cn/base/' + appToken;
+                if (user) owners.set(appToken, ownerId);
                 return ok({ app: { app_token: appToken, default_table_id: 'defaultTable',
                     url: 'https://example.feishu.cn/base/' + appToken } });
             }
@@ -79,6 +105,7 @@ function setupApi(suffix = '') {
                 assert.ok([appToken, 'native1'].includes(token));
                 if (route.endsWith('/public')) {
                     assert.deepEqual(JSON.parse(body), { external_access_entity: 'closed', link_share_entity: 'closed' });
+                    if (user && api.failRestrict) return forbidden();
                     restricted.add(token);
                     return ok({});
                 }
@@ -106,12 +133,13 @@ function setupApi(suffix = '') {
                 return ok({ file_token: 'importedFile' });
             }
             if (route.endsWith('/import_tasks')) {
-                assert.deepEqual(JSON.parse(body).point, { mount_type: 1, mount_key: drive.workspace.folderToken });
+                assert.deepEqual(JSON.parse(body).point, { mount_type: 1, mount_key: files.workspace.folderToken });
                 api.imported++;
                 return ok({ ticket: 'sheetImport' });
             }
             if (route.endsWith('/import_tasks/sheetImport')) {
-                drive.add('sheet', 'native1', '直播间排班表');
+                files.add('sheet', 'native1', '直播间排班表').url = 'https://example.feishu.cn/sheets/native1';
+                if (user) owners.set('native1', ownerId);
                 return ok({ result: { job_status: 0, token: 'native1', url: 'https://example.feishu.cn/sheets/native1' } });
             }
             if (route.endsWith('/sheets/query')) return ok({ sheets: [{
@@ -123,6 +151,7 @@ function setupApi(suffix = '') {
                 values[3][1] = valueRanges[0].values[0][0];
                 return ok({ responses: valueRanges.map(() => ({ updatedCells: 1 })) });
             }
+            api.businessAuth = user ? 'Bearer personal-token' : 'Bearer test-token';
             return original(url, options);
         }
     });

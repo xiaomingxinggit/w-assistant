@@ -6,6 +6,7 @@ const { filename, inspectWorkbook } = require('./dingtalk-roster');
 const { rosterRecords, shiftPrefix } = require('./feishu-roster');
 const { syncSheet, transferCreatedDocument } = require('./feishu-sheet');
 const { openWorkspace } = require('./feishu-workspace');
+const { refreshDrive } = require('./feishu-registration');
 
 const apiRoot = 'https://open.feishu.cn/open-apis';
 const fields = { 人员: 1, 岗位: 3, 日期: 5, 附件: 17, 店铺: 1, 时段: 1, 工时: 2, 工作表: 1, 单元格: 1, 原始排班: 1, 同步标识: 1 };
@@ -38,10 +39,7 @@ function serviceError(status, code) {
     return '飞书同步失败，请重试' + (Number.isSafeInteger(code) ? '（错误码 ' + code + '）' : '') + '。';
 }
 
-async function connectFeishu({ appId, appSecret }, fetchImpl = globalThis.fetch, signal = new AbortController().signal) {
-    if (!appId || !appSecret) throw new ReportError('请先配置飞书应用凭证。');
-    let token;
-
+function client(token, fetchImpl, signal) {
     async function request(path, body, binary = false, method = body ? 'POST' : 'GET', keepResponse = false) {
         const headers = token ? { Authorization: 'Bearer ' + token } : {};
         if (body && !(body instanceof FormData)) {
@@ -98,11 +96,38 @@ async function connectFeishu({ appId, appSecret }, fetchImpl = globalThis.fetch,
         }
     }
 
-    const auth = await request('/auth/v3/tenant_access_token/internal', { app_id: appId, app_secret: appSecret });
-    token = auth.tenant_access_token;
+    return { request, list };
+}
+
+async function connectFeishu({ appId, appSecret }, fetchImpl = globalThis.fetch, signal = new AbortController().signal, settings, binding) {
+    if (!appId || !appSecret) throw new ReportError('请先配置飞书应用凭证。');
+    const auth = await client(null, fetchImpl, signal).request('/auth/v3/tenant_access_token/internal', { app_id: appId, app_secret: appSecret });
+    const token = auth.tenant_access_token;
     if (typeof token !== 'string' || !token) throw new ReportError('飞书认证失败，请检查应用凭证。');
     const sign = text => createHmac('sha256', appSecret).update(text).digest('hex');
-    return { request, list, sign };
+    const registry = { ...client(token, fetchImpl, signal), sign };
+    async function personalDrive(accessToken, ownerId) {
+        const user = client(accessToken, fetchImpl, signal);
+        const identity = await user.request('/authen/v1/user_info');
+        if (!ownerId || identity.data?.open_id !== ownerId) throw new ReportError('云盘授权人与应用所有者不一致，请使用同一飞书账号。');
+        const personalRoot = (await user.request('/drive/explorer/v2/root_folder/meta')).data?.token;
+        if (typeof personalRoot !== 'string' || !identifier.test(personalRoot)) throw new ReportError('无法核对飞书个人云盘。');
+        return { ...user, sign, registry, personalRoot, ownerId };
+    }
+    if (!binding?.workspace?.personalRoot) return { ...registry, personalDrive };
+    const expired = '个人云盘授权已失效，请在飞书设置解除本机绑定后重新扫码，选择原应用。';
+    const accessToken = await settings.driveAccess({
+        appId, ownerId: binding.ownerId, signal,
+        refresh: refreshToken => refreshDrive({ appId, appSecret, refreshToken, fetchImpl, signal })
+    }).catch(error => {
+        signal.throwIfAborted();
+        if (['expired_token', 'invalid_grant', 'access_denied', 'invalid_scope'].includes(error?.code)) {
+            throw new ReportError(expired);
+        }
+        throw new ReportError('暂时无法读取或刷新飞书授权，请稍后重试。');
+    });
+    if (!accessToken) throw new ReportError(expired);
+    return personalDrive(accessToken, binding.ownerId);
 }
 
 async function writeRecords(request, table, action, records, progress) {
@@ -124,7 +149,7 @@ function verifyRosterFields(columns) {
     }
 }
 
-async function openTable(config, fetchImpl, signal, binding) {
+async function openTable(config, fetchImpl, signal, binding, settings) {
     const { appId, appSecret, appToken, tableId } = config;
     if (!appId || !appSecret || !appToken || !tableId || !identifier.test(appToken) || !identifier.test(tableId)) {
         throw new ReportError('请在飞书设置中配置应用和排班多维表格。');
@@ -134,7 +159,7 @@ async function openTable(config, fetchImpl, signal, binding) {
     const key = createHash('sha256').update([appId, appToken, tableId].join('/')).digest('hex');
     if (binding?.version !== 2 || binding.appId !== appId || binding.baseToken !== appToken || binding.key !== key ||
         !binding.workspace?.folderToken) throw new ReportError('排班多维表格绑定已变化。');
-    const api = await connectFeishu(config, fetchImpl, signal);
+    const api = await connectFeishu(config, fetchImpl, signal, settings, binding);
     const { request, list, sign } = api;
     const space = await openWorkspace(api, binding);
     const registered = await space.getRoster();
@@ -205,7 +230,7 @@ function matches(row, expected) {
     });
 }
 
-async function syncFeishuRoster({ config, roster, binding, sheet, saveSheet, stageSheet, signal = new AbortController().signal,
+async function syncFeishuRoster({ config, settings, roster, binding, sheet, saveSheet, stageSheet, signal = new AbortController().signal,
     fetchImpl = globalThis.fetch, progress = () => {} }) {
     signal.throwIfAborted();
     if (!roster || createHash('sha256').update(roster.bytes).digest('hex') !== roster.hash) throw new ReportError('本地排班表校验失败，请重新下载。');
@@ -217,7 +242,7 @@ async function syncFeishuRoster({ config, roster, binding, sheet, saveSheet, sta
     const keys = new Set(rows.map(row => row.同步标识));
     const meter = label => (done, total) => progress(label + ' ' + done + (total ? '/' + total : ''));
     progress('正在连接飞书');
-    const table = await openTable(config, fetchImpl, signal, sheet ?? binding);
+    const table = await openTable(config, fetchImpl, signal, sheet ?? binding, settings);
     const { file, shifts } = indexRecords(await table.records(meter('正在读取班次')));
     const add = [], update = [], remove = [];
     for (const [key, record] of shifts) {

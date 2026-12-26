@@ -36,8 +36,9 @@ function markLoginWindow(name) {
     }, { once: true });
 }
 
-function safeMessage(error) {
+function safeMessage(error, embedded) {
     const message = error?.message || '';
+    if (embedded && /^browserType\.|^chromium\./.test(message)) return '无法连接内置浏览器，请重试';
     if (/Executable doesn't exist|distribution 'chrome' is not found/i.test(message)) return '请先安装 Google Chrome';
     if (/ProcessSingleton|profile.*in use|user data directory is already in use/i.test(message)) return '此店铺的 Chrome 正在使用，请关闭该店窗口后重试';
     if (/^browserType\.|^chromium\./.test(message)) return '无法启动专用 Chrome，请检查安装或关闭该店旧窗口';
@@ -46,7 +47,7 @@ function safeMessage(error) {
 }
 
 class ManagedLive extends LiveSettings {
-    constructor(directory, { emit, release, beforeClose, drivers = {} }) {
+    constructor(directory, { emit, release, beforeClose, drivers = {}, embedded }) {
         super(directory);
         this.config.shops = { ...defaultShops };
         this.root = !directory && process.env.LOCALAPPDATA
@@ -56,6 +57,7 @@ class ManagedLive extends LiveSettings {
         this.release = release;
         this.beforeClose = beforeClose;
         this.drivers = drivers;
+        this.embedded = embedded;
         this.runs = new Map();
         this.archiveShops = new Set();
         this.transitions = new Map();
@@ -75,7 +77,7 @@ class ManagedLive extends LiveSettings {
                 initializing: !!run?.initializing, changed: !!run && !this.matches(id, run)
             };
         }
-        return { config: this.config, availableShops, sessions, warning: this.warning, preview: true };
+        return { config: this.config, availableShops, sessions, warning: this.warning, preview: true, embedded: !!this.embedded };
     }
 
     preview(input, signal) {
@@ -95,7 +97,7 @@ class ManagedLive extends LiveSettings {
     }
 
     async each(browser, operation) {
-        if (browser !== undefined && !browsers.includes(browser)) throw new LiveMonitorError('请选择有效的 Chrome 窗口');
+        if (browser !== undefined && !browsers.includes(browser)) throw new LiveMonitorError('请选择有效的监控窗口');
         await Promise.all((browser ? [browser] : browsers).map(id => {
             const previous = this.transitions.get(id) || Promise.resolve();
             const pending = previous.catch(() => {}).then(() => operation(id));
@@ -126,7 +128,7 @@ class ManagedLive extends LiveSettings {
         if (session) {
             try { await session.close(); } catch {
                 run.state = 'error';
-                run.message = 'Chrome 关闭失败，请关闭该店窗口后重试';
+                run.message = this.embedded ? '内置监控页关闭失败，请重试' : 'Chrome 关闭失败，请关闭该店窗口后重试';
                 throw new LiveMonitorError(run.message);
             }
         }
@@ -136,7 +138,7 @@ class ManagedLive extends LiveSettings {
     fail(run, error) {
         if (run.signal.aborted) return;
         run.state = 'error';
-        run.message = safeMessage(error);
+        run.message = safeMessage(error, this.embedded);
         this.revoke(run);
     }
 
@@ -148,7 +150,10 @@ class ManagedLive extends LiveSettings {
                 old.initializing = false;
                 old.resume();
             }
-            if (old.state === 'login' || initializing) await old.page?.bringToFront().catch(() => {});
+            if (old.state === 'login' || initializing) {
+                if (this.embedded) old.session?.focus(old.page);
+                else await old.page?.bringToFront().catch(() => {});
+            }
             return;
         }
         if (old) await this.close(id);
@@ -160,15 +165,17 @@ class ManagedLive extends LiveSettings {
             signal: controller.signal, captures: [], id
         };
         this.runs.set(id, run);
-        const profile = path.join(this.root, run.shop || 'slot-' + (browsers.indexOf(id) + 1));
-        const position = browsers.indexOf(id);
-        const args = ['--window-size=1440,960', '--window-position=' + (50 * position) + ',' + (40 * position)];
-        run.launch = this.open(profile, args, run.signal);
+        run.launch = this.open(run);
         run.signal.addEventListener('abort', resolve, { once: true });
         this.connect(run, initializing, promise).catch(error => this.fail(run, error));
     }
 
-    async open(profile, args, signal) {
+    async open({ shop, id, signal }) {
+        const position = browsers.indexOf(id);
+        const name = shop || 'slot-' + (position + 1);
+        if (this.embedded) return this.embedded.open(name, signal);
+        const profile = path.join(this.root, name);
+        const args = ['--window-size=1440,960', '--window-position=' + (50 * position) + ',' + (40 * position)];
         if (!this.drivers.launchPersistentContext) return launchChrome(profile, { args, signal });
         const context = await this.drivers.launchPersistentContext(profile, {
             channel: 'chrome', headless: false, viewport: null, chromiumSandbox: true, timeout: 30000, args
@@ -178,16 +185,21 @@ class ManagedLive extends LiveSettings {
 
     async connect(run, initialize, resume) {
         const { signal, shop, target } = run;
-        const onState = (state, message = '') => {
-            if (!signal.aborted) Object.assign(run, { state, message: message.replace(/\u00b7/g, ' ') });
-        };
-        const { context } = await run.launch;
+        const session = run.session = await run.launch;
         signal.throwIfAborted();
-        run.context = context;
+        const context = run.context = session.context;
         const closed = () => this.fail(run, new Error('监控页已关闭，请重新启动'));
         context.once('close', closed);
-        const page = run.page = context.pages().find(tab => tab.url() === 'about:blank') || await context.newPage();
-        for (const tab of context.pages()) {
+        const page = run.page = session.page || context.pages().find(tab => tab.url() === 'about:blank') || await context.newPage();
+        const onState = (state, message = '') => {
+            if (signal.aborted) return;
+            if (this.embedded && run.state !== state) {
+                if (state === 'login') session.show(page);
+                else if (run.state === 'login') session.resume();
+            }
+            Object.assign(run, { state, message: message.replace(/\u00b7/g, ' ') });
+        };
+        for (const tab of this.embedded ? [] : context.pages()) {
             if (tab === page) continue;
             const url = new URL(tab.url());
             if (url.origin === 'https://compass.jinritemai.com' && url.pathname === '/screen/live/shop'
@@ -197,7 +209,7 @@ class ManagedLive extends LiveSettings {
         }
         page.once('close', closed);
         if (context.addInitScript) {
-            await context.addInitScript(markLoginWindow, shop || 'Chrome 0' + (1 + browsers.indexOf(run.id)));
+            if (!this.embedded) await context.addInitScript(markLoginWindow, shop || 'Chrome 0' + (1 + browsers.indexOf(run.id)));
             await context.addInitScript(watchNoticeOverlays);
         }
         const options = { signal, onState, roomId: target };

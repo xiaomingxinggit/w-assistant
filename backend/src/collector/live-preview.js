@@ -4,7 +4,7 @@ const { browsers, roomPattern, LiveMonitorError } = require('./live-settings');
 
 function validOffer(offer) {
     if (typeof offer !== 'string' || !offer.startsWith('v=0\r\n') || offer.length > 28000) return false;
-    // 总控先发纯接收描述，由专用 Chrome 提供本机候选地址，禁止从请求指定传输目标。
+    // 总控先发纯接收描述，由监控页提供本机候选地址，禁止从请求指定传输目标。
     const lines = offer.split('\r\n');
     for (const line of lines) {
         if (/[\r\n\0]|candidate|ice-lite|sendrecv|sendonly/i.test(line)) return false;

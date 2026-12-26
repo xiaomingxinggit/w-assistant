@@ -100,7 +100,7 @@ async function handleBrowserRequest(req, res, pathname, { browser, browserSetup,
                 });
                 return res.end(bytes);
             }
-            if (pathname === setupPath) return send(200, await browserSetup.check());
+            if (pathname === setupPath) return send(200, browser.embedded ? { embedded: true } : await browserSetup.check());
             if (pathname === settings) return send(200, await browser.settings.view());
             if (pathname === collection) return send(200, tasks.view());
             if (pathname === collection + '/schedule') {
@@ -140,6 +140,7 @@ async function handleBrowserRequest(req, res, pathname, { browser, browserSetup,
             if (Object.keys(body).length !== 1 || typeof body.id !== 'string') throw new ReportError('任务编号无效');
             return send(200, await feishuSync.stop(body.id));
         }
+        if (pathname === setupPath && browser.embedded) throw new ReportError('内置浏览器无需安装扩展');
         if (pathname === setupPath) return send(200, await openInstallPages(body, browserSetup.open));
         if (pathname === settings && req.method === 'PATCH') return send(200, await browser.configure(body, false));
         if (pathname === settings + '/test') {

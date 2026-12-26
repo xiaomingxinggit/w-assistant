@@ -18,8 +18,10 @@ function shopOrder(name, type) {
     return current ? [current, ...shops.filter(shop => shop !== current)] : [...shops];
 }
 
-function loginChoice(names, type) {
-    const name = shops.map(shop => shopName(shop, type)).find(target => names.includes(target));
+function loginChoice(names, type, expectedShop) {
+    const candidates = expectedShop ? [shopName(expectedShop, type), expectedShop, shopName(expectedShop, 'performance')]
+        : shops.map(shop => shopName(shop, type));
+    const name = candidates.find(target => names.includes(target));
     if (name && names.filter(value => value === name).length === 1) return name;
 }
 
@@ -28,22 +30,34 @@ function isLogin(href) {
     return url.origin === origin && /^\/login\/?$/.test(url.pathname);
 }
 
-async function readIdentity(page, requireVisibleId = false, onVerification) {
+async function readIdentity(page, requireVisibleId = false, onVerification, allowCompact = false) {
     const url = new URL(page.url());
     if (url.origin !== origin) return null;
     const ids = url.searchParams.getAll('aavid');
     if (ids.length > 1) return null;
-    const info = await page.evaluate(() => {
+    const info = await page.evaluate(compact => {
         const visible = node => node.getClientRects().length && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
         if ([...document.querySelectorAll('#captcha_container, iframe[src*="captcha"]')].some(visible)) return { verification: true };
         const names = [...document.querySelectorAll('.qc-navigator-account .shop-name:not(.gray)')].filter(visible);
-        if (names.length !== 1) return null;
-        const title = names[0];
-        const header = title.closest('.account-info-box') || title.closest('.qc-navigator-account');
-        const label = [...header.querySelectorAll('.shop-name.gray')].find(visible);
+        let title, label;
+        if (!names.length && compact) {
+            const avatars = [...document.querySelectorAll('.qc-navigator-account [data-auto-id="popover-hover-slot"] .account-info-container')].filter(visible);
+            if (avatars.length !== 1) return null;
+            const titles = avatars[0].querySelectorAll('.shop-name:not(.gray)');
+            const labels = avatars[0].querySelectorAll('.shop-name.gray');
+            if (titles.length !== 1 || labels.length !== 1) return null;
+            title = titles[0];
+            label = labels[0];
+        } else {
+            if (names.length !== 1) return null;
+            title = names[0];
+            const header = title.closest('.account-info-box') || title.closest('.qc-navigator-account');
+            label = [...header.querySelectorAll('.shop-name.gray')].find(visible);
+        }
         const account = (label?.title || label?.textContent || '').trim().replace(/^ID\s*[：:]\s*/i, '');
+        if (!names.length && !account) return null;
         return { name: title.textContent.trim(), account };
-    }).catch(() => null);
+    }, allowCompact && ids.length === 1).catch(() => null);
     if (info?.verification) return onVerification ? onVerification() : null;
     if (!info?.name || (requireVisibleId && !info.account) || (ids.length && info.account && ids[0] !== info.account) || page.url() !== url.href) return null;
     const account = info.account || ids[0];
@@ -51,7 +65,7 @@ async function readIdentity(page, requireVisibleId = false, onVerification) {
     return { name: info.name, account };
 }
 
-async function waitForAccount(page, { signal, progress, type, inspect }, name, previousId, manual = false) {
+async function waitForAccount(page, { signal, progress, type, inspect, expectedShop }, name, previousId, manual = false) {
     let start = Date.now();
     let timeout = name && !manual ? 30000 : 180000;
     let prompted = false;
@@ -63,10 +77,16 @@ async function waitForAccount(page, { signal, progress, type, inspect }, name, p
             prompted = false;
         });
         const login = isLogin(page.url());
-        if (!login && info && (!name || name === info.name) && info.account !== previousId) return info;
+        if (!login && info && (!name || name === info.name) && info.account !== previousId) {
+            if (expectedShop && info.name !== expectedShop && info.name !== shopName(expectedShop, 'performance')) {
+                throw new ReportError('千川账户与目标店铺不符，请在内置浏览器登录 ' + expectedShop);
+            }
+            if (expectedShop && prompted) progress('已核对千川账户', false);
+            return info;
+        }
         if (!name && login) {
             const labels = page.locator('.account-list-item .nickname:visible');
-            const target = loginChoice((await labels.allTextContents()).map(text => text.trim()), type);
+            const target = loginChoice((await labels.allTextContents()).map(text => text.trim()), type, expectedShop);
             if (target) {
                 progress('正在进入 ' + target);
                 const label = labels.and(page.getByText(target, { exact: true }));
@@ -79,7 +99,11 @@ async function waitForAccount(page, { signal, progress, type, inspect }, name, p
                 timeout = 30000;
             }
         }
-        if (manual && login && !prompted) {
+        if (expectedShop && !prompted && ((login && (!name || manual)) || Date.now() - start > 4000)) {
+            progress('请在内置浏览器登录千川并选择 ' + (name || expectedShop), true, page);
+            prompted = true;
+            timeout = 180000;
+        } else if (manual && login && !prompted) {
             progress('请在 Chrome 中重新登录并选择原店铺');
             prompted = true;
         } else if (!prompted && Date.now() - start > 4000) {
@@ -115,12 +139,13 @@ async function switchShop(page, name, checks, previousId) {
     return waitForAccount(page, checks, name, previousId);
 }
 
-function createVerificationCheck(signal, progress, read, source = '千川') {
+function createVerificationCheck(signal, progress, read, source = '千川', expectedShop) {
     const waiting = new Map();
     const resume = source === '抖店' ? '正在重新核对抖店入口' : '正在重新核对千川账户';
 
     async function waitForClear(target) {
-        if (!waiting.size) progress('遇到滑块验证码，请在 Chrome 完成' + source + '验证', true);
+        if (expectedShop) progress('请在内置浏览器完成' + source + '验证', true, target);
+        else if (!waiting.size) progress('遇到滑块验证码，请在 Chrome 完成' + source + '验证', true);
         let cleared = false;
         try {
             for (;;) {
@@ -154,9 +179,10 @@ function createVerificationCheck(signal, progress, read, source = '千川') {
     };
 }
 
-async function openShops(page, type, signal, progress) {
-    const inspect = createVerificationCheck(signal, progress, target => readIdentity(target, type === 'performance', () => true));
-    const checks = { signal, type, progress, inspect };
+async function openShops(page, type, signal, progress, expectedShop) {
+    const inspect = createVerificationCheck(signal, progress, target => readIdentity(target, type === 'performance', () => true, Boolean(expectedShop)),
+        '千川', expectedShop);
+    const checks = { signal, type, progress, inspect, expectedShop };
     const initial = await waitForAccount(page, checks);
     let active = initial;
     async function verify(target = page) {
@@ -182,8 +208,10 @@ async function openShops(page, type, signal, progress) {
             page = replacement;
         },
         order: shopOrder(initial.name, type),
+        get needsRestore() { return active.name !== initial.name; },
         plansFirst: new URL(page.url()).pathname.startsWith('/overall-prom'),
         async select(shop) {
+            if (expectedShop && shop !== expectedShop) throw new ReportError('千川店铺与内置浏览器登录会话不符');
             const name = shopName(shop, type);
             await verify();
             if (active.name !== name) active = await switchShop(page, name, checks, active.account);

@@ -2,6 +2,7 @@
     const byId = (id) => document.getElementById(id);
     const dialog = byId('settingsDialog');
     const trigger = byId('openSettings');
+    const browserReturn = byId('browserReturn');
     const form = byId('feishuSettingsForm');
     const feishuCategory = byId('feishuCategory');
     const browserCategory = byId('playwrightCategory');
@@ -37,6 +38,7 @@
     let setupTicket = null;
     let setupController = null;
     let returnFocus;
+    let viewingLink = false;
 
     function parseResource(value) {
         if (!/^https:\/\/[^/@?#\\]+(?:[/?#]|$)/i.test(value) || value.includes('\\')) return null;
@@ -514,7 +516,7 @@
     }
 
     const browserSettings = setupBrowserSettings();
-    browserCategory.hidden = false;
+    browserCategory.hidden = Boolean(window.electronAPI?.browser);
 
     function showCategory(browser, first = false) {
         if (browser && browserCategory.hidden) return;
@@ -543,6 +545,12 @@
 
     function open() {
         if (dialog.open) return;
+        if (viewingLink) {
+            viewingLink = false;
+            browserReturn.hidden = true;
+            dialog.showModal();
+            return;
+        }
         const active = document.activeElement;
         returnFocus = active instanceof HTMLElement && active !== document.body ? active : trigger;
         dialog.showModal();
@@ -550,6 +558,15 @@
     }
 
     trigger.addEventListener('click', open);
+    if (window.electronAPI?.browser) {
+        browserReturn.addEventListener('click', open);
+        dialog.addEventListener('click', event => {
+            if (event.defaultPrevented || !event.target.closest('a[href^="https://"][target="_blank"]')) return;
+            viewingLink = true;
+            browserReturn.hidden = false;
+            dialog.close();
+        });
+    }
     feishuCategory.addEventListener('click', () => showCategory(false));
     browserCategory.addEventListener('click', () => showCategory(true));
     byId('closeSettings').addEventListener('click', () => dialog.close());
@@ -557,7 +574,7 @@
         if (event.key === 'Escape') event.stopPropagation();
     });
     dialog.addEventListener('close', () => {
-        if (dialog.open) return;
+        if (dialog.open || viewingLink) return;
         connect?.close();
         setupController?.abort();
         setupController = null;

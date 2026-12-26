@@ -140,6 +140,42 @@ class CompassPage extends EventEmitter {
     }
 }
 
+test('内置罗盘等待用户登录后继续，拒绝同一授权范围内的其他店铺', async () => {
+    const page = new CompassPage();
+    page.goto = async () => {
+        page.href = 'https://fxg.jinritemai.com/login';
+    };
+    const notices = [];
+    const result = await collectRanking({ page, target: product, expectedShop: account.account_name,
+        signal: AbortSignal.timeout(2500), progress(message, waiting, target) {
+            if (waiting === undefined) return;
+            notices.push(waiting);
+            if (!waiting) return;
+            assert.match(message, /登录/);
+            assert.equal(target, page);
+            page.href = origin + '/shop';
+            page.request(accountUrl, { st: 0, data: account });
+        } });
+    assert.deepEqual(notices, [true, false]);
+    assert.equal(result.shop, account.account_name);
+    const foreign = new CompassPage();
+    foreign.current = other;
+    await assert.rejects(collectRanking({ page: foreign, target: product, expectedShop: account.account_name }), /店铺/);
+    assert.equal(foreign.board, undefined);
+});
+
+test('内置罗盘登录期间并发的未登录响应不遮蔽随后通过核验的店铺', async () => {
+    const page = new CompassPage();
+    page.goto = async href => {
+        page.href = href;
+        page.request(accountUrl, delay(30, { st: 401 }));
+        page.request(accountUrl, { st: 0, data: account });
+    };
+    const result = await collectRanking({ page, target: product, expectedShop: account.account_name,
+        signal: AbortSignal.timeout(1500) });
+    assert.equal(result.shop, account.account_name);
+});
+
 test('指针移向商品卡菜单时停止采集，不再悬停或打开榜单', async () => {
     const page = new CompassPage();
     const controller = new AbortController();

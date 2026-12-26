@@ -17,6 +17,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     minimizeWindow: () => ipcRenderer.send('window-minimize'),
     maximizeWindow: () => ipcRenderer.send('window-maximize'),
     closeWindow: () => ipcRenderer.send('window-close'),
+    browser: {
+        state: () => ipcRenderer.invoke('browser:state'),
+        command: request => ipcRenderer.invoke('browser:command', request),
+        place: bounds => ipcRenderer.invoke('browser:place', bounds),
+        onChange: callback => listen('browser:change', (_, reveal) => callback(reveal)),
+        onAddressFocus: callback => listen('browser:address', () => callback()),
+        onNewTab: callback => listen('browser:new-tab', () => callback())
+    },
     updates: {
         state: () => ipcRenderer.invoke('updates:state'),
         check: () => ipcRenderer.invoke('updates:check'),

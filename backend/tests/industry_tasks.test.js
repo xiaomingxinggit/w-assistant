@@ -67,6 +67,34 @@ async function fixture(t, overrides = {}) {
     return { call, json, sessions, wait, archive: server.industry.reports, restart: async () => { await close(); await open(); } };
 }
 
+test('内置榜单使用当前店铺或默认首店，验证时展示采集页，结束自动关闭', async () => {
+    const { BrowserOperations } = require('../src/collector/browser-operations');
+    const { IndustryTasks } = require('../src/collector/industry/tasks');
+    const { shops } = require('../src/collector/qianchuan-browser/shop');
+    for (const profile of [shops[2], 'shared']) {
+        const events = [];
+        const shop = profile === 'shared' ? shops[0] : profile;
+        const page = {};
+        const browser = new BrowserOperations('', () => assert.fail('不应连接扩展'), {
+            state: () => ({ active: 2, tabs: [{ id: 2, profile }] }),
+            async open(active) {
+                events.push(active);
+                return { page, show: target => events.push(target), resume: () => events.push('resume'), close: async () => events.push('close') };
+            }
+        });
+        const tasks = new IndustryTasks({ save: () => 'report' }, browser, async ({ expectedShop, progress }) => {
+            assert.equal(expectedShop, shop);
+            progress('请完成验证', true);
+            progress('已验证', false);
+            return { ...result, shop };
+        });
+        tasks.start(product);
+        await browser.operation;
+        assert.equal(tasks.view().state, 'completed', tasks.view().message);
+        assert.deepEqual(events, [shop, page, 'resume', 'close']);
+    }
+});
+
 test('行业榜单等待滑块时保留任务，停止后立即清除验证提醒', async t => {
     const waiting = Promise.withResolvers();
     const updates = [];

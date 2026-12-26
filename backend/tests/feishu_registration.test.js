@@ -3,7 +3,7 @@ const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { gunzipSync } = require('node:zlib');
 const qrcode = require('qrcode-generator');
-const { registerFeishuApp, registrationScopes } = require('../src/collector/feishu-registration');
+const { registerFeishuApp, registrationScopes, authorizeDrive, refreshDrive } = require('../src/collector/feishu-registration');
 
 const begin = {
     verification_uri_complete: 'https://open.feishu.cn/confirm?user_code=example%2Bcode',
@@ -30,7 +30,7 @@ function fixture(...replies) {
     };
 }
 
-test('allows an existing or new Feishu app with a local QR and only the roster tenant permissions', async t => {
+test('requests personal drive access separately from the base tenant permissions when registering a Feishu app', async t => {
     const encoder = t.mock.method(qrcode, 'stringToBytes');
     const input = fixture({ ...begin, verification_uri_complete: begin.verification_uri_complete + '&createOnly=true' }, approved);
     const start = Date.now();
@@ -65,8 +65,146 @@ test('allows an existing or new Feishu app with a local QR and only the roster t
     assert.match(addons, /^[\w-]+$/);
     const manifest = JSON.parse(gunzipSync(Buffer.from(addons, 'base64url')));
     const tenant = ['application:application:self_manage', 'bitable:app', 'drive:drive', 'sheets:spreadsheet'];
-    assert.deepEqual(manifest, { preset: false, scopes: { tenant } });
+    assert.deepEqual(manifest, { preset: false, scopes: {
+        tenant, user: ['drive:drive', 'bitable:app', 'sheets:spreadsheet', 'offline_access']
+    } });
     assert.deepEqual(registrationScopes, tenant);
+});
+
+const authorization = {
+    ...begin, verification_uri_complete: 'https://accounts.feishu.cn/oauth/v1/device/verify?flow_id=xyz&user_code=example%2Bcode'
+};
+const app = { appId: 'cli_example', appSecret: 'private-secret' };
+const grant = {
+    code: 0, access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 3510,
+    token_type: 'Bearer', scope: 'offline_access sheets:spreadsheet drive:drive bitable:app'
+};
+
+test('requests renewable personal drive access and renders the original device verification link', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const encoder = t.mock.method(qrcode, 'stringToBytes');
+    const input = fixture(authorization, fault('authorization_pending'), fault('slow_down'), grant);
+    const result = authorizeDrive({ ...app, ...input });
+    await setImmediate();
+    assert.deepEqual(input.codes.map(code => code.expiresAt), [60000]);
+    assert.match(input.codes[0].qrCode, /^data:image\/svg\+xml;base64,/);
+    assert.equal(encoder.mock.calls[0].arguments[0], authorization.verification_uri_complete);
+    const [start] = input.calls;
+    assert.equal(start.url, 'https://accounts.feishu.cn/oauth/v1/device_authorization');
+    assert.equal(start.headers.Authorization, 'Basic ' + Buffer.from('cli_example:private-secret').toString('base64'));
+    assert.deepEqual(Object.fromEntries(start.body), {
+        client_id: 'cli_example', scope: 'drive:drive bitable:app sheets:spreadsheet offline_access'
+    });
+    for (const wait of [2000, 2000, 7000]) {
+        t.mock.timers.tick(wait);
+        await setImmediate();
+    }
+    assert.deepEqual(await result, { accessToken: 'private-access', refreshToken: 'private-refresh', expiresAt: 3521000 });
+    assert.deepEqual(input.calls.map(call => call.at), [0, 2000, 4000, 11000]);
+    for (const call of input.calls) {
+        assert.equal(call.method, 'POST');
+        assert.equal(call.redirect, 'error');
+        assert.equal(call.headers['Content-Type'], 'application/x-www-form-urlencoded');
+        if (call === start) continue;
+        assert.equal(call.url, 'https://accounts.feishu.cn/oauth/v3/token');
+        assert.equal(call.headers.Authorization, undefined);
+        assert.deepEqual(Object.fromEntries(call.body), {
+            client_id: 'cli_example', client_secret: 'private-secret',
+            device_code: 'private-device&code', grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
+        });
+    }
+});
+
+test('refuses partial grants, malformed user tokens and provider errors without revealing secrets', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    for (const [reply, code] of [
+        [fault('access_denied'), 'access_denied'], [fault('invalid_grant'), 'expired_token'],
+        [fault('invalid_scope'), 'invalid_scope'],
+        [{ ...grant, scope: 'drive:drive offline_access' }, 'invalid_scope'],
+        [{ ...grant, refresh_token: undefined }, 'invalid_scope'],
+        [{ ...grant, token_type: 'DPoP' }, 'registration_failed'],
+        [{ ...grant, code: 400 }, 'registration_failed'],
+        [{ ...grant, access_token: ['private-access'] }, 'registration_failed'],
+        [{ ...grant, refresh_token: ' ' }, 'registration_failed'],
+        [{ ...grant, expires_in: 0 }, 'registration_failed']
+    ]) {
+        const input = fixture(authorization, reply);
+        const check = assert.rejects(authorizeDrive({ ...app, ...input }), error => {
+            assert.equal(error.code, code);
+            assert.equal(Boolean(error.permissionDenied), code === 'invalid_scope');
+            assert.doesNotMatch(error.stack + JSON.stringify(error), /private/);
+            return true;
+        });
+        await setImmediate();
+        t.mock.timers.tick(2000);
+        await check;
+    }
+});
+
+test('aborts user authorization before polling and never sends a token request to a verification link', async () => {
+    const controller = new AbortController();
+    const input = fixture(authorization);
+    await assert.rejects(authorizeDrive({ ...app, ...input, signal: controller.signal,
+        onQRCodeReady: () => controller.abort() }), { code: 'abort' });
+    assert.equal(input.calls.length, 1);
+    const untrusted = fixture({ ...authorization, verification_uri_complete: 'https://untrusted.invalid/verify' });
+    await assert.rejects(authorizeDrive({ ...app, ...untrusted }), { code: 'unsupported_domain' });
+    assert.equal(untrusted.codes.length, 0);
+    assert.equal(untrusted.calls.length, 1);
+});
+
+test('rotates the single-use refresh token once and uses the actual access token lifetime', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 100000 });
+    const controller = new AbortController();
+    const input = fixture(() => {
+        controller.abort();
+        return Response.json(grant);
+    });
+    const result = await refreshDrive({ ...app, ...input, refreshToken: 'private-old+value', signal: controller.signal });
+    assert.deepEqual(result, { accessToken: 'private-access', refreshToken: 'private-refresh', expiresAt: 3610000 });
+    assert.equal(input.calls.length, 1);
+    const [call] = input.calls;
+    assert.equal(call.url, 'https://accounts.feishu.cn/oauth/v3/token');
+    assert.equal(call.redirect, 'error');
+    assert.equal(call.headers['Content-Type'], 'application/x-www-form-urlencoded');
+    assert.equal(call.headers.Authorization, undefined);
+    assert.deepEqual(Object.fromEntries(call.body), {
+        grant_type: 'refresh_token', refresh_token: 'private-old+value', client_id: 'cli_example', client_secret: 'private-secret'
+    });
+    assert.deepEqual(input.codes, []);
+});
+
+test('有效刷新令牌可证明离线授权，仍需云盘、电子表格和多维表格权限', async () => {
+    const scopes = ['drive:drive', 'sheets:spreadsheet', 'bitable:app'];
+    const refresh = reply => refreshDrive({ ...app, ...fixture(reply), refreshToken: 'private-old' });
+    const reply = { ...grant, scope: scopes.join(' ') };
+    assert.equal((await refresh(reply)).refreshToken, grant.refresh_token);
+    for (const missing of scopes) {
+        await assert.rejects(refresh({ ...reply, scope: scopes.filter(s => s !== missing).join(' ') }), { code: 'invalid_scope' });
+    }
+    await assert.rejects(refresh({ ...reply, refresh_token: '' }), { code: 'invalid_scope' });
+});
+
+test('distinguishes expired drive grants from transient refresh failures without retrying or exposing secrets', async () => {
+    for (const [reply, expected] of [
+        [fault('invalid_grant'), 'expired_token'], [fault('access_denied'), 'access_denied'],
+        ...[20026, 20037, 20064, 20073].map(code => [
+            Response.json({ code, error: 'invalid_request', error_description: 'private-reason' }, { status: 400 }), 'expired_token'
+        ]),
+        [() => { throw new Error('private-transport-error'); }, 'registration_failed'],
+        [Response.json({ error: 'server_error' }, { status: 503 }), 'registration_failed']
+    ]) {
+        const input = fixture(reply);
+        await assert.rejects(refreshDrive({ ...app, ...input, refreshToken: 'private-old' }), error => {
+            assert.equal(error.code, expected);
+            assert.doesNotMatch(error.stack + JSON.stringify(error), /private/);
+            return true;
+        });
+        assert.equal(input.calls.length, 1);
+    }
+    const input = fixture(grant);
+    await assert.rejects(refreshDrive({ ...app, ...input, refreshToken: 'private-old', signal: AbortSignal.abort() }), { code: 'abort' });
+    assert.equal(input.calls.length, 0);
 });
 
 test('preselects the previous app when a managed binding outlives its local credentials', async t => {

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { config, schedule, fakeFeishu } = require('./feishu-fixture');
-const { syncFeishuRoster } = require('../src/collector/feishu-base');
+const { syncFeishuRoster, connectFeishu } = require('../src/collector/feishu-base');
 
 function bindingFor(api, { appId, appToken, tableId } = config) {
     const key = createHash('sha256').update([appId, appToken, tableId].join('/')).digest('hex');
@@ -12,6 +12,28 @@ function bindingFor(api, { appId, appToken, tableId } = config) {
 function sync(api, roster) {
     return syncFeishuRoster({ config, roster, binding: bindingFor(api), fetchImpl: api.fetchImpl });
 }
+
+test('只有个人授权缺失、失效或被撤销才提示重新扫码，读写和锁异常提示稍后重试', async () => {
+    const binding = { ownerId: 'ou_verified_owner', workspace: { personalRoot: 'personalRoot' } };
+    const auth = async () => Response.json({ code: 0, tenant_access_token: 'app-token' });
+    for (const code of ['', 'expired_token', 'invalid_grant', 'access_denied', 'invalid_scope',
+        'registration_failed', 'EACCES', 'EBUSY', 'ENOSPC', undefined]) {
+        const settings = { async driveAccess() {
+            if (code === '') return '';
+            throw Object.assign(new Error('private-error'), { code });
+        } };
+        await assert.rejects(connectFeishu(config, auth, undefined, settings, binding), error => {
+            assert.doesNotMatch(error.message, /private-error/);
+            if (['', 'expired_token', 'invalid_grant', 'access_denied', 'invalid_scope'].includes(code)) {
+                assert.match(error.message, /重新扫码/);
+            } else {
+                assert.match(error.message, /重试/);
+                assert.doesNotMatch(error.message, /解除|失效|扫码/);
+            }
+            return true;
+        });
+    }
+});
 
 test('只有应用凭据和表格地址不能同步排班', async () => {
     const api = fakeFeishu();

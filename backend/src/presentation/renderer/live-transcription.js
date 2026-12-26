@@ -176,7 +176,7 @@
             card.active = session?.active && session.id;
             card.target = live && !card.active ? { browser, roomId: room.roomId } : null;
             const shop = clean(session?.shop || monitor?.config.shops?.[browser]) ||
-                (room?.roomId ? '房间 ' + room.roomId : 'Chrome 0' + (cards.indexOf(card) + 1));
+                (room?.roomId ? '房间 ' + room.roomId : (window.electronAPI?.browser ? '店铺 0' : 'Chrome 0') + (cards.indexOf(card) + 1));
             node.dataset.state = session?.state || 'idle';
             const status = node.querySelector('[role=status]');
             const label = !monitor ? '已断开' : session?.message || labels[session?.state] || '';

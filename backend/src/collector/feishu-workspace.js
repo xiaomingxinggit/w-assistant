@@ -22,6 +22,7 @@ function validUrl(value, path, token) {
 
 function validWorkspace(workspace) {
     return validUrl(workspace?.folderUrl, '/drive/folder/', workspace?.folderToken) &&
+        (workspace.personalRoot === undefined || (id(workspace.personalRoot) && !workspace.appOpenId)) &&
         (!workspace.appOpenId || /^ou_[\w-]{10,253}$/.test(workspace.appOpenId));
 }
 
@@ -68,14 +69,40 @@ function indexFile(files, slot, root) {
     return file;
 }
 
-function verifyFolder(files, root, workspace) {
+function verifyMarker(files, slot, root, original) {
+    const now = indexFile(files, slot, root);
+    if (!original || !now || now.token !== original.token || now.modified_time !== original.modified_time) {
+        throw new ReportError(invalid);
+    }
+}
+
+async function personalFolder(api) {
+    const files = await entries(api.request);
+    const matches = files.filter(f => f.name === title && (f.type === 'folder' || f.shortcut_info?.target_type === 'folder'));
+    if (!matches.length) return null;
+    const [folder] = matches;
+    if (matches.length !== 1) throw new ReportError('个人云盘中有多个同名的「小助手同步」文件夹，请先核对。');
+    const workspace = { personalRoot: api.personalRoot, folderToken: folder.token, folderUrl: folder.url };
+    if (!validWorkspace(workspace) || !member(files, 'folder', folder.token, api.personalRoot) || folder.owner_id !== api.ownerId) {
+        throw new ReportError('请核对个人云盘根目录中「小助手同步」文件夹的位置和所有者。');
+    }
+    return workspace;
+}
+
+async function verifyFolder(api, files, root, workspace) {
     const { folderToken, appOpenId } = workspace;
+    if (workspace.personalRoot || api.personalRoot) {
+        if (!api.personalRoot || workspace.personalRoot !== api.personalRoot ||
+            (await personalFolder(api))?.folderToken !== folderToken) throw new ReportError(moved);
+        return;
+    }
     if (!member(files, 'folder', folderToken, root)) throw new ReportError(moved);
     if (appOpenId && (files.find(f => f.token === folderToken).owner_id !== appOpenId ||
         indexFile(files, 'workspace', root)?.owner_id !== appOpenId)) throw new ReportError(invalid);
 }
 
-async function loadIndex({ request, sign }, { appId, ownerId }, root, files, slot, folderToken) {
+async function loadIndex(api, { appId, ownerId }, root, files, slot, folderToken) {
+    const { request, sign } = api.registry || api;
     const file = indexFile(files, slot, root);
     if (!file) return null;
     const bytes = await request('/drive/v1/files/' + file.token + '/download', undefined, true);
@@ -92,9 +119,13 @@ async function loadIndex({ request, sign }, { appId, ownerId }, root, files, slo
 }
 
 // 每个新文档仅登记一次。登记文件留在应用根目录，不随业务文件夹共享或转交。
-async function saveIndex(api, { appId, ownerId }, root, folderToken, slot, value) {
-    const files = await entries(api.request);
-    if (!member(files, 'folder', folderToken, root)) throw new ReportError(moved);
+async function saveIndex(api, { appId, ownerId }, root, workspace, slot, value, workspaceMarker) {
+    const { folderToken } = workspace;
+    const { request } = api.registry || api;
+    const files = await entries(request);
+    if (slot !== 'workspace') verifyMarker(files, 'workspace', root, workspaceMarker);
+    if (workspace.personalRoot) await verifyFolder(api, files, root, workspace);
+    else if (!member(files, 'folder', folderToken, root)) throw new ReportError(moved);
     if (indexFile(files, slot, root)) throw new ReportError(collision);
     const record = { version: 1, appId, ownerId, root, folderToken, slot, value };
     const proof = api.sign('w-assistant/drive/' + JSON.stringify(record));
@@ -105,11 +136,11 @@ async function saveIndex(api, { appId, ownerId }, root, folderToken, slot, value
     form.append('parent_node', root);
     form.append('size', String(file.size));
     form.append('file', file, slotName(slot));
-    const { data } = await api.request('/drive/v1/files/upload_all', form, false, 'POST', true);
+    const { data } = await request('/drive/v1/files/upload_all', form, false, 'POST', true);
     if (!id(data?.file_token)) throw new ReportError(invalid);
     for (let attempt = 0; attempt < 4; attempt++) {
         if (attempt) await delay(300 * attempt);
-        const current = await entries(api.request);
+        const current = await entries(request);
         const created = indexFile(current, slot, root);
         if (!created) continue;
         if (created.token !== data.file_token) throw new ReportError(collision);
@@ -118,8 +149,10 @@ async function saveIndex(api, { appId, ownerId }, root, folderToken, slot, value
     throw new ReportError(invalid);
 }
 
-function documents(api, owner, root, initial, workspace) {
+function documents(api, owner, root, initial, workspace, unregistered = false) {
     const { folderToken } = workspace;
+    const registry = api.registry || api;
+    const workspaceMarker = indexFile(initial, 'workspace', root);
     let files = initial;
     const registered = new Map();
     async function load(slot) {
@@ -138,8 +171,21 @@ function documents(api, owner, root, initial, workspace) {
         }
         throw new ReportError(moved);
     }
-    async function checkMissing(type, name, pending) {
+    async function checkMissing(type, name, pending, previousUrl) {
         const children = await entries(api.request, folderToken);
+        if (workspace.personalRoot) {
+            const matches = children.filter(f => (f.type === type || f.shortcut_info?.target_type === type) &&
+                f.name === (name || '直播间排班表') && (!previousUrl || validUrl(previousUrl, '/sheets/', f.token)));
+            if (!matches.length) return null;
+            const [file] = matches;
+            if (matches.length !== 1 || !member(children, type, file.token, folderToken) || file.owner_id !== owner.ownerId ||
+                !validUrl(file.url, type === 'bitable' ? '/base/' : '/sheets/', file.token)) {
+                throw new ReportError('同步文件夹中的同名表格重复或归属不符，请核对。');
+            }
+            if (pending === file.token) return null;
+            if (pending) throw new ReportError(collision);
+            return { discovered: true, url: file.url, [type === 'bitable' ? 'appToken' : 'sheetToken']: file.token };
+        }
         if (children.some(f => f.type === type && f.token !== pending && (!name || f.name === name))) {
             throw new ReportError(collision);
         }
@@ -152,21 +198,19 @@ function documents(api, owner, root, initial, workspace) {
         return numbers.length;
     }
     async function save(slot, value) {
-        files = await saveIndex(api, owner, root, folderToken, slot, value);
+        files = await saveIndex(api, owner, root, workspace, slot, value, workspaceMarker);
         if (!isDeepStrictEqual(await load(slot), value)) throw new ReportError(invalid);
     }
     return {
-        workspace, assertFile,
+        workspace, assertFile, unregistered,
         async beforeWrite(type, token) {
             const saved = registered.get(token);
             if (!saved || saved.type !== type) throw new ReportError(invalid);
-            const current = await entries(api.request);
-            verifyFolder(current, root, workspace);
+            const current = await entries(registry.request);
+            await verifyFolder(api, current, root, workspace);
             // 云盘上传文件生成独立 token。每批写入前确认两份已验签的登记文件都仍是原件。
-            for (const [slot, original] of [['workspace', indexFile(initial, 'workspace', root)], [saved.slot, saved.marker]]) {
-                const now = indexFile(current, slot, root);
-                if (!now || now.token !== original.token || now.modified_time !== original.modified_time) throw new ReportError(invalid);
-            }
+            verifyMarker(current, 'workspace', root, workspaceMarker);
+            verifyMarker(current, saved.slot, root, saved.marker);
             if (type === 'sheet' && saved.slot !== 'sheet-' + generation(current)) throw new ReportError(invalid);
             await assertFile(type, token, false);
             const { data } = await api.request('/drive/v1/metas/batch_query', {
@@ -202,9 +246,9 @@ function documents(api, owner, root, initial, workspace) {
             await assertFile('bitable', appToken);
             await save(shopSlot(shop), { appToken, url, tables: { data: tables.data, product: tables.product } });
         },
-        async getSheet(pending) {
+        async getSheet(pending, previousUrl) {
             const latest = generation();
-            if (!latest) return checkMissing('sheet', '', pending);
+            if (!latest) return checkMissing('sheet', '', pending, previousUrl);
             const found = await load('sheet-' + latest);
             if (!found || !validSheet(found)) throw new ReportError(invalid);
             await assertFile('sheet', found.sheetToken, false);
@@ -217,15 +261,17 @@ function documents(api, owner, root, initial, workspace) {
             return Boolean(prior && validSheet(prior) && prior.url === url);
         },
         async beforeImport(previousToken) {
-            const current = await entries(api.request);
-            verifyFolder(current, root, workspace);
+            const current = await entries(registry.request);
+            verifyMarker(current, 'workspace', root, workspaceMarker);
+            await verifyFolder(api, current, root, workspace);
             const latest = generation(current);
             if (latest !== generation() || (latest && registered.get(previousToken)?.slot !== 'sheet-' + latest)) {
                 throw new ReportError(invalid);
             }
             // 重装可能丢失本机导入任务。只在需要新建时查历史登记，拦住已受理但尚未登记的原件。
             const children = await entries(api.request, folderToken);
-            const unverified = new Set(children.filter(f => f.type === 'sheet').map(f => f.token));
+            const unverified = new Set(children.filter(f => f.type === 'sheet' && (!workspace.personalRoot ||
+                f.name === '直播间排班表' || f.token === previousToken)).map(f => f.token));
             if (unverified.size > latest) throw new ReportError(collision);
             if (latest && !unverified.delete(previousToken)) throw new ReportError(moved);
             for (let n = latest - 1; n > 0 && unverified.size; n--) {
@@ -251,9 +297,16 @@ function documents(api, owner, root, initial, workspace) {
 }
 
 async function readRoot(api) {
-    const root = (await api.request('/drive/explorer/v2/root_folder/meta')).data?.token;
+    const { request } = api.registry || api;
+    const root = (await request('/drive/explorer/v2/root_folder/meta')).data?.token;
     if (!id(root)) throw new ReportError(invalid);
-    return { root, files: await entries(api.request) };
+    return { root, files: await entries(request) };
+}
+
+async function needsPersonalDrive(api, owner, pending) {
+    const { root, files } = await readRoot(api);
+    const workspace = await loadIndex(api, owner, root, files, 'workspace') || pending?.workspace;
+    return !workspace || Boolean(workspace.personalRoot);
 }
 
 async function inspectWorkspace(api, owner, pending) {
@@ -263,29 +316,38 @@ async function inspectWorkspace(api, owner, pending) {
         const creating = pending?.initializing && verifyPending(api.sign, pending) && pending.workspace?.folderToken;
         if (files.some(file => file.name.startsWith(prefix) ||
             (file.type === 'folder' && file.name === title && file.token !== creating))) throw new ReportError(collision);
+        if (api.personalRoot) {
+            const existing = await personalFolder(api);
+            if (existing) return documents(api, owner, root, files, existing, true);
+        }
         return null;
     }
     if (!validWorkspace(workspace)) throw new ReportError(invalid);
-    verifyFolder(files, root, workspace);
+    if (workspace.personalRoot && !api.personalRoot) throw new ReportError('此同步目录位于个人云盘，请使用扫码连接。');
+    await verifyFolder(api, files, root, workspace);
     return documents(api, owner, root, files, workspace);
 }
 
 async function openWorkspace(api, owner) {
     if (!validWorkspace(owner.workspace)) throw new ReportError(invalid);
     const space = await inspectWorkspace(api, owner);
-    if (!space || !isDeepStrictEqual(space.workspace, owner.workspace)) throw new ReportError(invalid);
+    if (!space || space.unregistered || !isDeepStrictEqual(space.workspace, owner.workspace)) throw new ReportError(invalid);
     return space;
 }
 
-async function createWorkspace(api, owner, pending, save = async () => {}) {
-    if (await inspectWorkspace(api, owner, pending)) throw new ReportError(collision);
+async function createWorkspace(api, owner, pending, save = async () => {}, existing) {
+    const found = await inspectWorkspace(api, owner, pending);
+    if (found && !found.unregistered || found?.workspace.folderToken !== existing?.folderToken) throw new ReportError(collision);
     let state = pending;
     if (state) {
         if (!state.initializing || !verifyPending(api.sign, state) || state.appId !== owner.appId ||
             state.ownerId !== owner.ownerId || !validWorkspace(state.workspace)) throw new ReportError(invalid);
+    } else if (found) {
+        state = { workspace: found.workspace };
     } else {
         const { data } = await api.request('/drive/v1/files/create_folder', { name: title, folder_token: '' }, false, 'POST', true);
         const workspace = { folderToken: data?.token, folderUrl: data?.url };
+        if (api.personalRoot) workspace.personalRoot = api.personalRoot;
         if (!validWorkspace(workspace)) throw new ReportError(invalid);
         state = { ...owner, initializing: true, workspace };
         await save(sealPending(api.sign, state));
@@ -293,6 +355,11 @@ async function createWorkspace(api, owner, pending, save = async () => {}) {
     const { workspace } = state;
     const { folderToken } = workspace;
     const { root, files } = await readRoot(api);
+    if (workspace.personalRoot) {
+        const current = await saveIndex(api, owner, root, workspace, 'workspace', workspace);
+        if (!isDeepStrictEqual(await loadIndex(api, owner, root, current, 'workspace'), workspace)) throw new ReportError(invalid);
+        return documents(api, owner, root, current, workspace);
+    }
     if (!member(files, 'folder', folderToken, root) ||
         files.some(f => f.name === title && f.type === 'folder' && f.token !== folderToken)) throw new ReportError(collision);
     const appOwner = files.find(file => file.token === folderToken).owner_id;
@@ -303,10 +370,10 @@ async function createWorkspace(api, owner, pending, save = async () => {}) {
             { member_type: 'openid', member_id: owner.ownerId, perm: 'view', type: 'user' });
         await save(sealPending(api.sign, { ...state, shared: true }));
     }
-    const current = await saveIndex(api, owner, root, folderToken, 'workspace', workspace);
-    verifyFolder(current, root, workspace);
+    const current = await saveIndex(api, owner, root, workspace, 'workspace', workspace);
+    await verifyFolder(api, current, root, workspace);
     if (!isDeepStrictEqual(await loadIndex(api, owner, root, current, 'workspace'), workspace)) throw new ReportError(invalid);
     return documents(api, owner, root, current, workspace);
 }
 
-module.exports = { inspectWorkspace, createWorkspace, openWorkspace, validWorkspace, sealPending, verifyPending };
+module.exports = { inspectWorkspace, createWorkspace, openWorkspace, validWorkspace, sealPending, verifyPending, needsPersonalDrive };

@@ -101,7 +101,7 @@ function normalizePatch(body, testing) {
     }));
 }
 
-async function testDraft(res, settings, draft, fetchImpl) {
+async function testDraft(res, settings, draft, fetchImpl, sync) {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     res.once('close', cancel);
@@ -111,7 +111,9 @@ async function testDraft(res, settings, draft, fetchImpl) {
         try { config = await settings.connectionConfig(draft, controller.signal); }
         catch { throw new InvalidSettings('无法读取已保存的飞书配置，请重新填写凭据后测试', 500); }
         if (controller.signal.aborted) return;
-        const result = await testFeishuConnection(config, { fetchImpl, signal: controller.signal });
+        const result = await testFeishuConnection(config, {
+            fetchImpl, signal: controller.signal, sync: draft.appSecret === undefined ? sync : undefined
+        });
         if (!controller.signal.aborted) writeJson(res, 200, { ok: result.ok, message: result.message });
     } finally {
         res.off('close', cancel);
@@ -143,7 +145,7 @@ async function handleFeishuSettings(req, res, settings, pathname, fetchImpl, syn
         }
         const draft = normalizePatch(await readPatch(req, testing), testing);
         if (testing) {
-            await testDraft(res, settings, draft, fetchImpl);
+            await testDraft(res, settings, draft, fetchImpl, sync);
             return;
         }
         const { expectedRevision, ...changes } = draft;

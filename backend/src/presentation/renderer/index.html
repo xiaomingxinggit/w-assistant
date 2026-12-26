@@ -1081,6 +1081,7 @@
     <link rel="stylesheet" href="/live-preview.css">
     <link rel="stylesheet" href="/live-transcription.css">
     <link rel="stylesheet" href="/software-update.css">
+    <link rel="stylesheet" href="/shop-browser.css">
 </head>
 <body>
 
@@ -1143,7 +1144,41 @@
             <button type="button" id="performanceTab" role="tab" aria-selected="false" aria-controls="performancePanel" tabindex="-1">业绩汇总</button>
             <button type="button" id="feishuTab" role="tab" aria-selected="false" aria-controls="feishuPanel" tabindex="-1" hidden data-enabled="<!--FEISHU_SYNC_ENABLED-->">飞书同步</button>
             <button type="button" id="industryTab" role="tab" aria-selected="false" aria-controls="industryPanel" tabindex="-1" hidden data-industry="<!--INDUSTRY_ENABLED-->">行业榜单</button>
+            <button type="button" id="browserTab" role="tab" aria-selected="false" aria-controls="browserPanel" tabindex="-1" hidden>内置浏览器</button>
+            <button type="button" id="splitBrowser" aria-controls="browserPanel" aria-pressed="false" hidden>分屏浏览</button>
         </div>
+        <section id="browserPanel" role="tabpanel" aria-labelledby="browserTab" hidden>
+            <div id="browserDivider" role="separator" aria-label="调整浏览器宽度" aria-orientation="vertical" aria-controls="browserPanel" tabindex="0"></div>
+            <div class="shop-toolbar">
+                <button type="button" id="browserReturn" hidden>返回设置</button>
+                <button type="button" id="browserOverview" aria-label="店铺总览" title="店铺总览">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+                </button>
+                <button type="button" data-nav="back" aria-label="后退" title="后退"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+                <button type="button" data-nav="forward" aria-label="前进" title="前进"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+                <button type="button" data-nav="reload" aria-label="刷新网页" title="刷新网页"><svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/></svg></button>
+                <button type="button" id="browserNew" title="新标签页 (Ctrl+T)" aria-label="新标签页"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+                <form id="browserNavigation">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+                    <input id="browserAddress" placeholder="输入网址" aria-label="网页地址" maxlength="4096" autocomplete="off" spellcheck="false">
+                    <button type="submit" aria-label="打开网址"><svg viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+                </form>
+                <div id="browserZoom" hidden>
+                    <button type="button" data-zoom="-1" aria-label="缩小网页">−</button>
+                    <button type="button" data-zoom="0" aria-label="重置网页缩放">100%</button>
+                    <button type="button" data-zoom="1" aria-label="放大网页">+</button>
+                </div>
+                <button type="button" id="followTask" aria-pressed="false">跟随采集</button>
+                <label class="auto-reveal" title="采集开始或需要验证时显示网页"><input type="checkbox" id="autoReveal" checked>自动跟随</label>
+            </div>
+            <div id="browserTabs" aria-label="已打开的页面" hidden></div>
+            <p id="browserMessage" role="status" hidden></p>
+            <div id="shopHome">
+                <h2>店铺登录</h2>
+                <div id="shopCards"></div>
+            </div>
+            <div id="browserSurface" hidden></div>
+        </section>
         <div id="collectionFeedback" hidden>
             <div class="collection-feedback-text">
                 <p class="settings-status" id="collectionStatus" role="status"></p>
@@ -1663,8 +1698,8 @@
                         <p class="settings-status" id="feishuConnectMessage" role="status" hidden></p>
                         <span id="feishuConnectExpiry" role="timer" hidden></span>
                         <div class="settings-setup-actions">
-                            <a class="settings-quiet" id="feishuConnectLink" target="_blank" rel="noopener noreferrer" hidden></a>
                             <a class="settings-quiet" id="feishuConnectFolder" target="_blank" rel="noopener noreferrer" hidden>打开同步文件夹</a>
+                            <a class="settings-quiet" id="feishuConnectLink" target="_blank" rel="noopener noreferrer" hidden></a>
                             <button class="settings-quiet" id="feishuDisconnect" type="button" hidden>解除绑定</button>
                             <button class="settings-quiet" id="feishuConnectCancel" type="button" hidden>取消</button>
                             <button class="settings-save" id="feishuConnectAction" type="button" hidden></button>
@@ -3708,6 +3743,7 @@
                     panels[position].hidden = position !== index;
                 }
                 const tabId = tabs[index].id;
+                if (window.electronAPI?.browser) window.dispatchEvent(new CustomEvent('dashboard:tab', { detail: tabId }));
                 if (tabId === 'qianchuanTab' && !loading) void load(true);
                 if (tabId === 'performanceTab') void showPerformance();
                 if (tabId === 'feishuTab') window.dispatchEvent(new CustomEvent('feishu:show', { detail: { loadScript } }));
@@ -4325,6 +4361,7 @@
         </div>
         <ol id="archiveSteps"></ol>
     </aside>
+    <script src="/shop-browser.js" defer></script>
     <script src="/feishu-connect.js" defer></script>
     <script src="/settings.js" defer></script>
     <script src="/software-update.js" defer></script>

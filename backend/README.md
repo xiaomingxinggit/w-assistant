@@ -1,6 +1,6 @@
 # 抖音直播多房间监控本地总控客户端 (Backend Desktop & Server)
 
-本项目是基于 **Node.js + Electron** 构建的 Windows 本地总控客户端软件，负责通过 Playwright 采集三个独立 Chrome 窗口的直播与商品数据，进行多房间数据去重、指标流式计算、聚合分析与实时看板展示。千川数据独立归档。
+Windows 本地总控使用 **Node.js + Electron**，支持三店直播监控、千川采集、罗盘行业榜单和飞书同步。桌面版使用内置浏览器，独立 Web 服务沿用本机 Chrome。
 
 ---
 
@@ -11,11 +11,13 @@ backend/
 ├── src/
 │   ├── collector/              # 【采集接入层】
 │   │   ├── server.js           # 本地 HTTP/SSE 服务 (默认 127.0.0.1:28888)
-│   │   ├── managed-live.js     # Chrome 登录、启动和采集生命周期
+│   │   ├── managed-live.js     # 各店登录和直播监控生命周期
+│   │   ├── live-archive/       # 下播场次采集与飞书写入
+│   │   ├── feishu-workspace.js # 同步目录、文件登记和归属校验
 │   │   ├── live-monitor.js     # 直播间分配、自动指令与启动配置
 │   │   ├── browser-operations.js # 浏览器连接、任务互斥与退出清理
 │   │   ├── industry/           # 罗盘行业榜单采集、校验与导出
-│   │   ├── qianchuan-browser/  # 本机 Chrome 扩展连接、报表采集与任务恢复
+│   │   ├── qianchuan-browser/  # 千川报表采集、任务恢复与 Web 扩展连接
 │   │   └── qianchuan.js        # 千川归档接收、校验与查询
 │   ├── calculator/             # 【计算引擎层】
 │   │   └── engine.js           # 多房间状态管理、事件去重、流速与聚合计算
@@ -25,6 +27,7 @@ backend/
 │   │   └── qianchuan.js        # 千川归档存储
 │   ├── presentation/           # 【呈现与 UI 层】
 │   │   ├── main.js             # Electron 桌面主进程、窗口与托盘管理
+│   │   ├── browser/            # 内置浏览器、店铺会话和本机弹窗处理
 │   │   ├── preload.js          # Electron 预加载脚本
 │   │   └── renderer/           # 弹性自适应多房间作战大屏 (HTML/CSS/JS)
 │   │       ├── index.html      # 总控、直播罗盘与千川看板
@@ -42,9 +45,9 @@ backend/
 
 ## 直播监控
 
-Windows 桌面版及本机 Web 版支持[三店直播监控](../README.md#5-三店直播监控)。总控在 `%APPDATA%\w-assistant\settings\live-monitor.json` 保存店铺、房间号和启动选项。每家店的登录状态由 Chrome 独立保存。现有配置键 chrome、edge、firefox 按顺序映射至 Chrome 01、02、03。
+Windows 桌面版及本机 Web 版支持[三店直播监控](../README.md#5-三店直播监控)。总控在 `%APPDATA%\w-assistant\settings\live-monitor.json` 保存店铺、房间号和启动选项。配置键 `chrome`、`edge`、`firefox` 依次对应三个监控位置，各店登录状态独立保存。
 
-直播控制接口 `/api/control/live-monitor` 提供 initialize、start、stop 和 save 操作。每家店使用独立的本机临时端口，Playwright 通过 CDP 连接，并核对 Chrome 进程编号。仅在可信的本机环境使用，勿将这些端口转发到网络。点击「全部关闭」会结束专用 Chrome 进程并释放端口。
+直播控制接口 `/api/control/live-monitor` 提供 `initialize`、`start`、`stop` 和 `save` 操作。桌面版使用店铺对应的内置页面。独立 Web 版每店启动一个专用 Chrome，Playwright 通过本机临时端口连接并核对进程编号，请勿转发端口。「全部关闭」释放监控页面或专用进程，保留登录资料。
 
 采集器直接处理监控页的响应，关闭或重试后旧页立即停止写入。实时指标表按房间展示八项指标，点击房间展开商品，支持按六项商品指标分别排序。
 
@@ -79,7 +82,7 @@ node backend/src/index.js
 ```
 启动后，用本机浏览器访问 `http://127.0.0.1:28888` 查看大屏。独立服务通过 `HOST` 和 `PORT` 可修改监听地址与端口。千川归档接口仅接受本机请求。
 
-桌面版和监听本机回环地址的独立服务都支持[通过 Playwright 扩展采集千川](../README.md#2-连接千川)。浏览器驱动在首次连接时加载。两个版本共用当前用户的扩展配置，各自将采集进度和待归档明细暂存在数据目录下的 `qianchuan-task.json`，完成或停止时移除。重启后需手动继续。
+监听本机回环地址的独立服务通过 Chrome 的 [Playwright 扩展采集千川](../README.md#2-连接千川)和行业榜单。直播监控和下播场次归档共用各店专用 Chrome 的登录资料，无需扩展。
 
 直播监控启动时等待罗盘大屏的实时上报。点击「立即刷新」会清除直播间数据和旧版直播缓存，收到新数据后重新显示。直播间断开超过心跳超时时间后移出看板。
 
@@ -89,19 +92,32 @@ node backend/src/index.js
 
 ```powershell
 cd backend
-npm install
+npm ci
 npm start
 ```
 
+主进程向采集服务传入 [EmbeddedBrowser](src/presentation/browser/index.js)。千川、行业榜单、直播监控和下播场次归档直接使用 Electron 的 `WebContentsView`，无需本机 Chrome、扩展或连接令牌。两种运行模式各自在数据目录的 `qianchuan-task.json` 暂存千川进度和待归档明细，完成或停止时移除，重启后需手动继续。
+
+- 店铺会话按完整店名保存在 `%APPDATA%\w-assistant\shop-browser`。同店手动页面与采集页共用登录状态。正常完成且无需切回账户时，正在查看的千川计划页转为手动标签，其余任务标签自动关闭。普通标签页使用独立的内存会话，只接受公网 HTTPS 网址。
+- 「跟随采集」优先显示待验证页。可关闭「自动跟随」，登录和验证由用户完成。窗口内容区宽度达到 1200 像素时可[分屏浏览](../README.md#桌面版内置浏览器)。
+- 内置浏览器在本机识别公告和遮罩，保留登录、验证、表单和操作确认框。仅将站点、分类、尺寸、按钮数量等结构信息记入 `shop-browser\overlay-samples.jsonl`。记录失败时保留弹窗，不调用外部 AI。
+
 ### 4. 运行自动化测试
-```bash
-# 工作目录：项目根目录
-node --test backend/tests/*.test.js
+
+在 `backend` 目录安装开发依赖后执行。第二条命令启动 Electron，用模拟站点验证店铺隔离、登录状态持久化、普通标签、弹窗处理、验证提示和分屏，无需 Chrome。
+
+```powershell
+npm test
+node --test tests/embedded.e2e.js tests/shop_browser.e2e.js
 ```
+
+验证 Windows 构建时，可在 PowerShell 中先执行 `$env:WA_TEST_ASAR = (Resolve-Path .\dist\win-unpacked\resources\app.asar).Path`，再运行上面的 Electron 测试。测试结束后执行 `Remove-Item Env:WA_TEST_ASAR` 恢复源码测试。
 
 ### 行业榜单
 
-桌面版和 Web 版的[行业榜单](../README.md#3-采集行业榜单)与千川共享 Chrome 扩展设置。查询任务状态使用 `GET /api/industry/collection`。向该路径下的 `/start` 提交 `kind`（`product` 或 `merchant`）和 `period`（`实时`、`近1天`、`近7天` 或 `近30天`）。商品任务另传中文榜名 `board`，页面默认提交 `{"kind":"product","board":"总榜","period":"实时"}`。旧版商品请求和归档省略 `board` 时按商品卡榜处理。商家榜不传 `board` 且不支持实时。向 `/stop` 提交任务的 `id` 停止任务。浏览器控制只接受本机总控同源 JSON 请求。
+桌面版[行业榜单](../README.md#3-采集行业榜单)优先使用内置浏览器当前选中的店铺，未选中店铺时使用 chikoku鞋类旗舰店。独立 Web 版与千川共用 Chrome 扩展设置。两种入口均核对店铺名称和账户 ID。
+
+查询任务状态使用 `GET /api/industry/collection`。向该路径下的 `/start` 提交 `kind`（`product` 或 `merchant`）和 `period`（`实时`、`近1天`、`近7天` 或 `近30天`）。商品任务另传中文榜名 `board`，页面默认提交 `{"kind":"product","board":"总榜","period":"实时"}`。旧版商品请求和归档省略 `board` 时按商品卡榜处理。商家榜不传 `board` 且不支持实时。向 `/stop` 提交任务的 `id` 停止任务。浏览器控制只接受本机总控同源 JSON 请求。
 
 总榜、搜索榜、直播榜和商品卡榜分别匹配 `market_hot_sale`、`search`、`live_product` 和 `product_card_hot_v2`。先校验店铺、接口、类目和筛选。命中当前周期时直接取首页数据。已捕获其他周期的同榜请求时，在当前罗盘页重放目标日期、周期和页码。原始请求仅在本次任务内使用，不写入归档。其他五张商品榜单按可见表格翻页，核验排名、表头和结束条件。
 
@@ -129,7 +145,7 @@ Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/R
 
 遇到「HTTP 无响应」，在文件末尾找到 `paused`，向上查看同一 `taskId` 的记录。
 
-- `query` 中的 `stage` 是采集步骤，`path` 是接口路径，`durationMs` 是耗时毫秒数。状态 `status` 为 0 表示未取得 HTTP 状态码。查看 `reason` 和 Chrome 提供的 `networkError`，有时网络错误码会稍后出现在 `request_failed` 中。
+- `query` 中的 `stage` 是采集步骤，`path` 是接口路径，`durationMs` 是耗时毫秒数。状态 `status` 为 0 表示未取得 HTTP 状态码。查看 `reason` 和浏览器提供的 `networkError`，有时网络错误码会稍后出现在 `request_failed` 中。
 - `reason` 为 `timeout` 表示请求超时，`fetch_failed` 表示页面发起的请求失败，`context_destroyed` 表示页面执行环境已失效。
 - `session_close` 标记程序开始清理会话。若之前出现 `page_closed` 或 `disconnected` 且 `closing` 为 `false`，表示任务尚在运行时已观察到关页或断连。
 
@@ -155,7 +171,7 @@ Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/R
 
 ## 系统设置
 
-桌面端和本机网页版共用当前操作系统用户的飞书设置。Windows 设置文件位于 `%APPDATA%\w-assistant\settings\feishu.json`，App Secret 通过 Windows DPAPI 绑定到当前用户加密保存。页面只显示密钥是否已设置。
+桌面端和本机网页版共用当前操作系统用户的飞书设置。Windows 设置文件位于 `%APPDATA%\w-assistant\settings\feishu.json`，App Secret、个人云盘访问令牌和刷新令牌通过 Windows DPAPI 绑定到当前用户加密保存。页面只显示密钥是否已设置。
 
 同一套应用凭证可以配置多个文档或多维表格。设置接口按顺序读写 `resources` 列表，每项包含 `id`、`documentUrl`、`appToken` 和 `tableId`。旧版本保存的单个资源会作为列表第一项显示。
 
@@ -165,15 +181,20 @@ Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/R
 
 独立同步和千川业绩采集共用 [FeishuSync](src/collector/feishu-sync.js)。按[扫码连接](../README.md#扫码连接)或[手动配置](../README.md#手动配置)设置个人账号。当前用户设置目录下的 `feishu-roster-sheet.json` 保存应用、目标摘要、已确认的接收人 Open ID 和电子表格绑定。目标摘要为 `SHA-256([appId, appToken, tableId].join('/'))`。禁止在源码、安装包或日志中写入真实绑定和凭证。
 
-同源接口 `POST /api/feishu/sync/connect` 接受 `start`、`status`、`cancel`、`retry`、`confirm` 和 `disconnect` 操作。注册请求只发往飞书账号服务，由本机生成二维码、轮询授权并核对所有者。扫码可选择原应用，仅缺少凭证时通过 `clientID` 预选已有绑定的应用。授权后暂存的应用可跨重启继续审批。确认时再次校验所有者、权限和候选绑定，完成绑定后才启用凭证。手动修改设置和解除连接均校验本机设置版本。
+同源接口 `POST /api/feishu/sync/connect` 接受 `start`、`status`、`cancel`、`retry`、`confirm` 和 `disconnect` 操作。先扫码创建或选择应用。新建或恢复个人云盘绑定时，接口再次返回 `phase: "waiting"` 和 `personalDrive: true`，需用同一账号扫描新二维码。助手核对用户 Open ID 与应用所有者，确认绑定后启用凭证。日常同步按需刷新用户令牌。暂存的应用可跨重启继续审批。
 
 本机同源接口 `POST /api/feishu/sync/setup` 收到空对象时只读核对已保存的应用、所有者、权限和同步区。扫码和手动配置预览均返回 `restore`、`resume`。手动确认只接受核对后返回的单次 `ticket`，五分钟内有效。后台重新核对并持有排班与设置锁，在 `feishu-roster-setup.json` 暂存建表进度。转交失败可在修复权限后重新核对并继续。若建表或导入结果不确定，停止重复提交。初始化不触发钉钉、千川或三店采集。
 
-[FeishuWorkspace](src/collector/feishu-workspace.js) 使用应用身份在云空间根目录创建「小助手同步」，仅向已核对的本人共享文件夹阅读权限。多维表格指定 `folder_token`，Excel 导入指定 `point.mount_key`，转交文档时设置 `stay_put=true` 并复查实际目录。应用在未共享的根目录为同步区、排班、每家店及各版电子表格分别上传小型 JSON 登记。登记包含应用、所有者、根目录、文件夹、目标文件和子表或工作表 ID 等校验信息。每次新建文件才写登记，使用 App Secret 计算 HMAC-SHA256。登记中没有应用密钥、工作簿或班次数据。更换密钥会使已有签名失效。
+[FeishuWorkspace](src/collector/feishu-workspace.js) 按 `workspace.personalRoot` 区分两种存放方式。
 
-本机第 2 版绑定需包含 `workspace`。恢复和后续同步只认已验签的登记文件及其指向的文件标识。每批写入前重查目录、登记文件和文档所有者。首次访问时移除没有专用目录的旧版排班和直播大屏本机关联、续传记录及旧专用资源 `ai-data-roster`。普通链接、手动凭证、本地原件和飞书云端文档保留。解除绑定后仅粘贴链接不会重新启用同步。
+- 个人云盘使用用户身份，在根目录复用或新建本人所有的「小助手同步」。首次登记时核对目录、文件类型、名称和所有者，已有「直播间排班表」多维表格及子表通过字段校验后复用，缺失时补建。新表关闭链接分享和外部访问，已有表保留分享设置。个人文件无需转交。
+- 手动配置及已登记在应用云空间的旧绑定沿用应用身份，原表不移动。文件夹向本人共享阅读权限，新文档以 `stay_put=true` 转交给本人，应用保留编辑权限。
 
-在有接收人绑定、尚无电子表格的情况下，应用以 Excel 原字节发起导入，保存导入任务以便重试，关闭链接分享和外部访问，将新文档所有权转给绑定的接收人并核对应用的编辑权限。普通改班按原件差异写入原电子表格并回读。布局发生变化时导入新表并保留旧文档。多维表格中的原件行以 `wa:file:` 开头，班次以 `wa:shift:` 开头，未受管的记录和用户新增列予以保留。遇到历史工作表缺失、归属冲突或原件不一致时停止并提示。
+两种方式均在应用云空间根目录保存同步区、排班、各店大屏及各版电子表格的 JSON 登记。登记包含应用、所有者、目录和表格标识，使用 App Secret 计算 HMAC-SHA256，不含应用密钥、工作簿或班次数据。更换密钥会使已有签名失效。
+
+本机第 2 版绑定需包含 `workspace`。已登记的表按标识恢复，每批写入前重查目录、登记文件和文档所有者。遇到重名无法区分、原表被替换或校验失败时停止写入。首次访问时移除没有专用目录的旧版排班和直播大屏本机关联、续传记录及旧专用资源 `ai-data-roster`。普通链接、手动凭证、本地原件和飞书云端文档保留。解除绑定后仅粘贴链接不会重新启用同步。
+
+首次登记个人云盘中的原版电子表格时，须核对工作表、版式和单元格内容与本次或上次 Excel 原件一致。缺少电子表格时导入 Excel 原件并保存任务以便重试。普通改班按原件差异写入原表并回读。布局发生变化时导入新表并保留旧文档。多维表格中的原件行以 `wa:file:` 开头，班次以 `wa:shift:` 开头，未受管的记录和用户新增列予以保留。
 
 同源总控通过 `GET /api/feishu/sync` 查询状态，`/workbook` 和 `/records` 读取上次成功同步的缓存原件和对应班次。向同一路径下的 `/start`、`/stop`、`/retry` 发送 POST 请求可下载并同步、取消或用本地副本重试。不同窗口通过设置目录中的文件锁串行写入。预览缓存与 Windows 本机设置共用目录，请保护当前用户的文件访问权限。
 
@@ -183,9 +204,9 @@ Windows 上「业绩汇总 → 自动采集」先调用 [ReadRoster.cs](native/R
 
 本机同源接口 `GET /api/feishu/live` 提供状态和已完成绑定的子表入口。向 `/api/feishu/live/start` 发送 JSON 对象，包含 `shops`（已配置的店名数组）、`from` 和 `to`（北京时间开播日期，格式 YYYY-MM-DD，包含首尾）。向同一路径下的 `/stop` 和 `/resume` 发送当前任务 `id` 可停止或继续。各店独立运行，和其他采集任务共享浏览器互斥控制。
 
-[直播大屏采集](src/collector/live-archive/collect.js) 在专用 Chrome 的罗盘页用同源查询读取自营账号、自然日列表和已结束场次。按大屏配置的分组上限读取 31 个场次指标、两项固定成交金额及 21 个商品指标。以场次 ID 和商品 ID 校验分页和各组记录集合。只将确认完整的数据交给[飞书写入](src/collector/live-archive/feishu.js)。如返回新指标、字段类型变化或已有同场托管商品与来源冲突，保留已有数据并提示核对。
+[直播大屏采集](src/collector/live-archive/collect.js) 复用各店的直播登录状态，桌面版打开内置罗盘页，独立 Web 版打开专用 Chrome。同店监控和归档不能同时运行。按大屏配置的分组上限读取 31 个场次指标、两项固定成交金额及 21 个商品指标。以场次 ID 和商品 ID 校验分页和各组记录集合。只将确认完整的数据交给[飞书写入](src/collector/live-archive/feishu.js)。如返回新指标、字段类型变化或已有同场托管商品与来源冲突，保留已有数据并提示核对。
 
-本机用户设置目录下的 `live-archive` 保存任务状态、按店的多维表格绑定和已校验场次，复用排班的应用身份、个人接收人和专用文件夹。每店首次同步优先恢复已登记的表格与两个子表。新表转交前关闭链接分享和外部访问。写后按字段回读验证。若创建请求遇到网络中断且未取得表格标识，先核对飞书应用云盘和本机绑定，避免重复建表。
+本机用户设置目录下的 `live-archive` 保存任务状态、各店多维表格绑定和已校验场次。归档沿用排班的账号和同步文件夹，优先按登记恢复。个人云盘首次登记时复用符合要求的「店名-直播大屏」，逐一检查「直播大屏-数据」「直播大屏-商品」的字段，只补建缺少的子表。写后按字段回读验证。若创建结果不确定，先核对同步文件夹和本机绑定，避免重复建表。
 
 在 `backend` 目录运行 `node --test tests/live_archive*.test.js`。安装 Chrome 后运行 `node --test tests/live_archive.e2e.js tests/collection_status.e2e.js` 验证进度、恢复与验证码交互。测试使用合成数据和本机隔离目录。
 

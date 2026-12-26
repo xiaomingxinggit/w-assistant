@@ -161,6 +161,49 @@ test('the login picker only chooses a unique configured shop, honors the live al
     assert.equal(loginChoice([shops[1], shops[1] + '-6'], 'performance'), shops[1] + '-6');
     assert.equal(loginChoice([shops[0], shops[0], shops[1]], 'products'), undefined);
     assert.equal(loginChoice(['unconfigured'], 'performance'), undefined);
+    assert.equal(loginChoice([shops[0], shops[1]], 'products', shops[1]), shops[1]);
+    assert.equal(loginChoice([shops[2]], 'products', shops[1]), undefined);
+});
+
+test('内置千川在唯一店铺入口自动登录时不弹出手动验证', async () => {
+    let entered = false;
+    const notices = [];
+    const labels = { allTextContents: async () => [shops[0], shops[2]], and: target => ({
+        scrollIntoViewIfNeeded: async () => {}, evaluate: async () => {}, click: async () => { entered = target; }
+    }) };
+    const page = {
+        url: () => origin + (entered ? '/home?aavid=100' : '/login'),
+        isClosed: () => false, bringToFront: async () => {}, getByText: name => name, locator: () => labels,
+        evaluate: async () => entered ? { name: entered, account: '100' } : null
+    };
+    const accounts = await openShops(page, 'products', AbortSignal.timeout(2000), (message, waiting) => {
+        if (waiting) notices.push(message);
+    }, shops[2]);
+    assert.equal((await accounts.select(shops[2])).account, '100');
+    assert.deepEqual(notices, []);
+});
+
+test('内置千川窄屏账户只接受唯一头像内与页面编号一致的店铺', async () => {
+    const avatar = {
+        getClientRects: () => [1], checkVisibility: () => true,
+        querySelectorAll: selector => selector === '.shop-name.gray' ? [{ title: 'ID: 100' }] : [{ textContent: shops[0] }]
+    };
+    let avatars = [avatar];
+    const document = { querySelectorAll: selector => selector.includes('.account-info-container') ? avatars : [] };
+    const page = {
+        url: () => origin + '/home?aavid=100',
+        evaluate: async (fn, options) => vm.runInNewContext('(' + fn + ')', { document })(options)
+    };
+    const read = () => readIdentity(page, true, undefined, true);
+    assert.deepEqual(await read(), { name: shops[0], account: '100' });
+    assert.equal(await readIdentity(page, true), null);
+    avatars = [avatar, avatar];
+    assert.equal(await read(), null);
+    avatars = [avatar];
+    page.url = () => origin + '/home?aavid=200';
+    assert.equal(await read(), null);
+    page.url = () => origin + '/home';
+    assert.equal(await read(), null);
 });
 
 test('orders current shop first and refuses inconsistent or ambiguous advertiser IDs', async () => {

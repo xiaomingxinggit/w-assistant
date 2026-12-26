@@ -14,7 +14,7 @@ code.addData('https://example.invalid/scan/fixture');
 code.make();
 const qrCode = 'data:image/svg+xml;base64,' + Buffer.from(code.createSvgTag()).toString('base64');
 const url = 'https://example.feishu.cn/base/sampleBase?table=sampleTable';
-const folderUrl = 'https://example.feishu.cn/drive/folder/fldAssistant';
+const folderUrl = 'https://example.feishu.cn/drive/folder/fldPersonal';
 const permissionUrl = 'https://open.feishu.cn/app/cli_example/auth';
 const endpoint = '/api/feishu/sync/connect';
 const expiresAt = () => Date.now() + 60000;
@@ -95,7 +95,7 @@ async function settings(t, respond, initial = {}) {
     return { ...ui, calls };
 }
 
-test('扫码授权、建表与同步，解除本机绑定后选择原应用恢复同一文件夹和排班表', async t => {
+test('扫码授权个人云盘建表，正常同步无需再扫码，恢复原应用重新授权后复用原表', async t => {
     const { page, dialog, button, scan, image } = await dashboard(t);
     page.setDefaultTimeout(15000);
     await page.goto(origin + '/#feishu');
@@ -103,17 +103,26 @@ test('扫码授权、建表与同步，解除本机绑定后选择原应用恢�
     await scan.click();
     await image.waitFor();
     assert.match(await dialog.innerText(), /重装.*选择原.*应用/);
-    assert.match(await image.getAttribute('src'), /^data:image\/svg\+xml;base64,/);
+    const registration = await image.getAttribute('src');
+    assert.match(registration, /^data:image\/svg\+xml;base64,/);
     assert.ok(await image.evaluate(async el => {
         await el.decode();
         return el.naturalWidth > 0 && el.clientWidth === Math.min(el.naturalWidth, 288);
     }));
+    const authorization = Promise.withResolvers();
+    api.driveApproval = authorization.promise;
     scanned.resolve();
+    await dialog.getByText(/云盘/).waitFor();
+    assert.match(await dialog.innerText(), /同一.*账号.*扫码/);
+    assert.doesNotMatch(await dialog.innerText(), /重装/);
+    assert.match(await image.getAttribute('src'), /^data:image\/svg\+xml;base64,/);
+    assert.notEqual(await image.getAttribute('src'), registration);
+    authorization.resolve();
     await button('确认创建').waitFor();
     assert.equal(api.created, 0);
-    assert.match(await dialog.innerText(), /小助手同步/);
+    assert.match(await dialog.innerText(), /云盘.*小助手同步/);
     assert.ok((await dialog.innerText()).includes(api.ownerId));
-    assert.doesNotMatch(await dialog.innerHTML(), /fixture-code|test-secret|test-token|private@example/);
+    assert.doesNotMatch(await dialog.innerHTML(), /fixture-code|personal-code|personal-token|test-secret|test-token|private@example/);
     await button('确认创建').click();
     const open = dialog.getByRole('link', { name: '打开多维表格' });
     const folder = dialog.getByRole('link', { name: '打开同步文件夹' });
@@ -123,10 +132,12 @@ test('扫码授权、建表与同步，解除本机绑定后选择原应用恢�
     assert.equal(await folder.getAttribute('href'), folderUrl);
     await page.keyboard.press('Escape');
     assert.equal(await toolbarFolder.getAttribute('href'), folderUrl);
+    assert.equal(await page.locator('#feishuOpen').getAttribute('href'), url);
     await page.locator('#feishuStart').click();
     await page.locator('#feishuGrid [data-cell="B4"]').filter({ hasText: '小东' }).waitFor();
     assert.equal(api.owners.get('native1'), api.ownerId);
     assert.equal(api.records.size, 2);
+    assert.equal(api.driveScans, 1);
     await page.reload();
     await page.locator('#openSettings').click();
     await open.waitFor();
@@ -143,9 +154,15 @@ test('扫码授权、建表与同步，解除本机绑定后选择原应用恢�
     assert.equal(await toolbarFolder.isVisible(), false);
     assert.equal(await page.locator('#feishuGrid').getByText(/小东/).isVisible(), false);
     await page.locator('#feishuConfigure').click();
+    const reauthorization = Promise.withResolvers();
+    api.driveApproval = reauthorization.promise;
     await scan.click();
+    await dialog.getByText(/云盘/).waitFor();
+    assert.equal(await image.isVisible(), true);
+    reauthorization.resolve();
     await button('确认恢复').waitFor();
-    assert.match(await dialog.innerText(), /小助手同步/);
+    assert.equal(api.driveScans, 2);
+    assert.match(await dialog.innerText(), /云盘.*小助手同步/);
     assert.doesNotMatch(await dialog.innerText(), /创建|转交/);
     await button('确认恢复').click();
     assert.equal(await folder.getAttribute('href'), folderUrl);
@@ -164,11 +181,39 @@ test('扫码授权、建表与同步，解除本机绑定后选择原应用恢�
     await button('扫码恢复').click();
     await button('确认恢复').click();
     await open.waitFor();
+    assert.equal(api.driveScans, 3);
     assert.equal(api.created, 1);
     assert.equal(api.imported, 1);
     await button('解除绑定').click();
     await button('确认解除').click();
     await scan.waitFor();
+});
+
+test('云盘授权码过期后保留应用，可继续授权或取消', async t => {
+    const { page, dialog, button, scan, image, calls } = await settings(t, ({ action }, state) => {
+        const sessionId = 'drive';
+        if (action === 'cancel') return { phase: 'cancelled', sessionId };
+        if (!state.pendingConnection) {
+            state.pendingConnection = true;
+            return waiting(sessionId);
+        }
+        return { ...waiting(sessionId), personalDrive: true };
+    });
+    await scan.click();
+    await image.waitFor();
+    await page.clock.fastForward(2000);
+    await dialog.getByText(/云盘/).waitFor();
+    await page.clock.fastForward(65000);
+    await button('继续连接').waitFor();
+    assert.equal(await image.isVisible(), false);
+    await page.clock.setSystemTime(new Date());
+    await button('继续连接').click();
+    await image.waitFor();
+    await button('取消').click();
+    await button('继续连接').waitFor();
+    assert.equal(await image.isVisible(), false);
+    assert.deepEqual(calls.at(-1), { action: 'cancel', sessionId: 'drive' });
+    assert.equal(calls.some(c => c.action === 'confirm'), false);
 });
 
 test('扫码只由用户发起，审批后核对所有者，再建表，解除绑定需要确认', async t => {

@@ -6,11 +6,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { CollectorServer } = require('../src/collector/server');
+const { openAudio } = require('../src/collector/live-preview');
 
 const shops = ['chikoku官方旗舰店', 'chikoku鞋类旗舰店', 'chikoku女鞋旗舰店'];
 const slots = ['chrome', 'edge', 'firefox'];
 
-async function fixture(t, { restored = [], ...overrides } = {}) {
+async function fixture(t, { restored = [], embedded, ...overrides } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-live-'));
     const launches = [];
     const captures = [];
@@ -51,7 +52,7 @@ async function fixture(t, { restored = [], ...overrides } = {}) {
         },
         ...overrides
     };
-    const server = new CollectorServer({ port: 0, dataDir: dir, settingsDir: dir, browserCollection: { liveChrome: drivers } });
+    const server = new CollectorServer({ port: 0, dataDir: dir, settingsDir: dir, browserCollection: { liveChrome: drivers, embedded } });
     t.after(async () => {
         await new Promise(resolve => server.stop(resolve));
         fs.rmSync(dir, { recursive: true, force: true });
@@ -73,8 +74,70 @@ async function fixture(t, { restored = [], ...overrides } = {}) {
         }
         assert.fail('等待 ' + state + ' 超时，' + JSON.stringify(view().sessions));
     };
-    return { launches, captures, local, server, post, until, view };
+    return { launches, captures, local, server, post, until, view, drivers };
 }
+
+test('内置监控按店复用登录组，预览与音轨复用数据页，手动房间使用独立槽位', async t => {
+    const embedded = {}, opened = [], shown = [], resumed = [], closed = [];
+    const { drivers, post, until, view, server } = await fixture(t, { embedded });
+    const createContext = drivers.launchPersistentContext;
+    drivers.launchPersistentContext = () => assert.fail('内置模式不得启动宿主浏览器');
+    embedded.open = async (profile, signal) => {
+        signal.throwIfAborted();
+        const context = await createContext(profile);
+        const page = context.pages()[0];
+        opened.push(profile);
+        return {
+            context, page,
+            show(tab) { assert.equal(tab, page); shown.push(profile); },
+            resume() { resumed.push(profile); },
+            async close() { closed.push(profile); await context.close(); }
+        };
+    };
+    await post({ action: 'initialize', browser: 'chrome' });
+    await until('initialized', 'chrome');
+    assert.equal(view().embedded, true);
+    assert.deepEqual(shown, [shops[0]]);
+    assert.deepEqual(resumed, [shops[0]]);
+    await post({ action: 'start', browser: 'chrome' });
+    await until('ready', 'chrome');
+    assert.equal(view().sessions.chrome.monitorTabs, 2);
+    assert.deepEqual(opened, [shops[0]]);
+    const run = server.liveMonitor.runs.get('chrome');
+    let handles = 0;
+    run.page.evaluateHandle = async () => {
+        handles++;
+        const player = { open: () => ({ answer: 'local-answer' }), listen: () => true, close() {}, stop() {},
+            read: () => ({ sampleRate: 16000, atMs: 25, pcm: 'AQACAA==' }) };
+        return { async evaluate(fn, arg) { return fn(player, arg); }, async dispose() {} };
+    };
+    const offer = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n';
+    const input = { action: 'open', browser: 'chrome', roomId: '100', id: '36daab84-d9b5-4906-a680-65917682d70a', offer };
+    assert.deepEqual(await server.liveMonitor.preview(input, new AbortController().signal), { answer: 'local-answer' });
+    const audio = await openAudio(run);
+    assert.deepEqual([...(await audio.read()).samples], [1, 2]);
+    await audio.close();
+    assert.equal(handles, 1);
+    const { config } = view();
+    await post({ action: 'save', config: { ...config, shops: { ...config.shops, chrome: '' },
+        rooms: { ...config.rooms, chrome: '501' } } });
+    await post({ action: 'start', browser: 'chrome' });
+    await until('ready', 'chrome');
+    assert.deepEqual(opened, [shops[0], 'slot-1']);
+    assert.equal(run.signal.aborted, true);
+    await post({ action: 'stop' });
+    assert.deepEqual(closed, opened);
+});
+
+test('内置页面不可用时不回退到宿主 Chrome', async t => {
+    const { post, until, launches, view } = await fixture(t, {
+        embedded: { async open() { throw new Error('内置页面不可用'); } }
+    });
+    await post({ action: 'start', browser: 'edge' });
+    await until('error', 'edge');
+    assert.equal(launches.length, 0);
+    assert.match(view().sessions.edge.message, /内置/);
+});
 
 test('直播预览仅允许本地同源总控和当前房间，拒绝外部地址、旧场次及任意页面', async t => {
     const { local, post, until, launches, captures, view } = await fixture(t);

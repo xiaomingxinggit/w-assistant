@@ -8,22 +8,31 @@ const { parseRoom } = require('../src/collector/live-archive/report');
 const { syncArchive, bindingPath } = require('../src/collector/live-archive/feishu');
 const { fakeDrive } = require('./feishu-drive-fixture');
 
-async function setup(t) {
+async function setup(t, personal = false) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-test-'));
     t.after(() => fs.rm(directory, { force: true, recursive: true }));
     const appId = 'cli_synthetic', ownerId = 'ou_syntheticTestOwner', appSecret = 'unused';
     const drive = fakeDrive({ appId, ownerId, appSecret,
-        roster: { appToken: 'roster', tableId: 'rosterTable', url: 'https://example.feishu.cn/base/roster' } });
+        roster: !personal && { appToken: 'roster', tableId: 'rosterTable', url: 'https://example.feishu.cn/base/roster' } });
+    const personalDrive = personal && fakeDrive({ appId: ownerId, ownerId, appSecret, root: 'nodPersonal' });
+    if (personal) {
+        const { workspace } = drive;
+        workspace.personalRoot = personalDrive.root;
+        personalDrive.add('folder', workspace.folderToken, '小助手同步', personalDrive.root).url = workspace.folderUrl;
+        drive.seed('workspace', workspace);
+    }
     await fs.writeFile(path.join(directory, 'feishu-roster-sheet.json'),
         JSON.stringify({ version: 2, appId, ownerId, workspace: drive.workspace }));
-    const settings = { directory, connectionConfig: async () => ({ appId, appSecret }) };
+    const settings = { directory, connectionConfig: async () => ({ appId, appSecret }), driveAccess: async () => 'personal' };
     const tables = new Map(), calls = [], steps = [];
     const app = { app_token: 'example', default_table_id: 'default', name: shop + '-直播大屏', url: 'https://test.feishu.cn/base/example' };
-    let owner = 'ou_generatedappalias', member = false;
+    let owner = personal ? ownerId : 'ou_generatedappalias', member = false;
     const base = '/bitable/v1/apps/example';
     const flags = {};
     const fetchImpl = async (url, options) => {
-        const handled = await drive.handle(url, options);
+        const user = options.headers.Authorization === 'Bearer personal';
+        const files = user ? personalDrive : drive;
+        const handled = await files.handle(url, options);
         if (handled && flags.loseRegistration && options.body instanceof FormData) {
             flags.loseRegistration = false;
             throw Error('lost registration response');
@@ -35,6 +44,8 @@ async function setup(t) {
         const ok = (data, extra = {}) => Response.json({ code: 0, data, ...extra });
         calls.push(method + ' ' + path);
         if (path.startsWith('/auth/')) return ok({}, { tenant_access_token: 'synthetic' });
+        assert.equal(user, personal);
+        if (path === '/authen/v1/user_info') return ok({ open_id: ownerId });
         if (path.endsWith('/metas/batch_query') && flags.deferOwner) {
             flags.deferOwner = false;
             return ok({ metas: [] });
@@ -69,7 +80,7 @@ async function setup(t) {
             assert.equal(input.name, app.name);
             assert.equal(input.time_zone, 'Asia/Shanghai');
             assert.equal(input.folder_token, drive.workspace.folderToken);
-            drive.add('bitable', app.app_token, app.name);
+            files.add('bitable', app.app_token, app.name).url = app.url;
             tables.set('default', { table_id: 'default', name: '数据表', rows: [{ fields: {} }] });
             flags.abortOnCreate?.abort();
             if (flags.uncertain) throw Error('lost response');
@@ -108,6 +119,81 @@ async function setup(t) {
     const write = signal => syncArchive({ shop, settings, rows: items, signal, fetchImpl, progress: message => steps.push(message) });
     return { write, items, calls, tables, flags, steps, file: bindingPath(settings, shop), drive };
 }
+
+async function existingPersonalShop(t) {
+    const fixture = await setup(t, true);
+    const { write, tables, file, calls, drive } = fixture;
+    await write();
+    await fs.rm(file);
+    const marker = [...drive.files.values()].find(entry => entry.name === drive.writes[0]);
+    drive.files.delete(marker.token);
+    drive.writes.length = calls.length = 0;
+    const [data, product] = [...tables.values()].filter(table => table.name.startsWith('直播大屏-'));
+    tables.clear();
+    tables.set('default', { table_id: 'default', name: '数据表', rows: [] });
+    tables.set('data', { ...data, table_id: 'data' });
+    tables.set('product', { ...product, table_id: 'product' });
+    return fixture;
+}
+
+test('个人云盘已有店铺和两张子表时复用原件，不重建、不改权限，登记后拒绝同名替换', async t => {
+    const { write, tables, calls, drive, file } = await existingPersonalShop(t);
+    const result = await write();
+    assert.equal(result.created, 0);
+    assert.equal(result.updated, 0);
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).tables, { data: 'data', product: 'product' });
+    assert.equal(drive.writes.length, 1);
+    assert.ok(!calls.some(call => /^(POST|PATCH|DELETE) (?:\/bitable|\/drive\/v\d+\/permissions)/.test(call)));
+    tables.set('other', { ...tables.get('product'), table_id: 'other' });
+    tables.delete('product');
+    await assert.rejects(write, /子表.*不存在/);
+    assert.ok(!calls.some(call => call.startsWith('POST /bitable')));
+});
+
+for (const key of ['data', 'product']) {
+    test('个人云盘只补建缺失的直播大屏子表 ' + key, async t => {
+        const { write, tables, calls, file } = await existingPersonalShop(t);
+        const other = key === 'data' ? 'product' : 'data';
+        const existing = structuredClone(tables.get(other));
+        tables.delete(key);
+        const result = await write();
+        assert.equal(result.created, key === 'data' ? 1 : 3);
+        assert.deepEqual(tables.get(other), existing);
+        assert.ok(tables.has('default'));
+        assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).tables[other], other);
+        assert.equal((await write()).created, 0);
+        assert.equal(calls.filter(call => call === 'POST /bitable/v1/apps/example/tables').length, 1);
+        assert.ok(!calls.some(call => call.endsWith('/apps') || call.includes('/permissions/') || call.startsWith('DELETE')));
+    });
+}
+
+test('个人云盘已有子表重名或字段不符时先停止，不补建其他子表', async t => {
+    const { write, tables, calls, drive } = await existingPersonalShop(t);
+    tables.delete('data');
+    tables.set('copy', { ...tables.get('product'), table_id: 'copy' });
+    await assert.rejects(write, /同名|重名|重复/);
+    tables.delete('copy');
+    tables.get('product').fields[0].type = 2;
+    await assert.rejects(write, /字段/);
+    assert.equal(drive.writes.length, 0);
+    assert.ok(!calls.some(call => call.startsWith('POST /bitable')));
+});
+
+test('个人云盘补建中断后沿用原子表，不改原件权限，完成登记后不重新认领', async t => {
+    const { write, tables, flags, calls, drive } = await existingPersonalShop(t);
+    tables.delete('data');
+    const stop = flags.abortOnTable = new AbortController();
+    await assert.rejects(write(stop.signal), { name: 'AbortError' });
+    tables.get('product').name = '原有商品';
+    assert.equal((await write()).created, 1);
+    assert.equal(calls.filter(call => call === 'POST /bitable/v1/apps/example/tables').length, 1);
+    assert.ok(!calls.some(call => call.includes('/permissions/')));
+    const marker = [...drive.files.values()].find(entry => entry.name === drive.writes[0]);
+    drive.files.delete(marker.token);
+    calls.length = 0;
+    await assert.rejects(write, /登记|绑定/);
+    assert.ok(!calls.some(call => call.includes('/bitable/')));
+});
 
 test('重装后从原应用专用目录恢复店铺和子表标识，只比对数据，不建表、转交或重复写入', async t => {
     const { write, file, calls, flags, drive } = await setup(t);

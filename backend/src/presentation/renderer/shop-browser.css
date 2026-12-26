@@ -1,0 +1,160 @@
+body:not(.browser-split):has(#browserPanel:not([hidden])) {
+    height: 100dvh;
+    overflow: hidden;
+}
+
+body:not(.browser-split):has(#browserPanel:not([hidden])) .top-bar { flex: none; }
+body:not(.browser-split) main.container:has(#browserPanel:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-width: none;
+    padding-block: 14px 18px;
+}
+
+body:not(.browser-split) main:has(#browserPanel:not([hidden])) .dashboard-tabs { align-self: center; }
+body:not(.browser-split) main:has(#browserPanel:not([hidden])) #collectionFeedback { order: -1; }
+
+#splitBrowser { margin-left: auto; color: var(--accent-blue); background: var(--glass-pill-bg); border-radius: 18px; }
+#splitBrowser:hover, #splitBrowser[aria-pressed=true] { background: var(--accent-blue-subtle); }
+.browser-split { padding-right: var(--browser-width); }
+.browser-split .pulse-badge, #browserDivider { display: none; }
+.browser-split #browserPanel {
+    position: fixed;
+    inset: 14px 12px 14px auto;
+    width: calc(var(--browser-width) - 12px);
+    z-index: 101;
+}
+.browser-split #browserDivider {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    inset: 0 auto 0 -14px;
+    width: 18px;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+}
+#browserDivider::before { content: ''; background: var(--border-color); width: 4px; height: 54px; border-radius: 4px; }
+#browserDivider:is(:hover, :focus-visible, :active)::before { background: var(--accent-blue); }
+.browser-split .shop-toolbar { flex-wrap: wrap; border-radius: 18px; justify-content: center; }
+.browser-split #browserNavigation { flex-basis: calc(100% - 200px); }
+.browser-split #shopHome { padding: 16px; }
+.auto-reveal { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 6px 10px; cursor: pointer; }
+.auto-reveal input { accent-color: var(--accent-blue); }
+
+#browserPanel:not([hidden]) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 10px;
+    border-radius: 24px;
+    background: var(--glass-card-bg);
+    border: 1px solid var(--border-color);
+    box-shadow: inset 0 1px 1px var(--glass-rim), 0 14px 36px rgb(20 40 70 / 8%);
+}
+
+#browserPanel button {
+    font: 550 13px var(--font-body);
+    color: var(--text-main);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    border-radius: 18px;
+    white-space: nowrap;
+    padding: 8px 12px;
+    transition: transform 240ms cubic-bezier(.2, .9, .25, 1.4);
+}
+#browserPanel button:hover:not(:disabled) { background-color: var(--seg-bg); }
+#browserPanel button:active:not(:disabled) { transform: scale(.94); }
+#browserPanel button:disabled { opacity: .36; cursor: default; }
+#browserPanel button:focus-visible { outline: 2px solid var(--accent-blue); }
+#browserPanel .shop-toolbar button[aria-pressed=true] { color: var(--accent-blue); background: var(--accent-blue-subtle); }
+.shop-toolbar, #browserNavigation, #browserZoom:not([hidden]), #browserTabs:not([hidden]), #browserTabs > div {
+    display: flex;
+    align-items: center;
+}
+.shop-toolbar {
+    padding: 4px 6px;
+    gap: 4px;
+    background: var(--glass-pill-bg);
+    border: 1px solid var(--border-subtle);
+    backdrop-filter: saturate(150%) blur(16px);
+    border-radius: 30px;
+    box-shadow: inset 0 1px var(--glass-rim), 0 2px 6px rgb(0 0 0 / 4%);
+}
+.shop-toolbar svg {
+    width: 18px;
+    height: 18px;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    fill: none;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    display: block;
+    flex: none;
+}
+#browserPanel .shop-toolbar button:has(svg), #browserPanel #browserZoom button { padding: 8px; }
+#browserNavigation {
+    min-width: 90px;
+    flex: 1;
+    padding-left: 12px;
+    gap: 9px;
+    background: var(--seg-bg);
+    border-radius: 22px;
+    color: var(--text-muted);
+}
+#browserNavigation:focus-within { box-shadow: 0 0 0 2px var(--accent-blue); }
+#browserAddress {
+    min-width: 0;
+    flex: 1;
+    color: var(--text-main);
+    background: transparent;
+    font: 13px var(--font-body);
+    border: 0;
+    outline: none;
+}
+#browserTabs {
+    gap: 6px;
+    flex: none;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding: 1px;
+}
+#browserTabs > div { border-radius: 14px; padding: 0 3px; }
+#browserTabs > [data-active=true] { background: var(--glass-subcard-bg); box-shadow: 0 0 0 1px var(--border-color); }
+#browserPanel #browserTabs button { padding: 7px 10px; color: var(--text-muted); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+#browserPanel #browserTabs [data-active=true] button { color: var(--accent-blue); }
+#browserPanel #browserTabs [data-waiting=true] button { color: var(--gpm-color); }
+#browserMessage { font-size: 13px; color: var(--gpm-color); padding: 2px 14px; }
+#browserSurface { flex: 1; min-height: 0; }
+#shopHome {
+    margin: auto;
+    width: min(1020px, 100%);
+    padding: clamp(16px, 4vw, 42px);
+    overflow-y: auto;
+}
+#shopHome h2 { font-size: 23px; letter-spacing: -.04em; margin-bottom: 20px; }
+#shopCards { display: grid; grid-template-columns: repeat(auto-fit, minmax(245px, 1fr)); gap: 16px; }
+#shopCards article {
+    display: grid;
+    gap: 26px;
+    padding: 26px 22px 22px;
+    background: linear-gradient(140deg, var(--accent-blue-subtle), transparent 65%), var(--glass-subcard-bg);
+    border-radius: 22px;
+    border: 1px solid var(--border-color);
+    box-shadow: inset 0 1px var(--glass-rim), 0 5px 18px rgb(20 40 70 / 5%);
+}
+#shopCards article:nth-child(2) { background-image: linear-gradient(140deg, rgb(27 174 127 / 11%), transparent 65%); }
+#shopCards article:nth-child(3) { background-image: linear-gradient(140deg, rgb(231 158 57 / 13%), transparent 65%); }
+#shopCards h3 { font-size: 17px; font-weight: 620; }
+#shopCards article > div { display: flex; gap: 6px; }
+#browserPanel #shopCards button { flex: 1; background-color: var(--seg-bg); }
+#browserPanel #shopCards button:first-child { background-color: var(--accent-blue); color: white; }
+#browserPanel #shopCards button:hover { box-shadow: inset 0 0 0 1px var(--accent-blue); }
+@media (prefers-reduced-motion: reduce) {
+    #browserPanel button { transition: none; }
+    #browserPanel button:active:not(:disabled) { transform: none; }
+}

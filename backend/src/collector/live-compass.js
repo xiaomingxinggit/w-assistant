@@ -113,7 +113,7 @@ async function selectShop(page, shop, { signal, onState = () => {} } = {}) {
         const onOverview = url.origin === origin && /^\/shop\/live-overview\/?$/.test(url.pathname);
         const current = onOverview ? await inspect(page, 'read') : {};
         if (!onOverview || current.login) {
-            if (!login) onState('login', '请在 Chrome 中完成登录或验证');
+            if (!login) onState('login', '请完成罗盘登录或验证');
             login = true;
             since = Date.now();
         } else if (current.shop) {

@@ -65,6 +65,23 @@ async function readSecret(secret, signal) {
     throw new Error('无法读取已保存的 App Secret');
 }
 
+function validDriveTokens(data) {
+    return typeof data?.accessToken === 'string' && data.accessToken.length > 0 &&
+        typeof data.refreshToken === 'string' && data.refreshToken.length > 0 && Number.isFinite(data.expiresAt);
+}
+
+async function protectDrive(appId, ownerId, tokens) {
+    if (!appId || !ownerId || !validDriveTokens(tokens)) throw new Error('个人云盘授权无效，请重新授权。');
+    const { accessToken, refreshToken, expiresAt } = tokens;
+    return protectSecret(JSON.stringify({ appId, ownerId, accessToken, refreshToken, expiresAt }));
+}
+
+async function readDrive(stored, appId, ownerId, signal) {
+    if (!stored.drive || stored.appId !== appId || stored.secret?.registeredFor !== appId) return null;
+    const data = JSON.parse(await readSecret(stored.drive, signal));
+    return validDriveTokens(data) && data.appId === appId && data.ownerId === ownerId ? data : null;
+}
+
 function resourceFields(resource = {}) {
     return Object.fromEntries(resourceKeys.map(key => [key, typeof resource[key] === 'string' ? resource[key] : '']));
 }
@@ -124,9 +141,10 @@ async function removeAbandonedLock(lockFile) {
     }
 }
 
-async function acquireLock(lockFile) {
-    const deadline = performance.now() + 5000;
+async function acquireLock(lockFile, timeout = 5000, signal) {
+    const deadline = performance.now() + timeout;
     while (performance.now() < deadline) {
+        signal?.throwIfAborted();
         let lock;
         try { lock = await fs.open(lockFile, 'wx', 0o600); }
         catch (error) {
@@ -165,6 +183,16 @@ class FeishuSettings {
         return settings;
     }
 
+    async #write(settings) {
+        const temporary = path.join(this.directory, `.feishu-${randomUUID()}.tmp`);
+        try {
+            await fs.writeFile(temporary, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
+            await fs.rename(temporary, this.file);
+        } finally {
+            await fs.rm(temporary, { force: true });
+        }
+    }
+
     async read(includeRevision = false) {
         return view(await this.#read(), includeRevision);
     }
@@ -187,6 +215,32 @@ class FeishuSettings {
         return { appId, ...(differentTarget ? {} : first), ...draft, appSecret };
     }
 
+    async driveAccess({ appId, ownerId, signal, refresh }) {
+        signal?.throwIfAborted();
+        const stored = await this.#read();
+        const tokens = await readDrive(stored, appId, ownerId, signal);
+        if (!tokens) return '';
+        if (tokens.expiresAt > Date.now() + 300000) return tokens.accessToken;
+        if (!refresh) return '';
+        // 刷新令牌只能使用一次，等待另一进程完成网络请求和凭证保护。
+        await acquireLock(this.lock, 25000, signal);
+        try {
+            const current = await this.#read();
+            signal?.throwIfAborted();
+            if (current.appId !== appId || !isDeepStrictEqual(stored.secret, current.secret)) return '';
+            if (!isDeepStrictEqual(stored.drive, current.drive)) {
+                const latest = await readDrive(current, appId, ownerId, signal);
+                return latest && latest.expiresAt > Date.now() ? latest.accessToken : '';
+            }
+            const updated = await refresh(tokens.refreshToken);
+            current.drive = await protectDrive(appId, ownerId, updated);
+            await this.#write(current);
+            return updated.accessToken;
+        } finally {
+            await fs.rm(this.lock, { force: true });
+        }
+    }
+
     async stageRegistration(credentials, revision) {
         const { appId, openId, appSecret } = credentials;
         const staged = { appId, openId, secret: await protectSecret(appSecret) };
@@ -194,7 +248,7 @@ class FeishuSettings {
         return next.bindingRevision;
     }
 
-    async patch(changes, { revision, staged, connection, includeRevision = false } = {}) {
+    async patch(changes, { revision, staged, connection, drive, includeRevision = false } = {}) {
         if (!Object.keys(changes).length && !staged && !connection) return this.read(includeRevision);
         const { appSecret, resources, expectedResources, ...metadata } = changes;
         const secret = appSecret ? await protectSecret(appSecret) : null;
@@ -205,12 +259,14 @@ class FeishuSettings {
             if ((directory.mode & 0o777) !== 0o700) await fs.chmod(this.directory, 0o700);
         }
         await acquireLock(this.lock);
-        const temporary = path.join(this.directory, `.feishu-${randomUUID()}.tmp`);
         try {
             const stored = await this.#read();
             if ((revision !== undefined && revision !== (stored.revision ?? '')) ||
                 (connection === 'activate' && (!stored.registration?.secret?.value || stored.registration.appId !== metadata.appId))) {
                 throw new FeishuResourcesConflict('飞书设置已变更，请重新连接。');
+            }
+            if (connection === 'activate' && drive && stored.registration.openId && stored.registration.openId !== drive.ownerId) {
+                throw new FeishuResourcesConflict('个人云盘授权与应用所有者不一致，请重新连接。');
             }
             const current = storedResources(stored);
             if (expectedResources && !isDeepStrictEqual(current, expectedResources)) {
@@ -236,12 +292,16 @@ class FeishuSettings {
             } else if (appSecret === '' || (settings.secret?.registeredFor && settings.secret.registeredFor !== settings.appId)) {
                 delete settings.secret;
             }
-            await fs.writeFile(temporary, JSON.stringify(settings) + '\n', { flag: 'wx', mode: 0o600 });
-            await fs.rename(temporary, this.file);
+            if (connection === 'activate' && drive) {
+                settings.drive = await protectDrive(settings.appId, drive.ownerId, drive);
+            } else if (connection === 'activate' || connection === 'disconnect' ||
+                appSecret !== undefined || settings.appId !== stored.appId) {
+                delete settings.drive;
+            }
+            await this.#write(settings);
             return view(settings, includeRevision);
         } finally {
-            try { await fs.rm(temporary, { force: true }); }
-            finally { await fs.rm(this.lock, { force: true }); }
+            await fs.rm(this.lock, { force: true });
         }
     }
 }

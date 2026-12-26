@@ -95,8 +95,13 @@ if (process.versions.electron && process.argv.includes('--updated')) {
     assert.ok(fs.statSync(path.join(process.resourcesPath, 'native/UpdateInstall.exe')).size > 0);
     assert.equal(load('../../presentation/update-install').detectInstallation(), undefined);
     assert.equal(typeof load('../../presentation/portable-update').UpdateManager, 'function');
-    for (const asset of ['logo.jpg', 'app.ico', 'software-update.js', 'software-update.css', 'feishu-connect.js', 'feishu-connect.css']) {
+    for (const asset of ['logo.jpg', 'app.ico', 'software-update.js', 'software-update.css', 'feishu-connect.js',
+        'feishu-connect.css', 'shop-browser.js', 'shop-browser.css']) {
         assert.ok(fs.statSync(path.join(archive, 'src/presentation/renderer', asset)).size > 0);
+    }
+    for (const name of ['browser-bridge', 'browser/index', 'browser/transport', 'browser/navigation', 'browser/overlays',
+        'browser/preload', 'browser/task-pointer']) {
+        assert.ok(load.resolve('../../presentation/' + name).startsWith(archive + path.sep));
     }
     const driver = load.resolve('playwright-core');
     assert.ok(load.resolve('qrcode-generator').startsWith(archive + path.sep));

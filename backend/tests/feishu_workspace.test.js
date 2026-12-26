@@ -10,8 +10,8 @@ const roster = { appToken: 'bascnA', url: 'https://example.feishu.cn/base/bascnA
 const sheet = { sheetToken: 'shtA', url: 'https://example.feishu.cn/sheets/shtA', tabIds: ['tab1'],
     hash: createHash('sha256').update('test').digest('hex') };
 
-function fixture(bound = false) {
-    const drive = fakeDrive({ ...owner, appSecret: 'test-secret', roster: bound ? roster : undefined });
+function fixture(bound = false, options = {}) {
+    const drive = fakeDrive({ ...owner, appSecret: 'test-secret', roster: bound ? roster : undefined, ...options });
     const api = {
         sign: drive.sign,
         async request(path, body, binary, method = body ? 'POST' : 'GET') {
@@ -28,6 +28,42 @@ function fixture(bound = false) {
     const binding = { ...owner, workspace: drive.workspace };
     return { drive, api, binding, open: () => openWorkspace(api, binding) };
 }
+
+function personalFixture() {
+    const { api: registry, drive } = fixture();
+    const { api, drive: personal } = fixture(false, { root: 'nodPersonalRoot', appId: owner.ownerId });
+    const workspace = { ...personal.workspace, personalRoot: personal.root };
+    Object.assign(api, { registry, personalRoot: personal.root, ownerId: owner.ownerId });
+    personal.add('folder', workspace.folderToken, '小助手同步', personal.root).url = workspace.folderUrl;
+    const marker = drive.seed('workspace', workspace);
+    return { api, drive, personal, marker, open: () => openWorkspace(api, { ...owner, workspace }) };
+}
+
+test('个人云盘目录丢失全部登记后仅供重新确认，普通同步不能继续或写入孤立登记', async () => {
+    const { api, drive, personal, marker, open } = personalFixture();
+    const space = await open();
+    personal.add('bitable', 'basShop', '店铺一-直播大屏');
+    drive.files.delete(marker);
+    assert.equal((await inspectWorkspace(api, owner)).unregistered, true);
+    await assert.rejects(open(), /登记/);
+    await assert.rejects(space.beforeImport(), /登记/);
+    await assert.rejects(space.saveShop('店铺一', { appToken: 'basShop', url: 'https://example.feishu.cn/base/basShop',
+        tables: { data: 'a', product: 'b' } }), /登记/);
+    drive.seed('workspace', space.workspace);
+    await assert.rejects(space.beforeImport(), /登记/);
+    assert.deepEqual(drive.writes, []);
+});
+
+test('未登记的原版电子表格只能通过原件链接区分同名版本，不能选中其他名称的备份', async () => {
+    const { personal, open } = personalFixture();
+    const space = await open();
+    personal.add('sheet', sheet.sheetToken, '个人备份').url = sheet.url;
+    personal.add('sheet', 'shtB', '直播间排班表').url = 'https://example.feishu.cn/sheets/shtB';
+    assert.equal(await space.getSheet(undefined, sheet.url), null);
+    personal.files.get(sheet.sheetToken).name = '直播间排班表';
+    assert.equal((await space.getSheet(undefined, sheet.url)).sheetToken, sheet.sheetToken);
+    await assert.rejects(space.getSheet(), /重复/);
+});
 
 test('仅应用根目录可建立指定的同步区，恢复时只读已登记文件，重命名不改变归属', async () => {
     const { drive, api, open } = fixture();

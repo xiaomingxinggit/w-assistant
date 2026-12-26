@@ -2,9 +2,10 @@ const { randomUUID } = require('node:crypto');
 const { FeishuResourcesConflict } = require('../storage/settings');
 const { Busy } = require('./browser-operations');
 const { ReportError } = require('./qianchuan-browser/network');
-const { identify, readState } = require('./feishu-setup');
+const { identify, readState, checkScopes } = require('./feishu-setup');
 const { clear } = require('./feishu-binding');
-const { registerFeishuApp } = require('./feishu-registration');
+const { registerFeishuApp, authorizeDrive } = require('./feishu-registration');
+const { needsPersonalDrive } = require('./feishu-workspace');
 
 const invalid = '连接状态已变化，请重新打开飞书设置。';
 const active = new Set(['waiting', 'checking', 'approval', 'confirm']);
@@ -41,6 +42,7 @@ class FeishuConnect {
     }
 
     failure(session, error) {
+        session.offer = null;
         if (session.controller.signal.aborted) return session.view;
         if (error.permissionDenied && session.appId) {
             return this.set(session, 'approval', {
@@ -86,10 +88,28 @@ class FeishuConnect {
         }
         const { appName, ownerId, ownerName } = info;
         const local = await sync.setup.state({ appId, hasAppSecret: true });
-        const { selection, resume, restore } = await sync.setup.inspect(appId, info, local);
+        checkScopes(info.scopes);
+        const personalDrive = await needsPersonalDrive(info.api, { appId, ownerId }, local.pending);
+        let drive;
+        if (personalDrive) {
+            checkScopes(info.scopes, true);
+            const grant = await authorizeDrive({
+                ...credentials, fetchImpl: sync.fetchImpl, signal,
+                onQRCodeReady: ({ qrCode, expiresAt }) => {
+                    signal.throwIfAborted();
+                    this.set(session, 'waiting', { qrCode, expiresAt, personalDrive, pendingConnection: true });
+                }
+            });
+            signal.throwIfAborted();
+            this.set(session, 'checking', { expiresAt: Date.now() + 3 * 60000 });
+            info.api = await info.api.personalDrive(grant.accessToken, ownerId);
+            drive = { ...grant, ownerId };
+        }
+        const { selection, resume, restore, space, roster } = await sync.setup.inspect(appId, info, local);
         signal.throwIfAborted();
-        session.offer = { appId, ownerId, selection, revision: session.revision };
-        this.set(session, 'confirm', { appName, ownerName, ownerId, resume, restore, expiresAt: Date.now() + 5 * 60000 });
+        session.offer = { appId, ownerId, selection, revision: session.revision, drive };
+        this.set(session, 'confirm', { appName, ownerName, ownerId, resume, restore, personalDrive,
+            existingFolder: Boolean(space), existingBase: Boolean(roster), expiresAt: Date.now() + 5 * 60000 });
     }
 
     checkInBackground(session) {
@@ -123,6 +143,7 @@ class FeishuConnect {
             const { pending, revision } = await sync.settings.registration(signal);
             if (!pending || revision !== offer.revision || pending.appId !== offer.appId) throw new ReportError(invalid);
             await sync.setup.create(offer, signal, pending);
+            session.offer = null;
             return this.set(session, 'connected');
         }).catch(error => this.failure(session, error)).finally(() => {
             session.work = null;
